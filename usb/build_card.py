@@ -320,7 +320,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                   lut_boot_preflight=lut_boot_preflight, lut_boot_trial=lut_autostart,
                                   boot_record=PARKED_RECORD if startup_variant else None,
                                   include_test_worker=not release_profile,
-                                  display_boot_image=display_boot.read_bytes() if display_boot else None)
+                                  display_boot_image=display_boot.read_bytes() if display_boot else None,
+                                  firmware=firmware)
         owned = (stage / "resident-build/resident-owned.bin").read_bytes()
         files, recovery, layout = make_card(firmware, owned, shared, compiler, display_hooks, color_hooks,
                                            bool(fpsup), instant_start=instant_start,

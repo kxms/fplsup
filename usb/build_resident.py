@@ -14,7 +14,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lut"))
 from display.arm_link import link
-from startup.fpl302_profile import restore_profile
+from display.verify_bindings import FPL_HASH
+from startup.fpl302_profile import BOOT, ECHO, restore_profile
 from startup.accelerated_profile import PARKED_RECORD, PARKED_SOURCE
 from lut.upstream_file_views import source_for
 from lut.build_manager_page import validate_resource
@@ -164,7 +165,7 @@ def owned_payload(image, metadata, stage, compiler, *, boot_record=None):
 def build(output, compiler="clang", display_hooks=False, color_hooks=False, file_views=None,
           icon_state=None, color_tile=None, *, lut_loader_services=None, lut_boot_handoff=False,
           lut_boot_preflight=False, lut_boot_trial=False, boot_record=None, include_test_worker=True,
-          display_boot_image=None):
+          display_boot_image=None, firmware=None):
     if lut_boot_preflight and lut_boot_trial:
         raise ValueError("Choose either the LUT preflight or the photo trial")
     lut_boot_mode = 2 if lut_boot_trial else int(lut_boot_preflight)
@@ -184,6 +185,18 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
     source = Path(__file__).resolve().parent / "resident"
     inputs = {p.relative_to(source).as_posix(): p.read_bytes()
               for p in sorted(source.rglob("*")) if p.suffix in (".c", ".h", ".S")}
+    stock_header = "fpl-usb-debug/boot_original.h"
+    if firmware is not None:
+        if sha256(firmware).hexdigest() != FPL_HASH:
+            raise ValueError("Expected the exact fp L 3.02 MAIN image for the boot restore data")
+        definitions = ["#include <stdint.h>"]
+        for name, address, count in (("boot_original", BOOT, 102), ("echo_original", ECHO, 20)):
+            words = struct.unpack_from(f"<{count}I", firmware, address - 0xc0000000)
+            values = ",".join(f"{word:#010x}u" for word in words)
+            definitions.append(f"static const uint32_t {name}[]={{" + values + "};")
+        inputs[stock_header] = ("\n".join(definitions) + "\n").encode("ascii")
+    if stock_header not in inputs:
+        raise ValueError("Supply the local fp L 3.02 MAIN image with --firmware to generate boot restore data")
     if not include_test_worker:
         for name in (*TEST_WORKER_SOURCES, "fpl-usb-debug/test_engine.h"):
             inputs.pop(name, None)
@@ -361,6 +374,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New local build directory")
     parser.add_argument("--compiler", default="clang")
+    parser.add_argument("--firmware", type=Path, help="Local fp L 3.02 MAIN image for boot restore data")
     parser.add_argument("--display-hooks", action="store_true",
                         help="Build the optional resident display entry hooks")
     parser.add_argument("--color-hooks", action="store_true",
@@ -383,7 +397,8 @@ def main():
                         args.live_icon_state.read_bytes() if args.live_icon_state else None,
                         args.color_tile.read_bytes() if args.color_tile else None,
                         lut_loader_services=args.lut_loader_services, lut_boot_handoff=args.lut_boot_handoff,
-                        lut_boot_preflight=args.lut_boot_preflight)
+                        lut_boot_preflight=args.lut_boot_preflight,
+                        firmware=args.firmware.read_bytes() if args.firmware else None)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB resident: {exc}\n")
     print(f"Built resident.bin, SHA-256 {receipt['image_sha256']}")

@@ -163,6 +163,44 @@ def compile_card(args, work, mode, lut, features, display_boot):
     return card_members(build_path, mode, lut, display_boot)
 
 
+def package_card(path, card, mode, lut, features, developer):
+    files = dict(card)
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        files[name] = (ROOT / name).read_bytes()
+    if developer:
+        for name in ("modules.py", "boot_timing.py"):
+            files[f"Tools/{name}"] = (ROOT / "usb" / name).read_bytes()
+    for suffix, language in (("zh-CN", "zh"), ("en", "en")):
+        files[f"README.{suffix}.md"] = instructions(mode, lut, features, developer, language)
+    write_download(path, files)
+
+
+def build_selection(args):
+    selection = json.loads(args.selection.read_text(encoding="utf-8"))
+    if not isinstance(selection, dict) or selection.get("format") != "fplsup-302-v1":
+        raise ValueError("Expected a SIGMA fp L 3.02 selection from the composer")
+    mode = selection.get("startup")
+    features = selection.get("display")
+    lut = selection.get("lut")
+    developer = selection.get("developer")
+    if (not isinstance(mode, str) or mode not in MODES or
+            not isinstance(features, list) or
+            any(not isinstance(name, str) or name not in DISPLAY_ROWS for name in features) or
+            len(features) != len(set(features)) or
+            not isinstance(lut, bool) or not isinstance(developer, bool)):
+        raise ValueError("Invalid startup, display, LUT or developer tools selection")
+    if features and not args.upstream:
+        raise ValueError("The selected display tools require --upstream")
+    if lut and not args.lut_offline:
+        raise ValueError("The selected LUT tools require --lut-offline")
+    features = tuple(name for name in DISPLAY_ROWS if name in features)
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        display = display_module(work, args.firmware, args.upstream, features) if features else None
+        card = compile_card(args, work, mode, lut, features, display)
+        package_card(args.output, card, mode, lut, features, developer)
+
+
 def build(args):
     output = args.output.resolve()
     if output.exists():
@@ -182,10 +220,6 @@ def build(args):
         for count in range(1, len(DISPLAY_ROWS) + 1):
             for features in itertools.combinations(DISPLAY_ROWS, count):
                 displays[features] = display_module(work, args.firmware, args.upstream, features)
-        usb_tools = {f"Tools/{name}": (ROOT / "usb" / name).read_bytes()
-                     for name in ("modules.py", "boot_timing.py")}
-        license_files = {name: (ROOT / name).read_bytes()
-                         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")}
         profiles = list(itertools.product(MODES, (False, True), displays))
         with ThreadPoolExecutor(max_workers=4) as workers:
             jobs = {profile: workers.submit(compile_card, args, work, *profile, displays[profile[2]])
@@ -193,17 +227,11 @@ def build(args):
             card_files = {profile: job.result() for profile, job in jobs.items()}
         for mode, lut, features, developer in itertools.product(MODES, (False, True), displays, (False, True)):
             display_key = "-".join(features) or "none"
-            files = dict(card_files[mode, lut, features])
-            if developer:
-                files.update(usb_tools)
-            files.update(license_files)
-            for suffix, language in (("zh-CN", "zh"), ("en", "en")):
-                files[f"README.{suffix}.md"] = instructions(mode, lut, features, developer, language)
             developer_suffix = ("dev",) if developer else ()
             key = "-".join((mode, "lut" if lut else "none", display_key, *developer_suffix))
             suffix = "".join(f"-{feature}" for feature in (("lut",) if lut else ()) + features + developer_suffix)
             package = downloads / f"fplsup-302-{mode}{suffix}.zip"
-            write_download(package, files)
+            package_card(package, card_files[mode, lut, features], mode, lut, features, developer)
             manifest[key] = {"file": package.name, "bytes": package.stat().st_size, "sha256": digest(package.read_bytes())}
         (site / "packages.js").write_text(f"window.FPL_PACKAGES = {json.dumps(manifest, indent=2)};\n", encoding="ascii")
         shutil.copytree(site, output)
@@ -213,17 +241,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path, help="Local fp L 3.02 MAIN image")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--upstream", required=True, type=Path, help="Local fpSup checkout with the pinned menu remapper")
-    parser.add_argument("--lut-offline", required=True, type=Path, nargs=6,
+    parser.add_argument("--selection", type=Path, help="Build one card ZIP from the composer's JSON selection")
+    parser.add_argument("--upstream", type=Path, help="Local fpSup checkout with the pinned menu remapper")
+    parser.add_argument("--lut-offline", type=Path, nargs=6,
                         metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"))
     args = parser.parse_args()
     try:
-        build(args)
+        if args.selection:
+            build_selection(args)
+        else:
+            if not args.upstream or not args.lut_offline:
+                parser.error("A full preview build requires --upstream and --lut-offline")
+            build(args)
     except subprocess.CalledProcessError as err:
         parser.exit(1, f"Card build failed: {err.stderr.decode(errors='replace')}\n")
     except (OSError, ValueError) as err:
         parser.exit(1, f"Cannot prepare preview: {err}\n")
-    print("Built 96 verified card downloads and a local preview.")
+    print("Built the requested card ZIP." if args.selection else "Built 96 verified card downloads and a local preview.")
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # fpLSup
 
-**[卡包组合下载页（私密预览）](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148)**
+**[在线卡包组合器](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
-下载组合页 ZIP，解压后用浏览器打开 `index.html`。
+在线选择功能并下载配置，使用本地原厂固件生成 SD 卡包。站点提供对应源码 ZIP。
 
 [English](README.en.md)
 
@@ -16,4 +16,4 @@
 
 ## 贡献者
 
-Codex（OpenAI）协助移植、调试和发布准备。
+[Codex（OpenAI）](https://developers.openai.com/codex/)协助移植、调试和发布准备。

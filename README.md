@@ -1,8 +1,8 @@
 # fpLSup
 
-**[卡包组合下载页 / Card composer preview](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148)**
+**[在线卡包组合器 / Online card composer](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
-Download the composer ZIP from the private preview and open `index.html` after extracting it.
+Choose tools online and download your selection. Build the SD card package locally with your SIGMA firmware. The site includes the corresponding source ZIP.
 
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
@@ -16,4 +16,4 @@ Based on fpSup and licensed under GPL-3.0. [fpSup guide](https://ijigen.github.i
 
 ## Contributors
 
-Codex (OpenAI) assisted with the port, debugging, and release preparation.
+[Codex (OpenAI)](https://developers.openai.com/codex/) assisted with the port, debugging, and release preparation.
