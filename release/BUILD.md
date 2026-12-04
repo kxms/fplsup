@@ -7,14 +7,7 @@ python3 release/build_preview.py FPL_MAIN.bin dist --upstream FPSUP_CHECKOUT \
   --lut-offline SERVICES RUNTIME EMPTY_LIBRARY COLSHARE HOME_CARD MANAGER
 ```
 
-To build one card, save the selection JSON from the public composer and run this from the extracted source directory:
-
-```sh
-python3 release/build_preview.py FPL_MAIN.bin fplsup-card.zip \
-  --selection fplsup-selection.json --upstream FPSUP_CHECKOUT
-```
-
-Add `--lut-offline` with the six inputs below if you selected LUT Manager. The compiler uses your local firmware image to generate the original menu and restore data needed by the card. See [SIGMA fp L firmware](https://www.sigma-global.com/en/support/firmware/fpl/) for the official update.
+The compiler uses your local firmware image to generate the original menu and restore data needed by the card. See [SIGMA fp L firmware](https://www.sigma-global.com/en/support/firmware/fpl/) for the official update.
 
 The composer builds the display menu from the pinned fpSup remapper for each selection. Prepare the LUT inputs with the builders in `lut/`.
 

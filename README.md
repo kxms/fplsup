@@ -2,7 +2,7 @@
 
 **[在线卡包组合器 / Online card composer](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
-Open the card library ZIP from the [private preview](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148), then choose tools and download the matching SD card ZIP. To build a new package from your own SIGMA firmware, download the selection JSON and the corresponding source ZIP from the site.
+Choose your tools to download a ready-to-copy SD card ZIP.
 
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 

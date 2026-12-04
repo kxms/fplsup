@@ -2,7 +2,7 @@
 
 **[在线卡包组合器](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
-从[私密预览](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148)下载并导入卡包库 ZIP，即可按所选功能直接下载 SD 卡包。也可从站点下载配置和对应源码，使用自己的 SIGMA 固件生成新卡包。
+勾选所需功能即可下载可写卡的 ZIP。
 
 [English](README.en.md)
 
