@@ -1,5 +1,9 @@
 # fpLSup
 
+**[卡包组合下载页（私密预览）](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148)**
+
+下载组合页 ZIP，解压后用浏览器打开 `index.html`。
+
 [English](README.en.md)
 
 适用于 **SIGMA fp L 固件 3.02**。选择启动方式和需要的功能，下载所选卡包。USB 开发工具可选，提供模块热加载和槽位回收。
@@ -9,3 +13,7 @@
 3. 更新时保留自己的 `fpSup/LUT/` 和 `fpSup/LUTDATA/`。
 
 本项目基于 fpSup，许可证为 GPL-3.0。 [fpSup 指南](https://ijigen.github.io/fpSup/guide.html) · [LUT 使用说明](https://ijigen.github.io/fpSup/guide/lut.html)
+
+## 贡献者
+
+Codex（OpenAI）协助移植、调试和发布准备。

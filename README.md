@@ -1,5 +1,9 @@
 # fpLSup
 
+**[卡包组合下载页 / Card composer preview](https://github.com/kxms/fplsup/releases/tag/untagged-2492fa86cc474c77d148)**
+
+Download the composer ZIP from the private preview and open `index.html` after extracting it.
+
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
 For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The optional USB toolkit supports hot-loading modules and reclaiming slots.
@@ -9,3 +13,7 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
 
 Based on fpSup and licensed under GPL-3.0. [fpSup guide](https://ijigen.github.io/fpSup/guide.html) · [LUT guide](https://ijigen.github.io/fpSup/guide/lut.html)
+
+## Contributors
+
+Codex (OpenAI) assisted with the port, debugging, and release preparation.
