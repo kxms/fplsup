@@ -1,0 +1,610 @@
+{
+  "objectBase": [
+    {
+      "kind": 6,
+      "name": "position"
+    },
+    {
+      "kind": 6,
+      "name": "size"
+    },
+    {
+      "kind": 1,
+      "name": "angle"
+    },
+    {
+      "kind": 6,
+      "name": "scale"
+    },
+    {
+      "kind": 7,
+      "name": "transform-origin"
+    },
+    {
+      "kind": 1,
+      "name": "opacity"
+    },
+    {
+      "kind": 2,
+      "name": "is-visible"
+    },
+    {
+      "kind": 2,
+      "name": "do-clip"
+    },
+    {
+      "kind": 0,
+      "name": "tab-index"
+    },
+    {
+      "kind": 2,
+      "name": "is-tab-group"
+    },
+    {
+      "kind": 9,
+      "name": "tab-group-focus-rule"
+    },
+    {
+      "kind": 2,
+      "name": "is-active"
+    },
+    {
+      "kind": 2,
+      "name": "is-render-group"
+    }
+  ],
+  "appVariableEvent": [
+    {
+      "kind": 9,
+      "name": "type"
+    },
+    {
+      "kind": 11,
+      "name": "variable-name"
+    },
+    {
+      "kind": 0,
+      "name": "component-id"
+    },
+    {
+      "kind": 11,
+      "name": "property-name"
+    },
+    {
+      "kind": 0,
+      "name": "property-subindex"
+    },
+    {
+      "kind": 9,
+      "name": "decimal-places"
+    }
+  ],
+  "appVariableChangeEvent": [
+    {
+      "kind": 11,
+      "name": "variable-name"
+    },
+    {
+      "kind": 10,
+      "name": "type"
+    },
+    {
+      "kind": 1,
+      "name": "equal-value"
+    },
+    {
+      "kind": 1,
+      "name": "greater-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "lower-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "range-lowerlimit-value"
+    },
+    {
+      "kind": 1,
+      "name": "range-upperlimit-value"
+    },
+    {
+      "kind": 11,
+      "name": "equal-string"
+    }
+  ],
+  "controlAppState": [
+    {
+      "kind": 11,
+      "name": "sync-request"
+    },
+    {
+      "kind": 2,
+      "name": "app-sync-request"
+    },
+    {
+      "kind": 2,
+      "name": "to-uic"
+    },
+    {
+      "kind": 2,
+      "name": "skip-anim"
+    },
+    {
+      "kind": 2,
+      "name": "send-all-shared-context"
+    },
+    {
+      "kind": 2,
+      "name": "view-state-event"
+    },
+    {
+      "kind": 2,
+      "name": "essential"
+    },
+    {
+      "kind": 2,
+      "name": "to-all-shared-context"
+    }
+  ],
+  "controlAnimation": [
+    {
+      "kind": 9,
+      "name": "operation"
+    },
+    {
+      "kind": 14,
+      "name": "animationset-owner"
+    },
+    {
+      "kind": 11,
+      "name": "animationset"
+    },
+    {
+      "kind": 11,
+      "name": "interval"
+    },
+    {
+      "kind": 2,
+      "name": "do-descent"
+    },
+    {
+      "kind": 1,
+      "name": "speed"
+    },
+    {
+      "kind": 2,
+      "name": "overwrite-loop"
+    },
+    {
+      "kind": 0,
+      "name": "loop-nb"
+    },
+    {
+      "kind": 11,
+      "name": "apply-frame"
+    }
+  ],
+  "controlFocus": [
+    {
+      "kind": 9,
+      "name": "operation"
+    },
+    {
+      "kind": 14,
+      "name": "object-id"
+    },
+    {
+      "kind": 2,
+      "name": "do-loop"
+    },
+    {
+      "kind": 11,
+      "name": "layout-item-index"
+    },
+    {
+      "kind": 11,
+      "name": "focus-variable"
+    }
+  ],
+  "controlAppVariable": [
+    {
+      "kind": 11,
+      "name": "destination-variable"
+    },
+    {
+      "kind": 9,
+      "name": "source-type"
+    },
+    {
+      "kind": 11,
+      "name": "source-variable"
+    },
+    {
+      "kind": 14,
+      "name": "object-id"
+    },
+    {
+      "kind": 11,
+      "name": "component-name"
+    },
+    {
+      "kind": 11,
+      "name": "component-tag"
+    },
+    {
+      "kind": 11,
+      "name": "component-property"
+    },
+    {
+      "kind": 11,
+      "name": "value"
+    }
+  ],
+  "changePropertyByControl": [
+    {
+      "kind": 14,
+      "name": "object-id"
+    },
+    {
+      "kind": 11,
+      "name": "component-name"
+    },
+    {
+      "kind": 11,
+      "name": "component-tag"
+    },
+    {
+      "kind": 11,
+      "name": "component-property"
+    },
+    {
+      "kind": 11,
+      "name": "formula"
+    },
+    {
+      "kind": 9,
+      "name": "decimal-places"
+    }
+  ],
+  "controlTimer": [
+    {
+      "kind": 14,
+      "name": "object-id"
+    },
+    {
+      "kind": 9,
+      "name": "operation"
+    }
+  ],
+  "controlValue": [
+    {
+      "kind": 1,
+      "name": "min-value"
+    },
+    {
+      "kind": 1,
+      "name": "max-value"
+    },
+    {
+      "kind": 1,
+      "name": "value"
+    },
+    {
+      "kind": 2,
+      "name": "is-value-loop"
+    },
+    {
+      "kind": 9,
+      "name": "terminal-type"
+    }
+  ],
+  "controlValueEvent": [
+    {
+      "kind": 10,
+      "name": "type"
+    },
+    {
+      "kind": 1,
+      "name": "equal-value"
+    },
+    {
+      "kind": 1,
+      "name": "greater-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "lower-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "range-lowerlimit-value"
+    },
+    {
+      "kind": 1,
+      "name": "range-upperlimit-value"
+    },
+    {
+      "kind": 10,
+      "name": "previous-type"
+    },
+    {
+      "kind": 1,
+      "name": "previous-equal-value"
+    },
+    {
+      "kind": 1,
+      "name": "previous-greater-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "previous-lower-than-value"
+    },
+    {
+      "kind": 1,
+      "name": "previous-range-lowerlimit-value"
+    },
+    {
+      "kind": 1,
+      "name": "previous-range-upperlimit-value"
+    }
+  ],
+  "focusEvent": [
+    {
+      "kind": 10,
+      "name": "type"
+    }
+  ],
+  "keyEvent": [
+    {
+      "kind": 10,
+      "name": "type"
+    },
+    {
+      "kind": 10,
+      "name": "keys"
+    },
+    {
+      "kind": 2,
+      "name": "keycode"
+    },
+    {
+      "kind": 0,
+      "name": "args"
+    },
+    {
+      "kind": 2,
+      "name": "do-propagate"
+    }
+  ],
+  "screenEvent": [
+    {
+      "kind": 10,
+      "name": "type"
+    }
+  ],
+  "timerEvent": [
+    {
+      "kind": 0,
+      "name": "timeout"
+    },
+    {
+      "kind": 2,
+      "name": "repeat"
+    }
+  ],
+  "drawImage": [
+    {
+      "kind": 13,
+      "name": "image"
+    },
+    {
+      "kind": 2,
+      "name": "do-modulate-color"
+    },
+    {
+      "kind": 3,
+      "name": "color"
+    },
+    {
+      "kind": 2,
+      "name": "do-perspective"
+    },
+    {
+      "kind": 1,
+      "name": "perspective-distance"
+    },
+    {
+      "kind": 6,
+      "name": "perspective-origin"
+    },
+    {
+      "kind": 7,
+      "name": "perspective-rotation"
+    },
+    {
+      "kind": 5,
+      "name": "rect"
+    },
+    {
+      "kind": 10,
+      "name": "layout"
+    }
+  ],
+  "drawRect": [
+    {
+      "kind": 3,
+      "name": "color"
+    },
+    {
+      "kind": 2,
+      "name": "do-fill"
+    },
+    {
+      "kind": 13,
+      "name": "fill-paint"
+    },
+    {
+      "kind": 1,
+      "name": "border-width"
+    },
+    {
+      "kind": 13,
+      "name": "border-paint"
+    },
+    {
+      "kind": 1,
+      "name": "corner-radius-top-left"
+    },
+    {
+      "kind": 1,
+      "name": "corner-radius-top-right"
+    },
+    {
+      "kind": 1,
+      "name": "corner-radius-bottom-left"
+    },
+    {
+      "kind": 1,
+      "name": "corner-radius-bottom-right"
+    },
+    {
+      "kind": 5,
+      "name": "rect"
+    },
+    {
+      "kind": 10,
+      "name": "layout"
+    }
+  ],
+  "drawText": [
+    {
+      "kind": 11,
+      "name": "text"
+    },
+    {
+      "kind": 13,
+      "name": "font-setting"
+    },
+    {
+      "kind": 0,
+      "name": "font-size"
+    },
+    {
+      "kind": 9,
+      "name": "unit"
+    },
+    {
+      "kind": 9,
+      "name": "horz-align"
+    },
+    {
+      "kind": 9,
+      "name": "vert-align"
+    },
+    {
+      "kind": 9,
+      "name": "direction"
+    },
+    {
+      "kind": 2,
+      "name": "is-single-line"
+    },
+    {
+      "kind": 2,
+      "name": "do-kerning"
+    },
+    {
+      "kind": 0,
+      "name": "pad-left"
+    },
+    {
+      "kind": 0,
+      "name": "pad-top"
+    },
+    {
+      "kind": 0,
+      "name": "pad-right"
+    },
+    {
+      "kind": 0,
+      "name": "pad-bottom"
+    },
+    {
+      "kind": 3,
+      "name": "color"
+    },
+    {
+      "kind": 3,
+      "name": "outline-color"
+    },
+    {
+      "kind": 1,
+      "name": "outline-width"
+    },
+    {
+      "kind": 9,
+      "name": "outline-mode"
+    },
+    {
+      "kind": 2,
+      "name": "do-gradient"
+    },
+    {
+      "kind": 3,
+      "name": "gradient-color"
+    },
+    {
+      "kind": 9,
+      "name": "gradient-direction"
+    },
+    {
+      "kind": 2,
+      "name": "do-shadow"
+    },
+    {
+      "kind": 3,
+      "name": "shadow-color"
+    },
+    {
+      "kind": 6,
+      "name": "shadow-offset"
+    },
+    {
+      "kind": 0,
+      "name": "shadow-blur"
+    },
+    {
+      "kind": 9,
+      "name": "truncation-mode"
+    },
+    {
+      "kind": 9,
+      "name": "wrap-mode"
+    },
+    {
+      "kind": 10,
+      "name": "repeat"
+    },
+    {
+      "kind": 6,
+      "name": "repeat-spacing"
+    },
+    {
+      "kind": 6,
+      "name": "offset"
+    },
+    {
+      "kind": 13,
+      "name": "text-decoration"
+    },
+    {
+      "kind": 5,
+      "name": "rect"
+    },
+    {
+      "kind": 10,
+      "name": "layout"
+    }
+  ]
+}

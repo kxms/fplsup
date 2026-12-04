@@ -1,0 +1,11 @@
+{
+  "upstream": "https://github.com/ijigen/fpSup",
+  "base_commit": "6f1f564b2bdd7011f7c2c1f29c3413c14d7cd8b3",
+  "license": "GPL-3.0",
+  "adaptations": "Local fp L 3.02 cold profile and AUX restoration synchronization; these adapted bytes are not asserted to be present at the upstream base commit.",
+  "source_sha256": {
+    "loader.S": "72e45330db3a16b05fa497b9a72098d58d16ac36fdddb86fd88c908e8e52dfc9",
+    "loader_fpl302.S": "424793885316d3f53ff2600f1eb8ecc695a996bd8d36619927bab7125be0b7ba",
+    "stage2.S": "ab712d733d5878fcdb720b524dafe8a765ce1f357a0a7ed963fdba2d5cafe63e"
+  }
+}

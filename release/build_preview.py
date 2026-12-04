@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Build the local bilingual card composer from verified release inputs."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import itertools
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE = ROOT / "release"
+sys.path.insert(0, str(ROOT))
+from compose import verify_package
+
+MODES = {"both": ("--instant-start", "--settings-fast-start"),
+         "instant": ("--instant-start",), "fast": ("--settings-fast-start",)}
+CORE_FILES = {
+    "both": "FPLBOTH.BIN",
+    "instant": "FPLSTART.BIN",
+    "fast": "FPLFAST.BIN",
+}
+LUT_FILES = {
+    "fpSup/COL-Share_v0.0.1test.BIN",
+    "fpSup/LUT_v0.1.10test.BIN",
+    "fpSup/UI/COLOR.BIN",
+    "fpSup/UI/FPSUP.BIN",
+}
+DISPLAY_ROWS = {"desqueeze": "FPL_DisplayTools", "zoom": "FPL_TapZoom", "flip": "FPL_ScreenFlip"}
+PRIVATE = re.compile(rb"/(?:Users|Volumes|private/tmp)/|\b(?:SDIM\d{4,}|HTR\d{5,})\b",
+                     re.IGNORECASE)
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def display_module(work, firmware, upstream, features):
+    name = "-".join(features)
+    menu = work / f"menu-{name}"
+    build = work / f"display-{name}"
+    flags = [flag for enabled, flag in (
+        ("desqueeze" not in features, "--without-desqueeze"),
+        ("zoom" in features, "--with-tap"),
+        ("flip" in features, "--with-flip"),
+    ) if enabled]
+    for script, arguments in (
+        ("build_tools_menu_candidate.py", [firmware, upstream, menu, *flags]),
+        ("build_module.py", [build, "--menu-candidate", menu, "--limit-to-menu"]),
+    ):
+        subprocess.run([sys.executable, str(ROOT / "display" / script), *map(str, arguments)],
+                       cwd=ROOT, check=True, capture_output=True)
+    receipt = json.loads((build / "build.json").read_text())
+    binary = (build / "display.fpm").read_bytes()
+    if receipt["payload_sha256"] != digest(binary) or not receipt.get("menu_assets"):
+        raise ValueError("Expected a matching display module with the native Tools menu")
+    if set(receipt["menu_assets"]["rows"]) != {DISPLAY_ROWS[feature] for feature in features}:
+        raise ValueError("Display module menu does not match the selected controls")
+    if any(receipt.get(key) for key in ("observe_only", "upstream_lut", "lut_window_probe", "icon_state_probe")):
+        raise ValueError("Display download must contain a regular display module")
+    return build / "display.fpm"
+
+
+def card_members(build, mode, lut, display_boot):
+    path = build / "fast.zip"
+    receipt = verify_package(path)
+    if receipt["resident_image"].get("continuous_test_worker") is not False:
+        raise ValueError("Preview downloads require a resident without the continuous test worker")
+    expected_display = digest(display_boot.read_bytes()) if display_boot else None
+    if receipt["resident_image"].get("display_boot_sha256") != expected_display:
+        raise ValueError("Card includes the wrong display boot module")
+    expected = {"AutoRun.txt", CORE_FILES[mode]} | (LUT_FILES if lut else set())
+    if set(receipt["files"]) != expected:
+        raise ValueError(f"{mode} download has unexpected card files")
+    with ZipFile(path) as package:
+        files = {f"SD/{name}": package.read(name) for name in sorted(expected)}
+    script = files["SD/AutoRun.txt"]
+    lines = script.splitlines(keepends=True)
+    saves = [line for line in lines if line.lower().startswith(b"mem save ")]
+    if len(saves) != 1 or b"HDRBOOT.BIN" not in saves[0]:
+        raise ValueError("Expected exactly one boot-timing export in the development card")
+    files["SD/AutoRun.txt"] = b"".join(line for line in lines if line != saves[0])
+    files["Recovery/AutoRun.txt"] = (build / "Recovery/AutoRun.txt").read_bytes()
+    return files
+
+
+def instructions(mode, lut, display, developer, language):
+    if language == "zh":
+        text = [
+            "# fpLSup",
+            "适用于 SIGMA fp L 固件 3.02。备份 SD 卡后，把 SD 文件夹中的内容复制到卡根目录。",
+        ]
+        if mode in ("instant", "both"):
+            text.append("首次由 SD 卡加载，之后保留电池正常关机再开机即可使用瞬间启动。")
+        if mode in ("fast", "both"):
+            text.append("首次成功开机后正常关机，保存冷启动缓存。")
+        if lut:
+            text.append("将 .cube 放入 fpSup/LUT/，通过「系统 → fpSup → LUT Manager」转换启用，再从 COLOR 选用。")
+        if developer:
+            text.append("使用 USB 工具时，请在相机上选「相机操控」，并在电脑上安装 `pyusb` 和 `libusb-package`。")
+        if display:
+            text.append("显示功能随卡开机加载，可在相机 STILL 模式的 Tools 菜单调整。")
+        if developer:
+            text.append("USB 开发工具支持模块热加载和槽位回收。运行 `python3 Tools/modules.py --help` 查看用法。")
+        text += ["恢复时备份当前 AutoRun.txt，再用 Recovery 目录里的 AutoRun.txt 启动一次，"
+                 "正常关机后恢复原来的启动文件。", "[fpSup 使用指南](https://ijigen.github.io/fpSup/guide.html)"]
+    else:
+        text = [
+            "# fpLSup",
+            "For SIGMA fp L firmware 3.02. Back up the card, then copy the contents of SD to the card root.",
+        ]
+        if mode in ("instant", "both"):
+            text.append("The first boot runs from the SD card. Instant Start takes effect on a normal power-switch restart.")
+        if mode in ("fast", "both"):
+            text.append("Shut down normally after the first successful boot to save the cold-start cache.")
+        if lut:
+            text.append("Put .cube files in fpSup/LUT/, use SYSTEM → fpSup → LUT Manager to convert, then select a LUT in COLOR.")
+        if developer:
+            text.append("For USB tools, select Camera Control on the camera and install `pyusb` and `libusb-package` on the computer.")
+        if display:
+            text.append("Display tools load from the card at power-on. Adjust them on the STILL Tools menu.")
+        if developer:
+            text.append("The USB developer tools support hot-loading and slot reclaim. Run `python3 Tools/modules.py --help` for options.")
+        text += ["For recovery, back up AutoRun.txt and boot once with Recovery/AutoRun.txt on the card. "
+                 "Shut down normally and restore the previous startup file.", "[fpSup guide](https://ijigen.github.io/fpSup/guide.html)"]
+    return ("\n\n".join(text) + "\n").encode("utf-8")
+
+
+def write_download(path, files):
+    for name, content in files.items():
+        if PRIVATE.search(name.encode()) or PRIVATE.search(content):
+            raise ValueError(f"Private path or capture identifier in {name}")
+    hashes = {name: digest(content) for name, content in files.items()}
+    manifest = json.dumps({"model": "SIGMA fp L", "firmware": "3.02", "files": hashes}, indent=2) + "\n"
+    with ZipFile(path, "x", compression=ZIP_DEFLATED) as archive:
+        for name, content in sorted({**files, "SHA256.json": manifest.encode("ascii")}.items()):
+            archive.writestr(name, content)
+    with ZipFile(path) as archive:
+        if archive.testzip() or set(archive.namelist()) != {"SHA256.json", *files}:
+            raise ValueError("Card archive failed verification")
+        if any(digest(archive.read(name)) != value for name, value in hashes.items()):
+            raise ValueError("Card archive file failed hash verification")
+
+
+def compile_card(args, work, mode, lut, features, display_boot):
+    build_path = work / f"{mode}-{int(lut)}-{'-'.join(features) or 'none'}"
+    command = [sys.executable, str(ROOT / "usb/build_card.py"), str(args.firmware),
+               str(build_path), "--release-profile", *MODES[mode]]
+    if lut or display_boot:
+        command += ["--display-hooks"]
+    if display_boot:
+        command += ["--display-boot", str(display_boot)]
+    if lut:
+        command += ["--lut-boot-full-trial", "--lut-offline", *map(str, args.lut_offline)]
+    subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
+    return card_members(build_path, mode, lut, display_boot)
+
+
+def build(args):
+    output = args.output.resolve()
+    if output.exists():
+        raise ValueError("Choose a new preview directory")
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        site = work / "dist"
+        shutil.copytree(RELEASE / "site", site)
+        downloads = site / "downloads"
+        downloads.mkdir()
+        for language in ("zh-CN", "en"):
+            name = f"README.{language}.md"
+            shutil.copyfile(RELEASE / name, site / name)
+        (site / ".nojekyll").touch()
+        manifest = {}
+        displays = {(): None}
+        for count in range(1, len(DISPLAY_ROWS) + 1):
+            for features in itertools.combinations(DISPLAY_ROWS, count):
+                displays[features] = display_module(work, args.firmware, args.upstream, features)
+        usb_tools = {f"Tools/{name}": (ROOT / "usb" / name).read_bytes()
+                     for name in ("modules.py", "boot_timing.py")}
+        license_files = {name: (ROOT / name).read_bytes()
+                         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")}
+        profiles = list(itertools.product(MODES, (False, True), displays))
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            jobs = {profile: workers.submit(compile_card, args, work, *profile, displays[profile[2]])
+                    for profile in profiles}
+            card_files = {profile: job.result() for profile, job in jobs.items()}
+        for mode, lut, features, developer in itertools.product(MODES, (False, True), displays, (False, True)):
+            display_key = "-".join(features) or "none"
+            files = dict(card_files[mode, lut, features])
+            if developer:
+                files.update(usb_tools)
+            files.update(license_files)
+            for suffix, language in (("zh-CN", "zh"), ("en", "en")):
+                files[f"README.{suffix}.md"] = instructions(mode, lut, features, developer, language)
+            developer_suffix = ("dev",) if developer else ()
+            key = "-".join((mode, "lut" if lut else "none", display_key, *developer_suffix))
+            suffix = "".join(f"-{feature}" for feature in (("lut",) if lut else ()) + features + developer_suffix)
+            package = downloads / f"fplsup-302-{mode}{suffix}.zip"
+            write_download(package, files)
+            manifest[key] = {"file": package.name, "bytes": package.stat().st_size, "sha256": digest(package.read_bytes())}
+        (site / "packages.js").write_text(f"window.FPL_PACKAGES = {json.dumps(manifest, indent=2)};\n", encoding="ascii")
+        shutil.copytree(site, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("firmware", type=Path, help="Local fp L 3.02 MAIN image")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--upstream", required=True, type=Path, help="Local fpSup checkout with the pinned menu remapper")
+    parser.add_argument("--lut-offline", required=True, type=Path, nargs=6,
+                        metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"))
+    args = parser.parse_args()
+    try:
+        build(args)
+    except subprocess.CalledProcessError as err:
+        parser.exit(1, f"Card build failed: {err.stderr.decode(errors='replace')}\n")
+    except (OSError, ValueError) as err:
+        parser.exit(1, f"Cannot prepare preview: {err}\n")
+    print("Built 96 verified card downloads and a local preview.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Choose tools for a SIGMA fp L 3.02 SD card.">
+  <title>fpLSup</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="packages.js" defer></script>
+  <script src="composer.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap bar-inner">
+      <a class="brand" href="./"><span class="brand-icon" aria-hidden="true"></span>fpLSup</a>
+      <nav class="language" aria-label="Language">
+        <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+        <button type="button" data-lang="en" aria-pressed="false">English</button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro" aria-labelledby="title">
+      <p class="model">SIGMA fp L <span>3.02</span></p>
+      <h1 id="title" data-text="title">相机工具下载</h1>
+      <p class="intro-text" data-text="intro">选择启动方式和需要的功能，下载对应的 SD 卡包。</p>
+    </section>
+    <div class="layout">
+      <form id="composer" class="controls">
+        <fieldset class="panel">
+          <legend data-text="startup">启动方式</legend>
+          <label class="option">
+            <input type="checkbox" name="instant" checked>
+            <span><strong data-text="instant">瞬间启动</strong><small data-text="instantDesc">正常关机再开机时缩短加载时间。</small></span>
+          </label>
+          <label class="option">
+            <input type="checkbox" name="fast" checked>
+            <span><strong data-text="fast">快速启动</strong><small data-text="fastDesc">首次成功启动并正常关机后，可加速断电后的冷启动。</small></span>
+          </label>
+        </fieldset>
+        <fieldset class="panel">
+          <legend data-text="tools">相机功能</legend>
+          <label class="option">
+            <input type="checkbox" name="lut" checked>
+            <span><strong>LUT Manager</strong><small data-text="lutDesc">机内导入和转换 .cube，在 COLOR 菜单选择。</small></span>
+          </label>
+          <label class="option">
+            <input type="checkbox" name="desqueeze">
+            <span><strong data-text="desqueeze">反挤压</strong><small data-text="desqueezeDesc">按 1.33×、1.6× 或 2× 校正取景比例，照片和视频保留镜头的压缩比例。</small></span>
+          </label>
+          <label class="option">
+            <input type="checkbox" name="zoom">
+            <span><strong data-text="zoom">放大</strong><small data-text="zoomDesc">单指轻点放大取景画面。</small></span>
+          </label>
+          <label class="option">
+            <input type="checkbox" name="flip">
+            <span><strong data-text="flip">屏幕镜像／翻转</strong><small data-text="flipDesc">镜像、旋转 180°，或同时应用两种效果。</small></span>
+          </label>
+        </fieldset>
+        <label class="option optional-tools panel">
+          <input type="checkbox" name="developer">
+          <span><strong data-text="usb">USB 开发工具</strong><small data-text="devDesc">查看槽位状态、热加载模块、卸载并回收槽位。</small></span>
+        </label>
+      </form>
+      <aside class="download panel" aria-labelledby="download-title">
+        <h2 id="download-title" data-text="package">所选卡包</h2>
+        <div id="selection" aria-live="polite">
+          <ul id="selected-tools"></ul>
+          <p class="file"><span id="file-size"></span><span id="file-name"></span></p>
+        </div>
+        <a id="download" class="button" data-text="download" aria-disabled="true">下载 ZIP</a>
+        <p id="mode-note" class="note"></p>
+        <noscript>请启用 JavaScript 以选择卡包。 JavaScript is required to choose a card package.</noscript>
+      </aside>
+    </div>
+    <section class="install panel" aria-labelledby="install-title">
+      <h2 id="install-title" data-text="install">安装</h2>
+      <ol>
+        <li data-text="installOne">先确认相机是 SIGMA fp L，固件版本 3.02，并备份 SD 卡上的原有文件。</li>
+        <li data-text="installTwo">解压 ZIP，把 SD 文件夹里的内容复制到 SD 卡根目录。</li>
+        <li data-text="installThree">正常开机。LUT Manager 位于「系统」最后一页之后的 fpSup 页面。</li>
+      </ol>
+      <p id="display-help" class="note" hidden></p>
+      <p class="doc-links"><a id="readme" href="README.zh-CN.md" data-text="readme">完整说明</a></p>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span data-text="preview">本地发布预览</span>
+    <a href="https://github.com/ijigen/fpSup" data-text="upstream">基于 fpSup 上游项目</a>
+  </footer>
+</body>
+</html>

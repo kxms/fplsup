@@ -1,0 +1,7 @@
+#include "upload.h"
+/* Data-only staging: no entrypoint, address supplied by host, code execution,
+   file write, patch, or restoration. Storage remains private until reset. */
+int fpl_stage_begin(struct fpl_usb_staging*s,uint32_t bytes,uint32_t crc){if(!s||!s->data||!bytes||bytes>s->capacity||(s->state==1||s->state==4))return -1;s->total=bytes;s->received=0;s->expected=crc;s->crc=~0u;s->state=1;return 0;}
+int fpl_stage_chunk(struct fpl_usb_staging*s,uint32_t at,const uint8_t*p,unsigned n){if(!s||!p||s->state!=1||at!=s->received||!n||n>1000||s->received>s->total||n>s->total-s->received)return -1;for(unsigned i=0;i<n;i++){uint8_t v=p[i];s->data[at+i]=v;s->crc^=v;for(unsigned j=0;j<8;j++)s->crc=(s->crc>>1)^(0xedb88320u&-(s->crc&1));}s->received+=n;return 0;}
+int fpl_stage_seal(struct fpl_usb_staging*s,uint32_t out[3]){if(!s||!out||(s->state!=1&&s->state!=4)||s->received!=s->total)return -1;if((s->crc^~0u)!=s->expected){s->state=3;return -1;}if(s->state==1){s->state=4;s->verify_pos=0;s->verify_crc=~0u;}uint32_t n=s->total-s->verify_pos;if(n>4096)n=4096;const volatile uint8_t*p=s->data+s->verify_pos;for(uint32_t i=0;i<n;i++){s->verify_crc^=p[i];for(unsigned j=0;j<8;j++)s->verify_crc=(s->verify_crc>>1)^(0xedb88320u&-(s->verify_crc&1));}s->verify_pos+=n;if(s->verify_pos==s->total){if((s->verify_crc^~0u)!=s->expected){s->state=3;return -1;}s->state=2;}out[0]=s->verify_pos;out[1]=s->verify_crc^~0u;out[2]=s->state;return 0;}
+void fpl_stage_abort(struct fpl_usb_staging*s){if(s){s->state=0;s->total=s->received=s->expected=s->crc=s->verify_pos=s->verify_crc=0;}}

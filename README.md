@@ -1,0 +1,11 @@
+# fpLSup
+
+[简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
+
+For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The optional USB toolkit supports hot-loading modules and reclaiming slots.
+
+1. Back up the SD card. Unzip the package and copy the contents of **SD** to the card root.
+2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.
+3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
+
+Based on fpSup and licensed under GPL-3.0. [fpSup guide](https://ijigen.github.io/fpSup/guide.html) · [LUT guide](https://ijigen.github.io/fpSup/guide/lut.html)

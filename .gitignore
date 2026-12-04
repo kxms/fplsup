@@ -1,0 +1,16 @@
+# Local builds, firmware, and camera media
+/dist/
+/local/
+/firmware/
+__pycache__/
+*.pyc
+*.BIN
+*.bin
+*.FPM
+*.fpm
+*.zip
+*.dng
+*.DNG
+*.mov
+*.MOV
+.DS_Store
