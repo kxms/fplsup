@@ -1,6 +1,13 @@
 #include "runtime.h"
 #include "native_backend.h"
 
+#ifdef FPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU
+static bool status_rotation_profile(struct fpl_preview_options options)
+{
+    return options.rotate180 && options.squeeze == 1;
+}
+#endif
+
 static bool held_begin(void *context)
 {
     (void)context;
@@ -109,6 +116,11 @@ static uint32_t dispatch_locked(struct fpl_display_runtime *runtime, unsigned ev
     if (event == FPL_DISPLAY_STOP) {
         runtime->stopping = true;
         runtime->controller.touch_pending = false;
+#ifdef FPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU
+        if (runtime->lcd_orientation_mask == 0x303000u &&
+            status_rotation_profile(runtime->controller.options))
+            return 1;
+#endif
         if (runtime->lcd_orientation_mask)
             (void)restore_lcd_orientation(runtime);
         runtime->restored = !runtime->restore_pending;
@@ -179,6 +191,11 @@ static uint32_t dispatch_locked(struct fpl_display_runtime *runtime, unsigned ev
             (!runtime->restore_pending || runtime->lcd_orientation_mask)) {
             snapshot.lcd_handoff_layers = fpl_preview_lcd_handoff_layers(&snapshot, picture,
                                                                          options.rotate180);
+#ifdef FPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU
+            if (picture == 3 && (snapshot.lcd_handoff_layers & 0x28u) == 0x28u &&
+                status_rotation_profile(options) && fpl_display_status_origin_ready())
+                snapshot.lcd_handoff_layers &= 0x28u;
+#endif
             for (unsigned layer = 0; layer < 6; ++layer) {
                 if (snapshot.lcd_handoff_layers & (1u << layer))
                     lcd_mask |= (options.rotate180 ? 3u : 1u) << (4 * layer);

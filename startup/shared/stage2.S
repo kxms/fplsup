@@ -283,6 +283,33 @@ stage2:
     cmp     r1, r0
     beq     2f                          @ already this loader: leave flash alone
 #ifdef FPL_PARKED_BOOT
+#ifdef FPL_LEGACY_STORE_MAGIC
+    movw    r2, #:lower16:FPL_LEGACY_STORE_MAGIC
+    movt    r2, #:upper16:FPL_LEGACY_STORE_MAGIC
+    cmp     r1, r2
+    bne     .Lcheck_empty_store
+    add     r5, r4, #4
+    movw    r3, #:lower16:STORE_LEN
+    movw    r2, #0x9dc5
+    movt    r2, #0x811c
+    movw    lr, #0x0193
+    movt    lr, #0x0100
+.Llegacy_store_checksum:
+    ldr     ip, [r5], #4
+    eor     r2, r2, ip
+    mul     r2, lr, r2
+    subs    r3, r3, #4
+    bne     .Llegacy_store_checksum
+    movw    r1, #:lower16:FPL_LEGACY_STORE_CHECK
+    movt    r1, #:upper16:FPL_LEGACY_STORE_CHECK
+    cmp     r2, r1
+    bne     2f
+    mov     r1, #0
+    str     r1, [r4]                    @ invalidate before replacing the old loader
+    dmb     sy
+    b       .Lcopy_settings_loader
+.Lcheck_empty_store:
+#endif
     cmp     r1, #0                      @ don't overwrite another settings value
     bne     2f
     add     r5, r4, #4
@@ -294,6 +321,7 @@ stage2:
     bne     4b
 #endif
 
+.Lcopy_settings_loader:
     movw    r2, #:lower16:LOADER_BASE
     movt    r2, #:upper16:LOADER_BASE
     movw    r3, #:lower16:STORE_LEN

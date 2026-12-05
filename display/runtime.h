@@ -51,6 +51,10 @@ uint32_t fpl_display_runtime_dispatch(void *context, unsigned event, void *data)
  * the verified firmware with initialized display objects. */
 void fpl_display_platform_bind(struct fpl_display_runtime *runtime);
 
+#ifdef FPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU
+bool fpl_display_status_origin_ready(void);
+#endif
+
 /* Loader-serialized registration and stop. Stop returns false until a
  * subsequent frame has restored native geometry/direction and all callback
  * references have drained. The module stays resident during that interval. */

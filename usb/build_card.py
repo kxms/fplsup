@@ -18,6 +18,8 @@ from display.verify_bindings import FPL_HASH, verify_display_methods
 from startup.accelerated_profile import (AUTORUN_CALL, AUTORUN_ENTRY, AUTORUN_STOCK, INSTANT_ENTRY_OFFSET,
                                          AUTORUN_LINE, AUTORUN_POP, AUTORUN_TABLE,
                                          COMBINED_WARM_ENTRY,
+                                         LEGACY_SETTINGS_LOADER_BYTES, LEGACY_SETTINGS_LOADER_CHECKSUM,
+                                         LEGACY_SETTINGS_LOADER_MAGIC,
                                          PARKED_END, PARKED_LOADER, PARKED_PAYLOAD, PARKED_RECORD,
                                          PARKED_RECORD_BYTES, PARKED_SOURCE, SETTINGS_STORE, SETTINGS_STORE_BYTES,
                                          STORE_BOOTSTRAP, STORE_FINISH, STORE_HELPER_BYTES, arm_branch,
@@ -136,6 +138,9 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
                          f"STORE={SETTINGS_STORE:#x}", f"STORE_MAGIC={magic:#x}", f"STORE_LEN={len(loader)}",
                          f"LOADER_BASE={PARKED_LOADER:#x}", f"ABORT_AT={STORE_FINISH:#x}",
                          f"ECHO_SLOT={SLOT:#x}", f"FPL_BOOT_SOURCE={PARKED_SOURCE:#x}"]
+        if combined and len(loader) == LEGACY_SETTINGS_LOADER_BYTES:
+            stage2_flags += [f"FPL_LEGACY_STORE_MAGIC={LEGACY_SETTINGS_LOADER_MAGIC:#x}",
+                             f"FPL_LEGACY_STORE_CHECK={LEGACY_SETTINGS_LOADER_CHECKSUM:#x}"]
     if combined:
         stub = assemble(shared / "instant_fpl302.S",
                         [f"BOOT_BASE={PARKED_LOADER:#x}", f"FPL_WARM_STUB_AT={instant_entry:#x}",

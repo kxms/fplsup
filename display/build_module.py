@@ -100,9 +100,11 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     menu_assets = None
     menu_flags = ()
     candidate_manifest = None
+    menu_status_origin = False
     pool_reserve = 0
     if menu_candidate:
         candidate_manifest = json.loads((menu_candidate / "manifest.json").read_text(encoding="utf-8"))
+        menu_status_origin = "FPL_ScreenFlip" in candidate_manifest["candidate"].get("rows", {})
         pool_reserve = candidate_manifest["candidate"].get("shared_pool_reserve_bytes", 0)
         if pool_reserve not in (0, 4096):
             raise ValueError("Unexpected shared string pool reserve")
@@ -124,6 +126,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             if upstream_lut:
                 extra += ("-Os",)
             mode = (("-DFPL_DISPLAY_OBSERVE_ONLY",) if observe_only and name == "module.c" else ())
+            if menu_status_origin and name in {"runtime.c", "platform.c"}:
+                mode += ("-DFPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU",)
             menu_mode = ("-DFPL_DISPLAY_MENU_NATIVE",) if menu_candidate and name == "module.c" else ()
             if name == "module.c":
                 menu_mode += menu_flags
