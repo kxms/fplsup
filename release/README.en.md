@@ -16,7 +16,7 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 
 Select New LUT in the card composer. Choose Original LUT to download the previous version, or clear both boxes for a package without LUT.
 
-Import and convert .cube files in SYSTEM → fpSup → LUT Manager. Select a LUT in COLOR, then open its details to adjust contrast, sharpness and saturation. Each LUT retains these settings after a restart. Live view keeps the previous look until the newly selected LUT is ready.
+Import and convert .cube files in SYSTEM → fpSup → LUT Manager. Select a LUT in COLOR and use the camera’s built-in contrast, sharpness, and saturation controls in COLOR details. Each LUT retains these settings after a restart.
 
 When switching versions, back up the card, overwrite the existing program files with the selected package, and retain your LUT and cache folders.
 

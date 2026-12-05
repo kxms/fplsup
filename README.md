@@ -4,7 +4,7 @@
 
 Choose your tools to download a ready-to-copy SD card ZIP.
 
-Choose the original LUT or the new LUT with per-LUT contrast, sharpness and saturation settings.
+The new LUT option works with the camera’s built-in contrast, sharpness, and saturation controls.
 
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
