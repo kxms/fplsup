@@ -7,6 +7,8 @@
       instantDesc: "正常关机再开机时缩短加载时间。",
       fastDesc: "首次成功启动并正常关机后，可加速断电后的冷启动。",
       lutDesc: "机内导入和转换 .cube，在 COLOR 菜单选择。",
+      lutOriginal: "原版 LUT", lutAdjustments: "新版 LUT",
+      lutAdjustmentsDesc: "每支 LUT 单独记住对比度、锐度和饱和度，切换时保持旧色直到新 LUT 就绪。",
       desqueeze: "反挤压", desqueezeDesc: "按 1.33×、1.6× 或 2× 校正取景比例，照片和视频保留镜头的压缩比例。",
       zoom: "放大", zoomDesc: "单指轻点放大取景画面。",
       flip: "屏幕镜像／翻转", flipDesc: "镜像、旋转 180°，或同时应用两种效果。",
@@ -29,6 +31,8 @@
       instantDesc: "Speeds up a normal power-switch restart.",
       fastDesc: "Speeds up cold boots after the first successful boot and shutdown.",
       lutDesc: "Import and convert .cube files on camera, then select them in COLOR.",
+      lutOriginal: "Original LUT", lutAdjustments: "New LUT",
+      lutAdjustmentsDesc: "Save contrast, sharpness and saturation per LUT. Keep the previous look until the new LUT is ready.",
       desqueeze: "Desqueeze", desqueezeDesc: "Correct live view at 1.33×, 1.6× or 2×. Photos and videos keep the lens’s squeezed aspect ratio.",
       zoom: "Tap to Zoom", zoomDesc: "Tap the screen with one finger to magnify live view.",
       flip: "Screen Mirror / Flip", flipDesc: "Mirror the display, rotate it 180°, or apply both.",
@@ -49,23 +53,34 @@
   const form = document.querySelector("#composer");
   const button = document.querySelector("#download");
   const available = window.FPL_PACKAGES || {};
+  const hasLutAdjustments = Object.keys(available).some((key) => key.includes("-lut-adjustments-"));
+  const originalLut = form.elements.lut;
+  const newLut = form.elements.lut_adjustments;
+  document.querySelector("#lut-adjustments-option").hidden = !hasLutAdjustments;
+  newLut.disabled = !hasLutAdjustments;
   let language = "zh";
 
-  function update() {
+  function update(event) {
+    if (originalLut.checked && newLut.checked) {
+      if (event?.target === newLut && hasLutAdjustments) originalLut.checked = false;
+      else newLut.checked = false;
+    }
     const t = labels[language];
     const starts = ["instant", "fast"].filter((name) => form.elements[name].checked);
     const boot = starts.length === 2 ? "both" : starts[0];
-    const lut = form.elements.lut.checked;
     const display = ["desqueeze", "zoom", "flip"].filter((name) => form.elements[name].checked);
     const developer = form.elements.developer.checked;
-    const key = [boot, lut ? "lut" : "none", display.join("-") || "none", ...(developer ? ["dev"] : [])].join("-");
+    const lutKey = hasLutAdjustments && newLut.checked ? "lut-adjustments" : originalLut.checked ? "lut" : "none";
+    const lutLabel = {lut: t.lutOriginal, "lut-adjustments": t.lutAdjustments}[lutKey];
+    const key = [boot, lutKey, display.join("-") || "none", ...(developer ? ["dev"] : [])].join("-");
     const pkg = available[key];
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     document.querySelectorAll("[data-text]").forEach((el) => { el.textContent = t[el.dataset.text]; });
     document.querySelectorAll("[data-lang]").forEach((el) => {
       el.setAttribute("aria-pressed", String(el.dataset.lang === language));
     });
-    const list = [...starts.map((name) => t[name]), ...(lut ? ["LUT Manager"] : []), ...display.map((name) => t[name]),
+    const list = [...starts.map((name) => t[name]), ...(lutLabel ? [lutLabel] : []),
+      ...display.map((name) => t[name]),
       ...(developer ? [t.usb] : [])];
     document.querySelector("#selected-tools").replaceChildren(...list.map((label) => {
       const li = document.createElement("li");
@@ -86,7 +101,7 @@
     document.querySelector("#mode-note").textContent = t[`${boot}Note`] || "";
     document.querySelector("#display-help").hidden = !display.length;
     document.querySelector("#display-help").textContent = t.displayHelp;
-    document.querySelector("[data-text=installThree]").textContent = lut ? t.installLut : t.installThree;
+    document.querySelector("[data-text=installThree]").textContent = lutLabel ? t.installLut : t.installThree;
     document.querySelector("#readme").href = language === "zh" ? "README.zh-CN.md" : "README.en.md";
   }
 

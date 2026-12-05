@@ -12,6 +12,14 @@
 2. 开机后按包内说明启用所选功能。显示工具随卡启动，LUT 在机内转换。
 3. 更新时保留自己的 `fpSup/LUT/` 和 `fpSup/LUTDATA/`。
 
+## 新版 LUT
+
+在下载页勾选「新版 LUT」。改回「原版 LUT」即可下载原版卡包。两项都取消时，下载的卡包不含 LUT。
+
+导入和转换 .cube 仍在「系统 → fpSup → LUT Manager」完成。用 COLOR 选择 LUT，在详情页调节对比度、锐度和饱和度。每支 LUT 单独保存这三项，重启后仍会保留。切换时保留上一支 LUT 的颜色，等新 LUT 就绪后再更新画面。
+
+升级或切回原版时，先备份 SD 卡，用所选卡包覆盖原有程序文件，并保留上面的 LUT 和缓存目录。
+
 本项目基于 fpSup，许可证为 GPL-3.0。 [fpSup 指南](https://ijigen.github.io/fpSup/guide.html) · [LUT 使用说明](https://ijigen.github.io/fpSup/guide/lut.html)
 
 ## 贡献者

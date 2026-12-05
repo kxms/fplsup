@@ -57,8 +57,14 @@ def read_runtime(runtime):
     code = (runtime / f"{target}.bin").read_bytes()
     metadata = json.loads((runtime / "link.json").read_text())
     entry = metadata["exports"]["sup_entry"]
+    # The offline linker has already resolved R_ARM_REL32 between sections
+    # within the image. Both addresses move by the same delta on the camera.
+    unresolved = [item for item in metadata["relocations"] if not (
+        item["type"] == 3 and item["movable"] is True and
+        0 <= item["target_offset"] < len(code) and
+        0 <= item["offset"] <= len(code) - 4)]
     if (receipt["linked_sha256"] != sha256(code).hexdigest() or
-            metadata["bytes"] != len(code) or metadata["relocations"] or
+            metadata["bytes"] != len(code) or unresolved or
             entry != receipt["entry_offset"] or not entry & 1 or entry >= len(code)):
         raise ValueError("Expected a matching position-independent Thumb runtime build")
     return receipt, code, entry

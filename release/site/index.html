@@ -40,11 +40,18 @@
           </label>
         </fieldset>
         <fieldset class="panel">
-          <legend data-text="tools">相机功能</legend>
+          <legend>LUT Manager</legend>
           <label class="option">
             <input type="checkbox" name="lut" checked>
-            <span><strong>LUT Manager</strong><small data-text="lutDesc">机内导入和转换 .cube，在 COLOR 菜单选择。</small></span>
+            <span><strong data-text="lutOriginal">原版 LUT</strong><small data-text="lutDesc">机内导入和转换 .cube，在 COLOR 菜单选择。</small></span>
           </label>
+          <label class="option" id="lut-adjustments-option" hidden>
+            <input type="checkbox" name="lut_adjustments" disabled>
+            <span><strong data-text="lutAdjustments">新版 LUT</strong><small data-text="lutAdjustmentsDesc">每支 LUT 单独记住对比度、锐度和饱和度，切换时保持旧色直到新 LUT 就绪。</small></span>
+          </label>
+        </fieldset>
+        <fieldset class="panel">
+          <legend data-text="tools">相机功能</legend>
           <label class="option">
             <input type="checkbox" name="desqueeze">
             <span><strong data-text="desqueeze">反挤压</strong><small data-text="desqueezeDesc">按 1.33×、1.6× 或 2× 校正取景比例，照片和视频保留镜头的压缩比例。</small></span>

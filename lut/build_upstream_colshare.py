@@ -127,7 +127,8 @@ def resource_bindings(root, fp, fpl, files, bindings):
     return {"fp": start, "fp_l": new_start, "bytes": len(old_page), "sha256": sha256(old_page).hexdigest()}
 
 
-def build(checkout, fp, fpl, data, handler, output):
+def build(checkout, fp, fpl, data, handler, output, *, native_controls=False,
+          per_lut_adjustments=False, independent_mode=False):
     if output.exists():
         raise ValueError("Choose a new output directory")
     upstream = PinnedSources(checkout, REVISION)
@@ -149,6 +150,24 @@ def build(checkout, fp, fpl, data, handler, output):
         mapped, changes = apply_bindings(files, bindings)
         mapped[FILE_VIEW] = replace_one(mapped[FILE_VIEW], b".word   0xC05E5BF1",
                                         f".word   {view + 5:#010x}".encode(), "file-view continuation")
+        per_lut_adjustments = per_lut_adjustments or independent_mode
+        native_controls = native_controls or per_lut_adjustments
+        if native_controls:
+            from native_controls_profile import PROFILE, adapt_colshare, verify_native_catalogue
+            verify_native_catalogue(fpl, data)
+            if independent_mode:
+                from independent_mode_profile import CARRIER_ENUM, CARRIER_ROW, verify_independent_mode
+                verify_independent_mode(fpl, data)
+                mapped[COLSHARE] = adapt_colshare(mapped[COLSHARE], carrier_enum=CARRIER_ENUM,
+                                                carrier_row=CARRIER_ROW)
+            else:
+                mapped[COLSHARE] = adapt_colshare(mapped[COLSHARE])
+            if per_lut_adjustments:
+                from per_lut_profile import PROFILE, adapt_per_lut_colshare
+                adapt_per_lut_colshare(mapped, COLSHARE)
+            if independent_mode:
+                from independent_mode_profile import PROFILE, adapt_independent_colshare
+                adapt_independent_colshare(mapped, COLSHARE)
         native = {name: mapped[name] for name in FILES if name.endswith((".h", ".c"))}
         original = {name: files[name] for name in native}
         constants = set(inventory(original)["firmware_constant_candidates"])
@@ -231,6 +250,8 @@ Path('colshare-facts.json').write_text(json.dumps(facts))
             "file_view_continue": f"{view + 5:#010x}", "tile_source": "fpSup/lut/import_ui.py",
             "native_lexical_constants_without_remapping": sorted(unmapped), "packed": facts,
         }
+        if native_controls:
+            receipt["color_profile"] = PROFILE
         output.mkdir(parents=True, exist_ok=False)
         (output / "colshare.blob").write_bytes(blob)
         (output / "colshare.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -244,10 +265,18 @@ def main():
     parser.add_argument("fp_l_data", type=Path)
     parser.add_argument("file_view_source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--native-controls", action="store_true",
+                        help="Expose the LUT rows through a non-OFF stock mode for the experimental LUT runtime")
+    parser.add_argument("--per-lut-adjustments", action="store_true",
+                        help="Pair with a LUT runtime that remembers each LUT's adjustments")
+    parser.add_argument("--independent-mode", action="store_true",
+                        help="Pair with the experimental dedicated ISP key build")
     args = parser.parse_args()
     try:
         build(args.checkout, args.fp_main.read_bytes(), args.fp_l_main.read_bytes(),
-              args.fp_l_data.read_bytes(), args.file_view_source.read_bytes(), args.output)
+              args.fp_l_data.read_bytes(), args.file_view_source.read_bytes(), args.output,
+              native_controls=args.native_controls, per_lut_adjustments=args.per_lut_adjustments,
+              independent_mode=args.independent_mode)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build upstream COL-Share: {exc}\n")
     print("Built the pinned 12-row COL-Share component for offline inspection.")

@@ -156,7 +156,8 @@ def service_contract(stage, output, members):
 
 
 def build(checkout, output, fp=None, fpl=None, data=None, *, version="0.1.0test",
-          still_offline=False):
+          still_offline=False, native_controls=False, per_lut_adjustments=False,
+          per_lut_trace=False, independent_mode=False):
     if output.exists():
         raise ValueError("Choose a new output directory")
     revision = REFERENCE_REVISIONS[version]
@@ -171,6 +172,12 @@ def build(checkout, output, fp=None, fpl=None, data=None, *, version="0.1.0test"
         raise ValueError("DATA verification requires both stock MAIN images")
     if still_offline and (not latest or fp is None):
         raise ValueError("The still-only offline build requires LUT 0.1.10test and both stock MAIN images")
+    per_lut_adjustments = per_lut_adjustments or independent_mode
+    native_controls = native_controls or per_lut_adjustments
+    if per_lut_trace and not per_lut_adjustments:
+        raise ValueError("Adjustment tracing requires the per-LUT profile")
+    if native_controls and (not latest or fp is None or data is None):
+        raise ValueError("The native-controls profile requires LUT 0.1.10test and both MAIN images plus fp L DATA")
     if fp is not None:
         from upstream_runtime_bindings import verified_bindings, apply_bindings
         bindings = verified_bindings(fp, fpl, data, lut_0110=latest)
@@ -184,6 +191,22 @@ def build(checkout, output, fp=None, fpl=None, data=None, *, version="0.1.0test"
             gain_references = gain_assembly_sources(files[GAIN_SOURCE])
         else:
             files[GAIN_SOURCE], gain_references = apply_verified_gain_assembly(files[GAIN_SOURCE], bindings)
+    if native_controls:
+        from native_controls_profile import PROFILE, adapt_runtime, native_headers, verify_native_catalogue
+        verify_native_catalogue(fpl, data)
+        files[GAIN_SOURCE] = adapt_runtime(files[GAIN_SOURCE])
+        for name, content in native_headers().items():
+            files[str(PurePosixPath(GAIN_SOURCE).with_name(name))] = content
+        if per_lut_adjustments:
+            from per_lut_profile import PROFILE, adapt_per_lut, verify_adjustment_scales
+            verify_adjustment_scales(fpl)
+            adapt_per_lut(files)
+            if per_lut_trace:
+                PROFILE = "native-controls-per-lut-diagnostic"
+        if independent_mode:
+            from independent_mode_profile import PROFILE, adapt_independent_runtime, verify_independent_mode
+            verify_independent_mode(fpl, data)
+            adapt_independent_runtime(files)
     prefix = "fp-l-partial-offline" if fp is not None else "upstream-fp502-reference"
     output.mkdir(parents=True)
     stage = output / "source"
@@ -199,6 +222,8 @@ def build(checkout, output, fp=None, fpl=None, data=None, *, version="0.1.0test"
     if still_offline:
         # fpSup's own mode for omitting the CinemaDNG gain rule.
         command.append("-DLUT_BISECT=4")
+    if per_lut_trace:
+        command.append("-DFPL_PER_LUT_TRACE")
     for root in INCLUDES:
         command += ["-I", str(stage / root)]
     command += ["-c", str(stage / ENTRY), "-o", str(obj)]
@@ -262,6 +287,8 @@ def build(checkout, output, fp=None, fpl=None, data=None, *, version="0.1.0test"
                ],
                **inventory(original_files)}
     mapped = {change["source"] for change in changes}
+    if native_controls:
+        receipt["color_profile"] = PROFILE
     receipt["unmapped_constant_candidates"] = sorted(set(receipt["firmware_constant_candidates"]) - mapped)
     receipt["verified_constant_candidates"] = len(mapped & set(receipt["firmware_constant_candidates"]))
     receipt["verified_instruction_guard_values"] = len({change["source"] for change in changes
@@ -292,13 +319,22 @@ def main():
     parser.add_argument("--reference-version", choices=REFERENCE_REVISIONS, default="0.1.0test")
     parser.add_argument("--still-offline", action="store_true",
                         help="Use upstream's disabled CinemaDNG gain rule for the offline photo build")
+    parser.add_argument("--native-controls", action="store_true",
+                        help="Build the experimental non-OFF LUT profile")
+    parser.add_argument("--per-lut-adjustments", action="store_true",
+                        help="Remember contrast, sharpness and saturation for each LUT")
+    parser.add_argument("--per-lut-trace", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--independent-mode", action="store_true",
+                        help="Build the experimental dedicated ISP key for offline replay")
     args = parser.parse_args()
     try:
         receipt = build(args.checkout, args.output,
                         args.fp_main.read_bytes() if args.fp_main else None,
                         args.fp_l_main.read_bytes() if args.fp_l_main else None,
                         args.fp_l_data.read_bytes() if args.fp_l_data else None,
-                        version=args.reference_version, still_offline=args.still_offline)
+                        version=args.reference_version, still_offline=args.still_offline,
+                        native_controls=args.native_controls, per_lut_adjustments=args.per_lut_adjustments,
+                        per_lut_trace=args.per_lut_trace, independent_mode=args.independent_mode)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot prepare upstream runtime: {exc}\n")
     print(f"Compiled and linked {len(receipt['source_sha256'])} pinned upstream files; "

@@ -255,6 +255,8 @@ def read_lut_boot_files(services, runtime, library, colshare, home_card, manager
     cols = (colshare / "colshare.blob").read_bytes()
     cols_header = verify_sup_header(cols, 0x534c4f43)
     cols_receipt = json.loads((colshare / "colshare.json").read_text())
+    if cols_receipt.get("color_profile") != runtime_receipt.get("color_profile"):
+        raise ValueError("LUT and COL-Share must use the same color profile")
     cols_facts = cols_receipt["packed"]
     if (cols_receipt["upstream_commit"] != revision or
             cols_facts["sha256"] != sha256(cols).hexdigest() or

@@ -12,6 +12,14 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.
 3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
 
+## New LUT
+
+Select New LUT in the card composer. Choose Original LUT to download the previous version, or clear both boxes for a package without LUT.
+
+Import and convert .cube files in SYSTEM → fpSup → LUT Manager. Select a LUT in COLOR, then open its details to adjust contrast, sharpness and saturation. Each LUT retains these settings after a restart. Live view keeps the previous look until the newly selected LUT is ready.
+
+When switching versions, back up the card, overwrite the existing program files with the selected package, and retain your LUT and cache folders.
+
 Based on fpSup and licensed under GPL-3.0. [fpSup guide](https://ijigen.github.io/fpSup/guide.html) · [LUT guide](https://ijigen.github.io/fpSup/guide/lut.html)
 
 ## Contributors

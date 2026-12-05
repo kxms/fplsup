@@ -22,6 +22,13 @@ The composer builds the display menu from the pinned fpSup remapper for each sel
 
 See [source attribution](../THIRD_PARTY_NOTICES.md) for the upstream revisions. Some LUT builders also need local Sigma fp 5.02 MAIN and fp L 3.02 DATA images. The stock file-view input to `build_upstream_colshare.py` comes from the matching pinned fpSup source tree.
 
+To include the new LUT option, build a second pair with
+`--independent-mode` passed to both `prepare_upstream_runtime.py` and
+`build_upstream_colshare.py`. Use the second runtime to build its empty library,
+then supply those six inputs under `--lut-adjustments-offline` in addition to the
+regular `--lut-offline` inputs. The composer allows either LUT version or
+neither and defaults to the original version.
+
 The output contains the composer and its ZIP downloads. Serve only the output directory to preview it. Keep the local firmware, camera data, and intermediate builds outside the site. Offline checks verify the downloads.
 
 Some feature combinations still need camera testing.

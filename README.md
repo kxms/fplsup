@@ -4,6 +4,8 @@
 
 Choose your tools to download a ready-to-copy SD card ZIP.
 
+Choose the original LUT or the new LUT with per-LUT contrast, sharpness and saturation settings.
+
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
 For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The optional USB toolkit supports hot-loading modules and reclaiming slots.
