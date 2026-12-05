@@ -4,7 +4,7 @@
 
 Choose your tools to download a ready-to-copy SD card ZIP.
 
-The new LUT option works with the camera’s built-in contrast, sharpness, and saturation controls.
+The new LUT option works with the camera’s built-in Tone, contrast, sharpness, and saturation controls.
 
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
