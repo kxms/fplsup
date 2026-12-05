@@ -99,11 +99,17 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     ) if upstream_lut else ()
     menu_assets = None
     menu_flags = ()
+    candidate_manifest = None
+    pool_reserve = 0
+    if menu_candidate:
+        candidate_manifest = json.loads((menu_candidate / "manifest.json").read_text(encoding="utf-8"))
+        pool_reserve = candidate_manifest["candidate"].get("shared_pool_reserve_bytes", 0)
+        if pool_reserve not in (0, 4096):
+            raise ValueError("Unexpected shared string pool reserve")
     if limit_to_menu:
         if not menu_candidate:
             raise ValueError("Limiting controls requires a native menu candidate")
-        manifest = json.loads((menu_candidate / "manifest.json").read_text(encoding="utf-8"))
-        rows = manifest["candidate"]["rows"]
+        rows = candidate_manifest["candidate"]["rows"]
         if not rows or not rows.keys() <= MENU_FEATURES.keys():
             raise ValueError("Unexpected Tools rows in selected menu")
         menu_flags = (f"-DFPL_DISPLAY_MENU_FEATURES={sum(MENU_FEATURES[row] for row in rows)}u",)
@@ -123,6 +129,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 menu_mode += menu_flags
             if limit_to_menu and name == "menu_resources.c":
                 menu_mode += (f"-DFPL_SELECTED_TOOLS_PAGE_BYTES={page_bytes}u",)
+            if pool_reserve and name == "menu_resources.c":
+                menu_mode += (f"-DFPL_DISPLAY_SHARED_POOL_RESERVE={pool_reserve}u",)
             if lut_window_probe and name == "module.c":
                 menu_mode += ("-DFPL_LUT_WINDOW_PROBE",)
             if icon_state_probe and name == "module.c":
@@ -159,10 +167,6 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             pool = candidate / "ui-strings.resource"
             if not page.is_file() or not pool.is_file():
                 raise ValueError("Menu candidate must contain tools-page.resource and ui-strings.resource")
-            manifest_path = candidate / "manifest.json"
-            if not manifest_path.is_file():
-                raise ValueError("Menu candidate is missing manifest.json")
-            candidate_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if color_resources and not candidate_manifest.get("candidate", {}).get("color_label_reserved"):
                 raise ValueError("COLOR requires a Tools candidate built with --reserve-color-label")
             if candidate_manifest.get("status") != "OFFLINE_MENU_PAGE_CANDIDATE_NOT_DEPLOYABLE":
@@ -171,6 +175,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 actual = sha256(path.read_bytes()).hexdigest()
                 if candidate_manifest.get("candidate", {}).get(name) != actual:
                     raise ValueError(f"Menu candidate {name} does not match its manifest")
+            if pool_reserve and pool.read_bytes()[176152:176152 + pool_reserve] != bytes(pool_reserve):
+                raise ValueError("Menu candidate shared string reserve must be empty")
             menu_assets = {
                 "page_bytes": page.stat().st_size,
                 "page_sha256": sha256(page.read_bytes()).hexdigest(),

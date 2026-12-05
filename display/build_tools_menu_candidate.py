@@ -27,6 +27,8 @@ ROOT_ID = 5063
 DONOR_PARENT_ID = 92
 PARENT_ID = 101
 TOOLS_END = 0x2B79ACE
+SHARED_POOL_RESERVE_BYTES = 4096
+TOOLS_ROW_Y = {"desqueeze": 324, "flip": 405, "zoom": 486}
 DONOR_BASE = 0x2B5EB67
 MODE_GROUP = 0x2B4DEDC
 VISIBILITY_CLIP = 0x2B5EB8F
@@ -197,9 +199,12 @@ def extend_header(header: bytes, parsed: dict, donor_records, donor_groups,
 
 def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
           reserve_color_label: bool = False, with_tap: bool = False,
-          with_desqueeze: bool = True) -> tuple[bytes, bytes, dict]:
+          with_desqueeze: bool = True, *,
+          shared_pool: bool = False) -> tuple[bytes, bytes, dict]:
     if not (with_desqueeze or with_flip or with_tap):
         raise ValueError("Select at least one Tools row")
+    if shared_pool and reserve_color_label:
+        raise ValueError("Shared pool mode preserves the existing COLOR strings")
     if sha256(main).hexdigest() != MAIN_SHA256:
         raise ValueError("input is not the pinned fp L 3.02 MAIN image")
     page = main[PAGE_START:PAGE_START + PAGE_BYTES]
@@ -217,6 +222,8 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
     # Reserve it before assigning any display strings to the shared pool.
     if reserve_color_label and pool.intern("LUT") != POOL_BYTES:
         raise ValueError("COLOR label offset differs from the native page format")
+    if shared_pool:
+        pool.data.extend(bytes(POOL_BYTES + SHARED_POOL_RESERVE_BYTES - len(pool.data)))
     page_records = list(parse_records(page, PAGE_START))
     donor_records = [r for r in page_records if DONOR_START <= r.offset < DONOR_START + DONOR_BYTES]
     if not donor_records or donor_records[0].offset != DONOR_START or donor_records[-1].offset + len(donor_records[-1].data) != DONOR_START + DONOR_BYTES:
@@ -242,10 +249,10 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
     schemas = json.loads(schema_bytes)
     profiles = []
     if with_desqueeze:
-        profiles.append(("FPL_DisplayTools", 324,
+        profiles.append(("FPL_DisplayTools", TOOLS_ROW_Y["desqueeze"],
                          "MV_FPL_DisplayMode", "Desqueeze", ("Off", "1.33x", "1.6x", "2x")))
     if with_flip:
-        profiles.append(("FPL_ScreenFlip", 324 + 81 * len(profiles),
+        profiles.append(("FPL_ScreenFlip", TOOLS_ROW_Y["flip"],
                          "MV_FPL_ScreenFlip", "Screen Flip", ("Off", "180", "Mirror", "180+Mirror")))
 
     tap_records = [r for r in page_records if TAP_DONOR_START <= r.offset < TAP_DONOR_END] if with_tap else []
@@ -313,7 +320,7 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
         namespace.update(mapping.values())
 
     if with_tap:
-        row, y, variable, title, choices = ("FPL_TapZoom", 324 + 81 * len(profiles),
+        row, y, variable, title, choices = ("FPL_TapZoom", TOOLS_ROW_Y["zoom"],
                                             "MV_FPL_TapZoom", "Tap to Zoom", ("Off", "On"))
         tap_fields = {address: (40 if i < 2 else 36, "MV_DSPMODFIX_AudioMeter", variable)
                       for i, address in enumerate(TAP_VARIABLE_FIELDS)}
@@ -458,6 +465,7 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
                       "page_sha256": sha256(candidate_page).hexdigest(),
                       "string_pool_length": len(candidate_pool),
                       "color_label_reserved": reserve_color_label,
+                      "shared_pool_reserve_bytes": SHARED_POOL_RESERVE_BYTES if shared_pool else 0,
                       "string_pool_sha256": sha256(candidate_pool).hexdigest(),
                       "new_root_id": new_root, "parent_id": PARENT_ID,
                       "mode_group": "STILL_CINE", "visible_clip": 2,
@@ -488,13 +496,15 @@ def main() -> int:
                         help="Reserve the native COLOR label in the shared string pool")
     parser.add_argument("--with-tap", action="store_true", help="Add Tap to Zoom to Tools")
     parser.add_argument("--without-desqueeze", action="store_true", help="Omit Desqueeze from Tools")
+    parser.add_argument("--shared-pool", action="store_true",
+                        help="Reserve space to preserve any existing LUT string suffix")
     args = parser.parse_args()
     try:
         if args.output.exists():
             raise ValueError("output already exists; choose a new directory")
         page, pool, manifest = build(args.main.read_bytes(), args.fpsup_root,
                                      args.with_flip, args.reserve_color_label, args.with_tap,
-                                     not args.without_desqueeze)
+                                     not args.without_desqueeze, shared_pool=args.shared_pool)
         args.output.mkdir(parents=True)
         (args.output / "tools-page.resource").write_bytes(page)
         (args.output / "ui-strings.resource").write_bytes(pool)

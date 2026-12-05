@@ -52,7 +52,7 @@ def display_module(work, firmware, upstream, features):
         ("flip" in features, "--with-flip"),
     ) if enabled]
     for script, arguments in (
-        ("build_tools_menu_candidate.py", [firmware, upstream, menu, *flags]),
+        ("build_tools_menu_candidate.py", [firmware, upstream, menu, "--shared-pool", *flags]),
         ("build_module.py", [build, "--menu-candidate", menu, "--limit-to-menu"]),
     ):
         subprocess.run([sys.executable, str(ROOT / "display" / script), *map(str, arguments)],
