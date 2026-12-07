@@ -8,7 +8,7 @@ The new LUT option works with the camera’s built-in Tone, contrast, sharpness,
 
 [简体中文](release/README.zh-CN.md) · [Build and test status](release/BUILD.md)
 
-For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The optional USB toolkit supports hot-loading modules and reclaiming slots.
+For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools (including on-camera **Ultra HDR JPEG** in [hdr/](hdr/README.md)). The optional USB toolkit supports hot-loading modules and reclaiming slots.
 
 1. Back up the SD card. Unzip the package and copy the contents of **SD** to the card root.
 2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.

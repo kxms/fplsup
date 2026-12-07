@@ -73,6 +73,10 @@ static void event(unsigned code,uint32_t detail){uint32_t seq=event_log[2]+1;eve
 #define event(code,detail) ((void)0)
 #endif
 static FplLoaderApi*loader_api;
+#ifdef FPL_RESIDENT_HDR_BOOT
+static struct fpl_plugin_manager hdr_plugins;
+static const FplLoaderApi *hdr_observer_owner;
+#endif
 static struct fpl_plugin_manager plugins;
 static void*plugin_alloc(void*c,uint32_t bytes,uint32_t desc[4]){(void)c;((void*(*)(void*,uint32_t,uint32_t,uint32_t))0xc001d740u)(desc,0,bytes,0);return (void*)(uintptr_t)((uint32_t(*)(void*))0xc001d7f0u)(desc);}
 static uint32_t plugin_address(void*c,void*p){(void)c;return (uint32_t)(uintptr_t)p;}
@@ -175,6 +179,9 @@ static int plugin_register_observers(const FplLoaderApi *api,uint32_t abi,
                                      uint32_t entries[FPL_RESIDENT_OBSERVER_ENTRIES]){
 #ifdef FPL_RESIDENT_AUX_GATES
  if(abi==FPL_RESIDENT_AUX_ABI)return plugin_register_aux(api,callbacks,entries);
+#endif
+#ifdef FPL_RESIDENT_HDR_BOOT
+ if(hdr_observer_owner)return 0;
 #endif
  if((abi!=FPL_RESIDENT_OBSERVER_ABI&&abi!=4u&&abi!=5u)||observer_owner||!plugins.used)return 0;
  struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
@@ -501,7 +508,136 @@ static int plugin_retire(void *context,uint32_t base,uint32_t generation,uint32_
  return plugin_control(manager,FPL_USB_PLUGIN_IDENTITY,out);
 }
 static int plugin_read(void*c,uint32_t at,uint8_t*out,unsigned n){(void)c;if(!plugins.used||!n||n>996)return -1;struct fpl_plugin_slot*s=&plugins.slots[plugins.used-1];if(s->state!=4||n>s->bytes||at>s->bytes-n)return -1;const volatile uint8_t*p=(const volatile uint8_t*)s->image+at;for(unsigned i=0;i<n;i++)out[i]=p[i];return 0;}
+#ifdef FPL_RESIDENT_HDR_BOOT
+extern const uint8_t fpl_card_hdr_image[], fpl_card_hdr_image_end[];
+
+static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
+                                  const uint32_t *callbacks, uint32_t *entries)
+{
+ if(abi!=5u||hdr_observer_owner||(observer_owner
+#ifdef FPL_RESIDENT_AUX_GATES
+    &&fpl_resident_observer_abi<=5u
+#endif
+    )||!hdr_plugins.used)return 0;
+ struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+ const unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+1u;
+ const unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+1u;
+ if(api!=&slot->api||slot->state!=1||
+    !plugin_span(slot,(uintptr_t)callbacks,callback_count*4u)||
+    !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
+ for(unsigned i=0;i<callback_count;i++)
+  if(!plugin_span(slot,callbacks[i],4))return 0;
+ const uint32_t targets[FPL_RESIDENT_OBSERVER_ENTRIES]={
+  (uint32_t)(uintptr_t)fpl_resident_producer_entry,
+  (uint32_t)(uintptr_t)fpl_resident_consumer_entry,
+  (uint32_t)(uintptr_t)fpl_resident_stage2_entry,
+  (uint32_t)(uintptr_t)fpl_resident_wait_entry,
+  (uint32_t)(uintptr_t)fpl_resident_resize_entry,
+  (uint32_t)(uintptr_t)fpl_resident_transfer_entry,
+  (uint32_t)(uintptr_t)fpl_resident_encoder_entry,
+  (uint32_t)(uintptr_t)fpl_resident_index_entry,
+  (uint32_t)(uintptr_t)fpl_resident_scope_plain_entry,
+  (uint32_t)(uintptr_t)fpl_resident_scope_output_entry,
+  (uint32_t)(uintptr_t)fpl_resident_still_entry,
+  (uint32_t)(uintptr_t)fpl_resident_still_result_entry,
+  (uint32_t)(uintptr_t)fpl_resident_writer_entry
+ };
+ atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
+#ifdef FPL_OBSERVER_LOCAL_CORE
+ uint32_t core=fpl_observer_core();
+ if(fpl_observer_owner_core!=UINT32_MAX&&fpl_observer_owner_core!=core)return 0;
+ fpl_observer_owner_core=core;
+#endif
+ hdr_observer_owner=api;
+ fpl_resident_wait_admission=(int(*)(void))(uintptr_t)callbacks[12];
+ for(unsigned i=0;i<12;i++)
+  fpl_resident_observer_open(observer_state[i],(fpl_observer_callback)(uintptr_t)callbacks[i]);
+ for(unsigned i=0;i<FPL_RESIDENT_OBSERVER_ENTRIES;i++)entries[i]=targets[i];
+ fpl_resident_observer_open(&fpl_resident_bayer_submit,
+   (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
+ entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
+ return 1;
+}
+
+static int hdr_detach_observers(const FplLoaderApi *api)
+{
+ if(!hdr_observer_owner)return 1;
+ if(hdr_observer_owner!=api)return 0;
+#ifdef FPL_OBSERVER_LOCAL_CORE
+ if(fpl_observer_core()!=fpl_observer_owner_core)return 0;
+#endif
+ bool drained=true;
+ for(unsigned i=0;i<12;i++)
+  if(!fpl_resident_observer_detach(observer_state[i]))drained=false;
+ if(!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
+ if(drained){
+  atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
+  fpl_resident_wait_admission=0;
+  hdr_observer_owner=0;
+  if(hdr_plugins.used){
+   struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+   if(api==&slot->api&&slot->state==3&&!slot->retirement_task)
+    slot->observer_retirement_ready=1;
+  }
+ }
+ return drained;
+}
+
+static int hdr_plugin_init(void *c, uint32_t entry, FplLoaderApi *a,
+                           void *b, uint32_t n, uint32_t desc[4])
+{
+ (void)c;
+ struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+ a->vtable=FPL_OWNED_TASK_API_MAGIC;
+ slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)hdr_register_observers;
+ slot->owned_task_api.detach_observers=(uint32_t)(uintptr_t)hdr_detach_observers;
+ slot->owned_task_api.start_owned_task=0;
+ return ((int(*)(FplLoaderApi*,void*,uint32_t,uint32_t*))entry)(a,b,n,desc);
+}
+
+static uint32_t debug_word(void *c, uint32_t a);
+static uint8_t debug_byte(void *c, uint32_t a);
+
+static void start_card_hdr(void)
+{
+ static bool attempted;
+ if(attempted||atomic_load(&transport.stop))return;
+ if(hdr_plugins.used){attempted=true;return;}
+ if(staging.state)return;
+#ifdef FPL_RESIDENT_LUT_BOOT
+ if(!fpl_lut_boot_finished())return;
+#endif
+ uint32_t gui[32];
+ fpl_gui_snapshot(debug_word,debug_byte,0,gui);
+ if(gui[2]||!gui[9]||!gui[21])return;
+ attempted=true;
+ const uint32_t bytes=(uintptr_t)fpl_card_hdr_image_end-(uintptr_t)fpl_card_hdr_image;
+ (void)fpl_plugin_load_image(&hdr_plugins,fpl_card_hdr_image,bytes);
+}
+
+static void stop_card_hdr(void)
+{
+ if(!hdr_plugins.used)return;
+ struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+ if(slot->state==4)return;
+ if(slot->state!=3){
+  (void)fpl_plugin_stop_step(&hdr_plugins);
+ }else if(!slot->observer_stop_readback){
+  for(unsigned i=0;i<12;i++)
+   (void)atomic_load_explicit(&observer_state[i]->lifetime.state,memory_order_acquire);
+  (void)atomic_load_explicit(&fpl_resident_bayer_submit.lifetime.state,memory_order_acquire);
+  slot->observer_stop_readback=1;
+ }else{
+  (void)hdr_detach_observers(&slot->api);
+  if(!hdr_observer_owner)(void)fpl_plugin_stop_step(&hdr_plugins);
+ }
+}
+#endif
+
 static int service_drained(void*p){uint32_t out[4];fpl_plugin_status(&plugins,out);return fpl_usb_transport_drained(p)&&(!out[0]||out[1]==4)
+#ifdef FPL_RESIDENT_HDR_BOOT
+ &&(!hdr_plugins.used||hdr_plugins.slots[hdr_plugins.used-1].state==4)
+#endif
 #ifdef FPL_CONTINUOUS_DEBUG
  &&atomic_load(&test_exit)
 #endif
@@ -632,6 +768,9 @@ static int once(void *p){
 #ifdef FPL_RESIDENT_DISPLAY_BOOT
   start_card_display();
 #endif
+#ifdef FPL_RESIDENT_HDR_BOOT
+  start_card_hdr();
+#endif
   /* A cable attached during boot may have already enumerated stock PTP.
      Do not take over its active bulk endpoints; wait for disconnect first. */
   if(word(0x2100c720u)&0x24u){atomic_store(&fpl_module_diag[5],11);return 0;}
@@ -653,10 +792,17 @@ static int once(void *p){
 #ifdef FPL_RESIDENT_DISPLAY_BOOT
  if(patched)start_card_display();
 #endif
+#ifdef FPL_RESIDENT_HDR_BOOT
+ if(patched)start_card_hdr();
+#endif
 #ifdef FPL_UI_REGISTER_PROBE
  if(patched&&!atomic_load(&transport.stop)){extern void fpl_hdr_retry_install(void);fpl_hdr_retry_install();}
 #endif
- int r=0;if(atomic_load(&transport.stop)){uint32_t out[4];(void)plugin_control(0,16,out);}
+ int r=0;if(atomic_load(&transport.stop)){uint32_t out[4];(void)plugin_control(0,16,out);
+#ifdef FPL_RESIDENT_HDR_BOOT
+  stop_card_hdr();
+#endif
+ }
 #ifndef FPL_USB_EMBEDDED
  unsigned link=transport.io.admitted(transport.io.ctx)!=0;if(link!=last_link){event(link?2:3,transport.armed);last_link=link;}
  if(transport.faults!=last_faults){event(4,transport.last_error);last_faults=transport.faults;}
@@ -713,6 +859,10 @@ int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
 #endif
  plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};
  plugins.shutdown_journal=api->journal;
+#ifdef FPL_RESIDENT_HDR_BOOT
+ hdr_plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,hdr_plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};
+ hdr_plugins.shutdown_journal=api->journal;
+#endif
  transport.plugin_control=plugin_control;transport.plugin_ctx=&plugins;transport.plugin_read=plugin_read;transport.plugin_retire=plugin_retire;
  transport.upload=(struct fpl_usb_upload){0,upload_begin,upload_chunk,upload_seal,upload_abort};
  transport.refresh=refresh_diag;transport.refresh_ctx=&transport;

@@ -165,7 +165,7 @@ def owned_payload(image, metadata, stage, compiler, *, boot_record=None):
 def build(output, compiler="clang", display_hooks=False, color_hooks=False, file_views=None,
           icon_state=None, color_tile=None, *, lut_loader_services=None, lut_boot_handoff=False,
           lut_boot_preflight=False, lut_boot_trial=False, boot_record=None, include_test_worker=True,
-          display_boot_image=None, firmware=None):
+          display_boot_image=None, hdr_boot_image=None, firmware=None):
     if lut_boot_preflight and lut_boot_trial:
         raise ValueError("Choose either the LUT preflight or the photo trial")
     lut_boot_mode = 2 if lut_boot_trial else int(lut_boot_preflight)
@@ -178,6 +178,12 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         magic, version, base, length, fixups = struct.unpack_from("<5I", display_boot_image)
         if (magic, version, base) != (0x314d5046, 2, 0x10000000) or length + 32 + fixups * 16 != len(display_boot_image):
             raise ValueError("Card display boot requires a complete FPM2 module")
+    if hdr_boot_image is not None:
+        if include_test_worker or not 32 <= len(hdr_boot_image) <= 32 + 524288 + 16 * 4096:
+            raise ValueError("Card HDR boot requires a valid FPM1 module in the release resident")
+        magic, version, base, length, fixups = struct.unpack_from("<5I", hdr_boot_image)
+        if (magic, version, base) != (0x314d5046, 1, 0x10000000) or length + 32 + fixups * 16 != len(hdr_boot_image):
+            raise ValueError("Card HDR boot requires a complete FPM1 module")
     _, profile_journal = restore_profile(display_hooks, color_hooks, bool(file_views))
     output = output.resolve()
     if output.exists():
@@ -211,6 +217,13 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             b'.section .rodata.fpl_display_boot,"a",%progbits\n.balign 4\n'
             b'.global fpl_card_display_image\nfpl_card_display_image:\n.incbin "display-boot.fpm"\n'
             b'.global fpl_card_display_image_end\nfpl_card_display_image_end:\n'
+        )
+    if hdr_boot_image is not None:
+        inputs["hdr-boot.fpm"] = hdr_boot_image
+        inputs["hdr-boot.S"] = (
+            b'.section .rodata.fpl_hdr_boot,"a",%progbits\n.balign 4\n'
+            b'.global fpl_card_hdr_image\nfpl_card_hdr_image:\n.incbin "hdr-boot.fpm"\n'
+            b'.global fpl_card_hdr_image_end\nfpl_card_hdr_image_end:\n'
         )
     if icon_state is not None:
         if not display_hooks or not 68 <= len(icon_state) <= 4096:
@@ -282,6 +295,9 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         if display_boot_image is not None:
             flags += ("-DFPL_RESIDENT_DISPLAY_BOOT",)
             sources += ("display-boot.S",)
+        if hdr_boot_image is not None:
+            flags += ("-DFPL_RESIDENT_HDR_BOOT",)
+            sources += ("hdr-boot.S",)
         if icon_state is not None:
             flags += ("-DFPL_RESIDENT_LUT_ICONS",)
         sources += DISPLAY_SOURCES if display_hooks else ()
@@ -296,7 +312,7 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         for name in sources:
             obj = stage / (Path(name).stem + ".o")
             subprocess.run([compiler, *flags, *includes, "-c", str(stage / name),
-                            "-o", str(obj)], cwd=stage if name == "display-boot.S" else None, check=True)
+                            "-o", str(obj)], cwd=stage if name in ("display-boot.S", "hdr-boot.S") else None, check=True)
             objects.append(obj)
         if lut_service_object is not None:
             service = stage / "lut-loader-services.o"
@@ -321,6 +337,11 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             end = metadata["exports"]["fpl_card_display_image_end"]
             if start % 4 or image[start:end] != display_boot_image:
                 raise ValueError("The resident lost the embedded display boot module")
+        if hdr_boot_image is not None:
+            start = metadata["exports"]["fpl_card_hdr_image"]
+            end = metadata["exports"]["fpl_card_hdr_image_end"]
+            if start % 4 or image[start:end] != hdr_boot_image:
+                raise ValueError("The resident lost the embedded HDR boot module")
         owned = owned_payload(image, metadata, stage, compiler, boot_record=boot_record)
         symbols = (json.dumps(metadata, indent=2) + "\n").encode("ascii")
         digest = sha256(image).hexdigest()
@@ -328,6 +349,7 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             "model": "Sigma fp L", "firmware": "3.02",
             "component": "usb-resident-core", "compiler_flags": flags,
             "version": BUILD_VERSION + ("-display-hooks" if display_hooks else "") +
+                       ("-hdr-boot" if hdr_boot_image is not None else "") +
                        ("-color-journal" if color_hooks else "") + ("-file-views" if file_views else "") +
                        ("-lut-boot-trial" if lut_boot_trial else "-lut-boot-preflight" if lut_boot_preflight else
                         "-lut-boot-handoff" if lut_boot_handoff else ""),
@@ -344,6 +366,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         }
         if display_boot_image is not None:
             receipt["display_boot_sha256"] = sha256(display_boot_image).hexdigest()
+        if hdr_boot_image is not None:
+            receipt["hdr_boot_sha256"] = sha256(hdr_boot_image).hexdigest()
         if color_hooks:
             receipt["color_hooks"] = True
         if file_views:
@@ -377,6 +401,8 @@ def main():
     parser.add_argument("--firmware", type=Path, help="Local fp L 3.02 MAIN image for boot restore data")
     parser.add_argument("--display-hooks", action="store_true",
                         help="Build the optional resident display entry hooks")
+    parser.add_argument("--hdr-boot", type=Path, metavar="FPM",
+                        help="Embed an Ultra HDR FPM1 module to load automatically at boot (requires non-test build)")
     parser.add_argument("--color-hooks", action="store_true",
                         help="Include the experimental LUT restoration journal profile; requires --display-hooks")
     parser.add_argument("--fpsup-file-views", nargs=2, type=Path, metavar=("FPSUP", "MAIN"),
@@ -398,6 +424,8 @@ def main():
                         args.color_tile.read_bytes() if args.color_tile else None,
                         lut_loader_services=args.lut_loader_services, lut_boot_handoff=args.lut_boot_handoff,
                         lut_boot_preflight=args.lut_boot_preflight,
+                        hdr_boot_image=args.hdr_boot.read_bytes() if args.hdr_boot else None,
+                        include_test_worker=(args.hdr_boot is None),
                         firmware=args.firmware.read_bytes() if args.firmware else None)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB resident: {exc}\n")
