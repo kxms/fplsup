@@ -695,6 +695,40 @@ static float estimate_midtone_anchor(const float *hdr, const float *sdr, size_t 
     return uhdr_fast_exp2f(final_ev);
 }
 
+/* SIGMA BF V1.04 scene-adaptive highlight headroom limiter (0x4d3224b10):
+ * estimates bright-area fraction p = P(Y > 117/255) and clipped fraction
+ * q = P(Y > 236/255 | Y > 117/255) in linear sRGB, capping EV to
+ * clamp(0.8 * ((2 - p)^2 - 2*q), 0.50, 2.60) so high-APL bright scenes
+ * preserve headroom for SDR tones without blowing out the display. */
+static float compute_apl_headroom_cap(const float *sdr_lin, size_t n)
+{
+    if (!sdr_lin || n == 0u)
+        return 2.60f;
+
+    const size_t step = n > 65536u ? (n >> 15) : 1u;
+    uint32_t total = 0u;
+    uint32_t bright = 0u;
+    uint32_t clipped = 0u;
+
+    for (size_t i = 0; i < n; i += step) {
+        float s = sdr_lin[i];
+        total++;
+        if (s > 0.178f) {
+            bright++;
+            if (s > 0.847f)
+                clipped++;
+        }
+    }
+    if (total == 0u || bright == 0u)
+        return 2.60f;
+
+    float p = (float)bright / (float)total;
+    float q = (float)clipped / (float)bright;
+    float one_minus_p_plus1 = 2.0f - p;
+    float ev = 0.8f * (one_minus_p_plus1 * one_minus_p_plus1 - 2.0f * q);
+    return uhdr_clampf(ev, 0.50f, 2.60f);
+}
+
 void uhdr_gm_finalize(uhdr_gm_ctx_t *ctx, uhdr_metadata_t *out_meta)
 {
     if (!ctx || !out_meta)
@@ -796,6 +830,9 @@ void uhdr_gm_finalize(uhdr_gm_ctx_t *ctx, uhdr_metadata_t *out_meta)
         ctx->hdr_lin[i] = ev > 0.0f ? (w * ev) : 0.0f;
     }
 
+    /* Compute scene-adaptive APL headroom cap before binomial_smooth_5x5 reuses ctx->sdr_lin. */
+    const float apl_cap = compute_apl_headroom_cap(ctx->sdr_lin, n);
+
     /* 4. Smooth log2 gain map to suppress aliasing, micro-halos, and JPEG block artifacts. */
     binomial_smooth_5x5(ctx->hdr_lin, ctx->sdr_lin, gm_w, gm_h);
 
@@ -859,13 +896,17 @@ void uhdr_gm_finalize(uhdr_gm_ctx_t *ctx, uhdr_metadata_t *out_meta)
         ctx->gm_u8[q] = (uint8_t)v;
     }
 
+    float out_max = gain_max < apl_cap ? gain_max : apl_cap;
+    if (out_max < 0.5f)
+        out_max = 0.5f;
+
     out_meta->gain_map_min = 0.0f;
-    out_meta->gain_map_max = gain_max;
+    out_meta->gain_map_max = out_max;
     out_meta->gamma = 1.0f;
     out_meta->offset_sdr = eps;
     out_meta->offset_hdr = eps;
     out_meta->hdr_capacity_min = 0.0f;
-    out_meta->hdr_capacity_max = gain_max;
+    out_meta->hdr_capacity_max = out_max;
 }
 
 uint32_t uhdr_gm_meta_max_milli_ev(const uhdr_metadata_t *meta)

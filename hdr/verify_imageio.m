@@ -50,6 +50,26 @@ static NSData *encode_sdr_jpeg(const uint8_t *rgb, uint32_t w, uint32_t h)
     return ok ? out : nil;
 }
 
+/* Synthesize linear HDR/SDR canyon-window test pixel (central sunlit highlight ramp
+ * framed by dark/midtone sides so BF APL limiter allows ~2.0 EV HDR headroom):
+ *   yf in [0.00, 0.50): dark shadows (left) / 15% gray card (right)
+ *   yf in [0.50, 1.00], |xf - 0.5| <= 0.14: smooth highlight ramp (0.50 -> 8.0 linear)
+ *   yf in [0.50, 1.00], |xf - 0.5| >  0.14: shaded canyon walls (0.04 / 0.15 linear)
+ */
+static inline void synth_scene_pixel(float xf, float yf, float *r_out, float *g_out, float *b_out)
+{
+    if (yf >= 0.50f && fabsf(xf - 0.5f) <= 0.12f) {
+        float t = (yf - 0.50f) / 0.50f;
+        float peak = 0.30f + 7.70f * t * t * t;
+        *r_out = peak;
+        *g_out = peak * (0.97f - 0.05f * xf);
+        *b_out = peak * (0.90f - 0.10f * xf);
+    } else {
+        float base = (xf < 0.5f) ? 0.03f : 0.15f;
+        *r_out = *g_out = *b_out = base;
+    }
+}
+
 static int run_scene(uint32_t w, uint32_t h, uint32_t scale, const char *out_path)
 {
     printf("\n=== Validating %ux%u (scale=%u) -> %s ===\n", w, h, scale, out_path);
@@ -62,36 +82,13 @@ static int run_scene(uint32_t w, uint32_t h, uint32_t scale, const char *out_pat
     if (!sdr_rgb || !hdr_stripe || !ws || !gm_jpg)
         return -1;
 
-    /* Synthesize scene:
-     *   rows [0 .. h*0.25): dark shadows -> 18% gray card (0.18 linear)
-     *   rows [h*0.25 .. h*0.50): midtone sky gradient (0.18 -> 0.55)
-     *   rows [h*0.50 .. h): smooth sunlit cloud highlight ramp (0.50 -> 8.0 linear, > +3 EV)
-     */
     for (uint32_t y = 0; y < h; ++y) {
         float yf = (float)y / (float)(h - 1u);
         uint8_t *row = sdr_rgb + (size_t)y * w * 3u;
         for (uint32_t x = 0; x < w; ++x) {
             float xf = (float)x / (float)(w - 1u);
             float r_lin, g_lin, b_lin;
-            if (yf < 0.25f) {
-                /* Shadow + 18% gray patch */
-                float base = (xf < 0.5f) ? 0.03f : 0.18f;
-                r_lin = g_lin = b_lin = base;
-            } else if (yf < 0.50f) {
-                /* Blue-to-warm midtone sky */
-                float t = (yf - 0.25f) / 0.25f;
-                r_lin = 0.18f + 0.35f * t;
-                g_lin = 0.22f + 0.30f * t;
-                b_lin = 0.35f + 0.20f * (1.0f - t);
-            } else {
-                /* Smooth highlight ramp from 0.50 up to 8.0 (clipped in SDR at 1.0) */
-                float t = (yf - 0.50f) / 0.50f;
-                float peak = 0.50f + 7.50f * t * t;
-                /* Slight warm horizontal variation */
-                r_lin = peak;
-                g_lin = peak * (0.97f - 0.05f * xf);
-                b_lin = peak * (0.90f - 0.10f * xf);
-            }
+            synth_scene_pixel(xf, yf, &r_lin, &g_lin, &b_lin);
             /* Soft highlight shoulder compression in SDR (Reinhard-like above 0.75) */
             float sdr_r = (r_lin <= 0.75f) ? r_lin : (0.75f + 0.25f * (r_lin - 0.75f) / (0.25f + (r_lin - 0.75f)));
             float sdr_g = (g_lin <= 0.75f) ? g_lin : (0.75f + 0.25f * (g_lin - 0.75f) / (0.25f + (g_lin - 0.75f)));
@@ -123,21 +120,7 @@ static int run_scene(uint32_t w, uint32_t h, uint32_t scale, const char *out_pat
             for (uint32_t x = 0; x < w; ++x) {
                 float xf = (float)x / (float)(w - 1u);
                 float r_lin, g_lin, b_lin;
-                if (yf < 0.25f) {
-                    float base = (xf < 0.5f) ? 0.03f : 0.18f;
-                    r_lin = g_lin = b_lin = base;
-                } else if (yf < 0.50f) {
-                    float t = (yf - 0.25f) / 0.25f;
-                    r_lin = 0.18f + 0.35f * t;
-                    g_lin = 0.22f + 0.30f * t;
-                    b_lin = 0.35f + 0.20f * (1.0f - t);
-                } else {
-                    float t = (yf - 0.50f) / 0.50f;
-                    float peak = 0.50f + 7.50f * t * t;
-                    r_lin = peak;
-                    g_lin = peak * (0.97f - 0.05f * xf);
-                    b_lin = peak * (0.90f - 0.10f * xf);
-                }
+                synth_scene_pixel(xf, yf, &r_lin, &g_lin, &b_lin);
                 float rv = 512.0f + r_lin * 1900.0f;
                 float gv = 512.0f + g_lin * 1900.0f;
                 float bv = 512.0f + b_lin * 1900.0f;

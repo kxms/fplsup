@@ -411,6 +411,82 @@ static int test_mux_5node_fpl(void)
     return 0;
 }
 
+static int run_apl_scene(uint32_t w, uint32_t h, float frac_spec, float frac_bright,
+                         uhdr_metadata_t *out_meta, uint8_t *out_hi_gm)
+{
+    const uint32_t scale = 8u;
+    size_t ws_bytes = uhdr_gm_workspace_bytes(w, h, scale);
+    void *ws = malloc(ws_bytes);
+    uint8_t *sdr_rgb = malloc((size_t)w * h * 3u);
+    uint16_t *hdr_luma = malloc((size_t)w * h * sizeof(uint16_t));
+    if (!ws || !sdr_rgb || !hdr_luma) {
+        free(ws);
+        free(sdr_rgb);
+        free(hdr_luma);
+        return -1;
+    }
+
+    uint32_t y_spec = (uint32_t)((1.0f - frac_spec) * (float)h);
+    uint32_t y_bright = (uint32_t)((1.0f - frac_spec - frac_bright) * (float)h);
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t sdr_u8;
+        uint16_t hdr_u16;
+        if (y >= y_spec) {
+            sdr_u8 = 255u;
+            hdr_u16 = 16383u;
+        } else if (y >= y_bright) {
+            sdr_u8 = 180u;
+            hdr_u16 = 2500u;
+        } else {
+            sdr_u8 = 105u; /* ~0.14 linear (< 0.178 threshold) */
+            hdr_u16 = 287u; /* ~0.14 / 8.0 * 16383 -> ratio 1.0 after anchoring */
+        }
+        uint8_t *rgb_row = sdr_rgb + (size_t)y * w * 3u;
+        uint16_t *hdr_row = hdr_luma + (size_t)y * w;
+        for (uint32_t x = 0; x < w; ++x) {
+            rgb_row[x * 3u + 0u] = sdr_u8;
+            rgb_row[x * 3u + 1u] = sdr_u8;
+            rgb_row[x * 3u + 2u] = sdr_u8;
+            hdr_row[x] = hdr_u16;
+        }
+    }
+
+    uhdr_gm_ctx_t gm;
+    if (uhdr_gm_begin(&gm, w, h, scale, ws, ws_bytes) != 0)
+        return -1;
+    uhdr_gm_add_hdr_stripe_u16_luma(&gm, 0u, 0u, w, h, hdr_luma, w, 0u, 16383u);
+    uhdr_gm_set_sdr_rgb8(&gm, sdr_rgb, w, h, w * 3u);
+    uhdr_gm_finalize(&gm, out_meta);
+    *out_hi_gm = gm.gm_u8[(gm.gm_h - 1u) * gm.gm_w + gm.gm_w / 2u];
+
+    free(ws);
+    free(sdr_rgb);
+    free(hdr_luma);
+    return 0;
+}
+
+static int test_bf_apl_limiter(void)
+{
+    uhdr_metadata_t meta_low, meta_high;
+    uint8_t hi_low = 0u, hi_high = 0u;
+
+    /* Low-APL scene: 4% clipped highlight, 10% bright unclipped, 86% midtones -> cap ~2.31 EV */
+    if (run_apl_scene(640u, 480u, 0.04f, 0.10f, &meta_low, &hi_low) != 0)
+        return -1;
+    /* High-APL scene: 35% clipped highlight, 25% bright unclipped, 40% midtones -> cap ~0.63 EV */
+    if (run_apl_scene(640u, 480u, 0.35f, 0.25f, &meta_high, &hi_high) != 0)
+        return -1;
+
+    printf("[test_bf_apl_limiter] low_apl=%.3f EV (hi=%u), high_apl=%.3f EV (hi=%u)\n",
+           meta_low.gain_map_max, hi_low, meta_high.gain_map_max, hi_high);
+
+    if (meta_low.gain_map_max < 2.00f || meta_low.gain_map_max > 2.61f || hi_low < 230u)
+        return -1;
+    if (meta_high.gain_map_max < 0.50f || meta_high.gain_map_max >= 1.20f || hi_high < 230u)
+        return -1;
+    return 0;
+}
+
 int main(void)
 {
     if (test_math() != 0) { fprintf(stderr, "FAIL: test_math\n"); return 1; }
@@ -418,6 +494,7 @@ int main(void)
     if (test_mux_scatter() != 0) { fprintf(stderr, "FAIL: test_mux_scatter\n"); return 1; }
     if (test_bayer_be14_prb2() != 0) { fprintf(stderr, "FAIL: test_bayer_be14_prb2\n"); return 1; }
     if (test_mux_5node_fpl() != 0) { fprintf(stderr, "FAIL: test_mux_5node_fpl\n"); return 1; }
+    if (test_bf_apl_limiter() != 0) { fprintf(stderr, "FAIL: test_bf_apl_limiter\n"); return 1; }
     if (bench_61mp() != 0) { fprintf(stderr, "FAIL: bench_61mp\n"); return 1; }
     if (bench_61mp_bayer_be_scale(8u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=8\n"); return 1; }
     if (bench_61mp_bayer_be_scale(16u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=16\n"); return 1; }
