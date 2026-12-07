@@ -17,7 +17,8 @@ from arm_link import link
 CORE = ("geometry.c", "preview.c", "memory.c", "observer.c", "controller.c", "menu_settings.c",
         "menu_bridge.c",
         "native_backend.c", "native_lock.c", "runtime.c", "platform.c")
-MEMORY = {"memory.c", "observer.c", "native_lock.c", "platform.c"}
+MEMORY = {"memory.c", "observer.c", "native_lock.c", "platform.c",
+          "display_slots.c", "display_slots_platform.c"}
 FLAGS = ("--target=armv7-none-eabi", "-mcpu=cortex-a9", "-marm",
          "-mfloat-abi=softfp", "-mfpu=vfpv3-d16", "-std=c11", "-O2",
          "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
@@ -71,7 +72,10 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
         raise ValueError("Card recipe loading requires the upstream LUT runtime")
     if upstream_lut and len(upstream_lut) != (3 if lut_from_card else 4):
         raise ValueError("The LUT build requires upstream, MAIN, DATA and an embedded recipe when selected")
-    sources = CORE + (("menu_resources.c", "menu_native.c") if menu_candidate else ()) + ("module.c",)
+    sources = CORE + (("menu_resources.c", "menu_native.c") if menu_candidate else ()) + (
+        ("display_slots.c", "display_slots_platform.c")
+        if menu_candidate and not observe_only else ()
+    ) + ("module.c",)
     color_headers = ()
     if color_resources:
         color_resources = Path(color_resources).resolve()
@@ -312,7 +316,9 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                                        *(("../usb/resident/aux/aux_task_window_snapshot.h",)
                                          if lut_window_probe or upstream_lut else ()),
                                        *(("menu_resources.h", "menu_native.h", "menu_selected.S")
-                                         if menu_candidate else ()))},
+                                         if menu_candidate else ()),
+                                       *(("display_slots.h", "display_slots_platform.h")
+                                         if menu_candidate and not observe_only else ()))},
         "camera_acceptance": "pending",
         "scope": "Experimental screen flip, desqueeze and tap zoom module; requires optional display resident build",
     }
