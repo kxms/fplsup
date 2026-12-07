@@ -18,6 +18,8 @@ void fpl_display_menu_bridge_init(struct fpl_display_menu_bridge *bridge,
 bool fpl_display_menu_bridge_select(struct fpl_display_menu_bridge *bridge,
                                     enum fpl_display_menu_control control,
                                     uint32_t selection);
+bool fpl_display_menu_bridge_publish(struct fpl_display_menu_bridge *bridge,
+                                     const struct fpl_display_menu_settings *settings);
 bool fpl_display_menu_bridge_read(const struct fpl_display_menu_bridge *bridge,
                                   uint32_t applied_sequence,
                                   uint32_t *snapshot_sequence,

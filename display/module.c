@@ -19,13 +19,18 @@ int fpl_plugin_display_menu_select(void *, uint32_t, uint32_t);
 volatile uint32_t fpl_plugin_diag[32] = {0x444d4846u};
 static struct fpl_display_runtime runtime;
 static FplOwnedTaskApi *resident;
-static bool stopping;
+static _Atomic bool stopping;
+static bool display_detached;
 static bool render_enabled;
 static bool tap_enabled;
 static struct fpl_display_menu_bridge menu_bridge;
 static uint32_t applied_menu_sequence;
 #ifdef FPL_DISPLAY_MENU_NATIVE
 static struct fpl_display_menu_native native_menu;
+#ifndef FPL_DISPLAY_OBSERVE_ONLY
+#include "display_slots_platform.h"
+static struct fpl_display_slots_platform slots_platform;
+#endif
 #ifdef FPL_DISPLAY_COLOR_RESOURCES
 #include "../lut/color_menu_page.h"
 static uint8_t color_page[FPL_COLOR_PAGE_BYTES];
@@ -201,9 +206,10 @@ static void report_frame_geometry(const struct fpl_display_frame *frame)
 
 static uint32_t on_frame(const struct aux_resident_call *call)
 {
-    if (!stopping)
+    const bool stop_requested = atomic_load_explicit(&stopping, memory_order_acquire);
+    if (!stop_requested)
         apply_menu_settings_on_frame();
-    const bool observe = !stopping;
+    const bool observe = !stop_requested;
     if (observe)
         fpl_plugin_diag[DISPLAY_FRAME_SEEN] = 1;
 #ifdef FPL_DISPLAY_OBSERVE_ONLY
@@ -237,7 +243,7 @@ static uint32_t on_frame(const struct aux_resident_call *call)
 
 static uint32_t on_touch(const struct aux_resident_call *call)
 {
-    const bool observe = !stopping;
+    const bool observe = !atomic_load_explicit(&stopping, memory_order_acquire);
     if (observe)
         fpl_plugin_diag[DISPLAY_TOUCH_SEEN] = 1;
 #ifdef FPL_DISPLAY_OBSERVE_ONLY
@@ -316,8 +322,15 @@ static void apply_menu_settings_on_frame(void)
  * synchronization on the next frame. */
 int fpl_plugin_display_menu_select(void *context, uint32_t control, uint32_t selection)
 {
-    if (context != (void *)fpl_plugin_diag || stopping || control > FPL_DISPLAY_MENU_TAP_ZOOM)
+    if (context != (void *)fpl_plugin_diag ||
+        atomic_load_explicit(&stopping, memory_order_acquire) ||
+        control > FPL_DISPLAY_MENU_TAP_ZOOM)
         return 0;
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    if (atomic_load_explicit(&slots_platform.task_active, memory_order_acquire))
+        return fpl_display_slots_on_select(&slots_platform.slots,
+            (enum fpl_display_menu_control)control, selection);
+#endif
     return fpl_display_menu_bridge_select(&menu_bridge,
         (enum fpl_display_menu_control)control, selection);
 }
@@ -453,7 +466,7 @@ static int live_pages_step(void)
     uint32_t icon = resident_icon_query[0];
     if (icon < 0x80000000u)
         icon += 0x80000000u;
-    if (stopping) {
+    if (atomic_load_explicit(&stopping, memory_order_acquire)) {
         for (unsigned i = 6; i; --i) {
             if (live_prepared_mask & (1u << (i - 1))) {
                 const int result = fpl_lut_color_resources_restore(&live_resources[i - 1]);
@@ -537,7 +550,7 @@ static uint32_t on_gui(const struct aux_resident_call *call)
     if (!native_gui_owner(&native_menu))
         return 1;
 #endif
-    if (!stopping) {
+    if (!atomic_load_explicit(&stopping, memory_order_acquire)) {
 #ifdef FPL_LUT_WINDOW_PROBE
         if (native_gui_owner(NULL))
             sample_lut_window();
@@ -630,9 +643,9 @@ static uint32_t on_gui(const struct aux_resident_call *call)
     fpl_plugin_diag[DISPLAY_FRAME_FORMAT] = live_prepared_mask;
     fpl_plugin_diag[DISPLAY_FRAME_MASKS] = installed;
     fpl_plugin_diag[DISPLAY_FRAME_LAYER] = (uint32_t)live_result;
-    return stopping ? live_result != 0 : 1;
+    return atomic_load_explicit(&stopping, memory_order_acquire) ? live_result != 0 : 1;
 #endif
-    if (stopping) {
+    if (atomic_load_explicit(&stopping, memory_order_acquire)) {
         const enum fpl_display_tools_tree tree = fpl_display_menu_tools_tree(&native_menu.resources);
         if (tree != FPL_TOOLS_TREE_UNOBSERVED)
             fpl_plugin_diag[DISPLAY_MENU_INSTALL_FLAGS] =
@@ -702,7 +715,7 @@ static void stop(void *context)
 {
     if (context != (void *)fpl_plugin_diag)
         return;
-    stopping = true;
+    atomic_store_explicit(&stopping, true, memory_order_release);
     (void)fpl_display_runtime_dispatch(&runtime, FPL_DISPLAY_STOP, &runtime);
 #ifdef FPL_DISPLAY_MENU_NATIVE
     (void)request_gui(&resident->api);
@@ -712,7 +725,8 @@ static void stop(void *context)
 
 static int quiesce(void *context)
 {
-    if (context != (void *)fpl_plugin_diag || !stopping || !resident ||
+    if (context != (void *)fpl_plugin_diag ||
+        !atomic_load_explicit(&stopping, memory_order_acquire) || !resident ||
         !resident->detach_display)
         return 0;
     if (!runtime.stopping)
@@ -722,24 +736,31 @@ static int quiesce(void *context)
 #ifdef FPL_DISPLAY_MENU_NATIVE
     if (!fpl_display_menu_native_quiesced(&native_menu))
         return 0;
+#ifndef FPL_DISPLAY_OBSERVE_ONLY
+    if (slots_platform.task_started &&
+        !atomic_load_explicit(&slots_platform.task_exited, memory_order_acquire))
+        return 0;
+#endif
 #ifdef FPL_LUT_RUNTIME
     if (!atomic_load_explicit(&lut_drained, memory_order_acquire))
         return 0;
 #endif
-    const int detached = ((int (*)(const FplLoaderApi *))(uintptr_t)
-                          resident->detach_display)(&resident->api);
-#else
-    const int detached = ((int (*)(const FplLoaderApi *))(uintptr_t)
-                          resident->detach_display)(&resident->api);
 #endif
-    if (detached == 1)
-        fpl_plugin_diag[1] = 3;
-    return detached == 1;
+    if (!display_detached) {
+        const int detached = ((int (*)(const FplLoaderApi *))(uintptr_t)
+                              resident->detach_display)(&resident->api);
+        if (detached != 1)
+            return 0;
+        display_detached = true;
+    }
+    fpl_plugin_diag[1] = 3;
+    return 1;
 }
 
 static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
 {
-    if (context != (void *)fpl_plugin_diag || !stopping || !runtime.restored || !data ||
+    if (context != (void *)fpl_plugin_diag ||
+        !atomic_load_explicit(&stopping, memory_order_acquire) || !runtime.restored || !data ||
         bytes != sizeof(struct fpl_display_menu_settings) || !resident || !resident->register_display)
         return 0;
     struct fpl_display_menu_settings config;
@@ -781,7 +802,13 @@ static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
 #ifdef FPL_LUT_FROM_CARD
     lut_load_recipe();
 #endif
-    stopping = false;
+    display_detached = false;
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    slots_platform.task_started = false;
+    atomic_store_explicit(&slots_platform.task_active, false, memory_order_release);
+    atomic_store_explicit(&slots_platform.task_exited, false, memory_order_release);
+#endif
+    atomic_store_explicit(&stopping, false, memory_order_release);
     fpl_plugin_diag[1] = 1;
 #ifdef FPL_DISPLAY_MENU_NATIVE
     (void)request_gui(&resident->api);
@@ -797,6 +824,8 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     resident = (FplOwnedTaskApi *)api;
     if (!resident->register_display || !resident->detach_display)
         return 0;
+    display_detached = false;
+    atomic_store_explicit(&stopping, false, memory_order_release);
 #ifdef FPL_DISPLAY_MENU_NATIVE
     if (!resident->display_menu_name)
         return 0;
@@ -876,6 +905,33 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     api->quiesce_fn = (uint32_t)(uintptr_t)quiesce;
 #ifdef FPL_LUT_FROM_CARD
     lut_load_recipe();
+#endif
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    {
+        const uint32_t feature_mask =
+#ifdef FPL_DISPLAY_MENU_FEATURES
+            FPL_DISPLAY_MENU_FEATURES;
+#else
+            (1u << FPL_DISPLAY_MENU_DESQUEEZE) |
+            (with_flip ? (1u << FPL_DISPLAY_MENU_FLIP) : 0u) |
+            (with_tap ? (1u << FPL_DISPLAY_MENU_TAP_ZOOM) : 0u);
+#endif
+        fpl_display_slots_platform_init(&slots_platform, &menu_bridge, &native_menu,
+                                        &stopping, feature_mask);
+        if (fpl_display_slots_firmware_ok() && resident->start_owned_task) {
+            int (*start_owned)(const FplLoaderApi *, uint32_t, uint32_t) =
+                (int (*)(const FplLoaderApi *, uint32_t, uint32_t))(uintptr_t)
+                resident->start_owned_task;
+            atomic_store_explicit(&slots_platform.task_active, true, memory_order_release);
+            const int tid = start_owned(&resident->api,
+                (uint32_t)(uintptr_t)fpl_display_slots_task_entry,
+                (uint32_t)(uintptr_t)&slots_platform);
+            if (tid > 0)
+                slots_platform.task_started = true;
+            else
+                atomic_store_explicit(&slots_platform.task_active, false, memory_order_release);
+        }
+    }
 #endif
     fpl_plugin_diag[1] = 1;
 #ifdef FPL_DISPLAY_MENU_NATIVE

@@ -22,6 +22,11 @@ bool fpl_display_menu_valid(const struct fpl_display_menu_settings *settings);
 bool fpl_display_menu_select(struct fpl_display_menu_settings *settings,
                              enum fpl_display_menu_control control,
                              uint32_t selection);
+bool fpl_display_menu_selection_get(const struct fpl_display_menu_settings *settings,
+                                    enum fpl_display_menu_control control,
+                                    uint32_t *selection);
+struct fpl_display_menu_settings fpl_display_menu_mask_features(
+    const struct fpl_display_menu_settings *settings, uint32_t feature_mask);
 bool fpl_display_menu_decode(struct fpl_display_menu_settings *settings,
                              const uint8_t *bytes, uint32_t size);
 void fpl_display_menu_encode(const struct fpl_display_menu_settings *settings,

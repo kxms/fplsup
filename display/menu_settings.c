@@ -62,6 +62,52 @@ bool fpl_display_menu_select(struct fpl_display_menu_settings *settings,
     }
 }
 
+bool fpl_display_menu_selection_get(const struct fpl_display_menu_settings *settings,
+                                    enum fpl_display_menu_control control,
+                                    uint32_t *selection)
+{
+    if (!selection || !fpl_display_menu_valid(settings))
+        return false;
+    switch (control) {
+    case FPL_DISPLAY_MENU_FLIP: {
+        const uint32_t orientation = settings->flags & 3u;
+        *selection = orientation == 2u ? 1u :
+                     orientation == 1u ? 2u :
+                     orientation == 3u ? 3u : 0u;
+        return true;
+    }
+    case FPL_DISPLAY_MENU_DESQUEEZE:
+        switch (settings->squeeze_milli) {
+        case 1000u: *selection = 0u; return true;
+        case 1333u: *selection = 1u; return true;
+        case 1600u: *selection = 2u; return true;
+        case 2000u: *selection = 3u; return true;
+        default: return false;
+        }
+    case FPL_DISPLAY_MENU_TAP_ZOOM:
+        *selection = (settings->flags & 4u) ? 1u : 0u;
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct fpl_display_menu_settings fpl_display_menu_mask_features(
+    const struct fpl_display_menu_settings *settings, uint32_t feature_mask)
+{
+    struct fpl_display_menu_settings out;
+    fpl_display_menu_defaults(&out);
+    if (!fpl_display_menu_valid(settings))
+        return out;
+    if (feature_mask & (1u << FPL_DISPLAY_MENU_DESQUEEZE))
+        out.squeeze_milli = settings->squeeze_milli;
+    if (feature_mask & (1u << FPL_DISPLAY_MENU_FLIP))
+        out.flags |= settings->flags & 3u;
+    if (feature_mask & (1u << FPL_DISPLAY_MENU_TAP_ZOOM))
+        out.flags |= settings->flags & 4u;
+    return out;
+}
+
 bool fpl_display_menu_decode(struct fpl_display_menu_settings *settings,
                              const uint8_t *bytes, uint32_t size)
 {
