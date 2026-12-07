@@ -81,7 +81,7 @@ int uhdr_gm_begin(uhdr_gm_ctx_t *ctx, uint32_t full_w, uint32_t full_h, uint32_t
                   void *workspace, size_t workspace_bytes)
 {
     if (!ctx || !workspace || !full_w || !full_h ||
-        (scale != 2u && scale != 4u && scale != 8u && scale != 16u))
+        (scale != 2u && scale != 4u && scale != 8u && scale != 16u && scale != 32u))
         return -1;
     size_t needed = uhdr_gm_workspace_bytes(full_w, full_h, scale);
     if (workspace_bytes < needed)
@@ -291,16 +291,10 @@ static inline uint32_t unpack_be14_8px_sub(const uint8_t *g, int32_t blk)
     int32_t v5 = (int32_t)((((uint32_t)g[8] & 0x03u) << 12) | ((uint32_t)g[9] << 4) | ((uint32_t)g[10] >> 4)) - blk;
     int32_t v6 = (int32_t)((((uint32_t)g[10] & 0x0fu) << 10) | ((uint32_t)g[11] << 2) | ((uint32_t)g[12] >> 6)) - blk;
     int32_t v7 = (int32_t)((((uint32_t)g[12] & 0x3fu) << 8) | (uint32_t)g[13]) - blk;
-    uint32_t sum = 0u;
-    if (v0 > 0) sum += (uint32_t)v0;
-    if (v1 > 0) sum += (uint32_t)v1;
-    if (v2 > 0) sum += (uint32_t)v2;
-    if (v3 > 0) sum += (uint32_t)v3;
-    if (v4 > 0) sum += (uint32_t)v4;
-    if (v5 > 0) sum += (uint32_t)v5;
-    if (v6 > 0) sum += (uint32_t)v6;
-    if (v7 > 0) sum += (uint32_t)v7;
-    return sum;
+    return (uint32_t)(v0 & ~(v0 >> 31)) + (uint32_t)(v1 & ~(v1 >> 31)) +
+           (uint32_t)(v2 & ~(v2 >> 31)) + (uint32_t)(v3 & ~(v3 >> 31)) +
+           (uint32_t)(v4 & ~(v4 >> 31)) + (uint32_t)(v5 & ~(v5 >> 31)) +
+           (uint32_t)(v6 & ~(v6 >> 31)) + (uint32_t)(v7 & ~(v7 >> 31));
 }
 
 void uhdr_gm_set_hdr_bayer_be(uhdr_gm_ctx_t *ctx, const uint8_t *raw,
@@ -329,8 +323,8 @@ void uhdr_gm_set_hdr_bayer_be(uhdr_gm_ctx_t *ctx, const uint8_t *raw,
         stride_bytes = raw_w << 1;
 
     const float fast_mul = ((float)(s * s) * (1.0f / 16.0f)) * inv_range;
-    const uint32_t fast_dx = (s == 16u) ? 4u : 0u;
-    const int fast_bayer_ok = ((s == 8u || s == 16u) && raw_fmt == 1u);
+    const uint32_t fast_dx = (s == 32u) ? 12u : ((s == 16u) ? 4u : 0u);
+    const int fast_bayer_ok = ((s == 8u || s == 16u || s == 32u) && raw_fmt == 1u);
 
     for (uint32_t by = 0u; by < gm_h; ++by) {
         uint32_t y0 = by * s;
@@ -358,6 +352,10 @@ void uhdr_gm_set_hdr_bayer_be(uhdr_gm_ctx_t *ctx, const uint8_t *raw,
             if (fast_bayer_ok && bw == s && bh == s &&
                 ((x0 + fast_dx) & 3u) == 0u && x0 + fast_dx + 8u <= raw_w) {
                 size_t byte_off = (size_t)((x0 + fast_dx) >> 2) * 7u;
+                if (bx + 2u < gm_w) {
+                    __builtin_prefetch(r0 + byte_off + 112u, 0, 0);
+                    __builtin_prefetch(r1 + byte_off + 112u, 0, 0);
+                }
                 uint32_t sum = unpack_be14_8px_sub(r0 + byte_off, blk) +
                                unpack_be14_8px_sub(r1 + byte_off, blk);
                 dst_row[bx] = (float)sum * fast_mul;
@@ -514,6 +512,64 @@ void uhdr_gm_set_sdr_yuv422(uhdr_gm_ctx_t *ctx, const uint8_t *yuv, uint32_t wid
     }
 }
 
+void uhdr_gm_set_sdr_yuv422_cropped_scaled(uhdr_gm_ctx_t *ctx, const uint8_t *yuv,
+                                           uint32_t stride_bytes,
+                                           uint32_t crop_x, uint32_t crop_y,
+                                           uint32_t crop_w, uint32_t crop_h,
+                                           int uyvy)
+{
+    if (!ctx || !yuv || crop_w < 2u || crop_h < 2u || ctx->full_w == 0u || ctx->full_h == 0u)
+        return;
+
+    const uint32_t s = ctx->scale;
+    const uint32_t gm_w = ctx->gm_w;
+    const uint32_t gm_h = ctx->gm_h;
+
+    const int y0_off = uyvy ? 1 : 0;
+    const int u_off  = uyvy ? 0 : 1;
+    const int y1_off = uyvy ? 3 : 2;
+    const int v_off  = uyvy ? 2 : 3;
+
+    float eotf[256];
+    for (unsigned i = 0u; i < 256u; ++i)
+        eotf[i] = UHDR_SRGB_EOTF_LUT[i];
+
+    const float scale_x = (float)crop_w / (float)ctx->full_w;
+    const float scale_y = (float)crop_h / (float)ctx->full_h;
+    const uint32_t x_step_16 = (uint32_t)((float)s * scale_x * 65536.0f + 0.5f);
+    const uint32_t y_step_16 = (uint32_t)((float)s * scale_y * 65536.0f + 0.5f);
+    const uint32_t x_init_16 = (uint32_t)((float)(s >> 1) * scale_x * 65536.0f);
+    const uint32_t y_init_16 = (uint32_t)((float)(s >> 1) * scale_y * 65536.0f);
+    const uint32_t max_sx = (crop_x + crop_w - 2u) & ~1u;
+    const uint32_t max_sy = crop_y + crop_h - 2u;
+
+    uint32_t y_pos_16 = y_init_16;
+    for (uint32_t by = 0u; by < gm_h; ++by) {
+        uint32_t sy = crop_y + (y_pos_16 >> 16);
+        if (sy > max_sy) sy = max_sy;
+        y_pos_16 += y_step_16;
+
+        const uint8_t *row0 = yuv + (size_t)sy * stride_bytes;
+        const uint8_t *row1 = row0 + stride_bytes;
+        float *dst_row = ctx->sdr_lin + (size_t)by * gm_w;
+
+        uint32_t x_pos_16 = x_init_16;
+        for (uint32_t bx = 0u; bx < gm_w; ++bx) {
+            uint32_t sx = (crop_x + (x_pos_16 >> 16)) & ~1u;
+            if (sx > max_sx) sx = max_sx;
+            x_pos_16 += x_step_16;
+
+            const uint8_t *p0 = row0 + (size_t)sx * 2u;
+            const uint8_t *p1 = row1 + (size_t)sx * 2u;
+            int32_t avg_y = (int32_t)(((uint32_t)p0[y0_off] + (uint32_t)p0[y1_off] +
+                                       (uint32_t)p1[y0_off] + (uint32_t)p1[y1_off] + 2u) >> 2);
+            int32_t avg_cb = (int32_t)(((uint32_t)p0[u_off] + (uint32_t)p1[u_off] + 1u) >> 1);
+            int32_t avg_cr = (int32_t)(((uint32_t)p0[v_off] + (uint32_t)p1[v_off] + 1u) >> 1);
+            dst_row[bx] = ycbcr_bt601_to_hluma_lut(eotf, avg_y, avg_cb, avg_cr);
+        }
+    }
+}
+
 void uhdr_gm_set_sdr_nv(uhdr_gm_ctx_t *ctx, const uint8_t *y_plane, uint32_t y_stride,
                         const uint8_t *uv_plane, uint32_t uv_stride,
                         uint32_t width, uint32_t height, uint32_t vsub)
@@ -561,8 +617,9 @@ void uhdr_gm_set_sdr_nv(uhdr_gm_ctx_t *ctx, const uint8_t *y_plane, uint32_t y_s
     }
 }
 
-/* 5-tap separable binomial smoothing [1, 4, 6, 4, 1] / 16 */
-static void binomial_smooth_5x5(float *buf, float *tmp, uint32_t w, uint32_t h)
+/* 5-tap separable binomial smoothing [1, 4, 6, 4, 1] / 16 with optional fused histogram */
+static void binomial_smooth_5x5(float *buf, float *tmp, uint32_t w, uint32_t h,
+                                uint32_t *hist, float bin_scale)
 {
     if (w < 5u || h < 5u)
         return;
@@ -603,7 +660,7 @@ static void binomial_smooth_5x5(float *buf, float *tmp, uint32_t w, uint32_t h)
         dst[w - 1u] = (src[w - 3u] + src[w - 2u] * 4.0f + src[w - 1u] * 11.0f) * w0;
     }
 
-    /* Vertical pass: tmp -> buf */
+    /* Vertical pass: tmp -> buf (and accumulate 256-bin histogram in L1 if hist != NULL) */
     for (uint32_t y = 0; y < h; ++y) {
         uint32_t ym2 = y >= 2u ? y - 2u : 0u;
         uint32_t ym1 = y >= 1u ? y - 1u : 0u;
@@ -622,6 +679,10 @@ static void binomial_smooth_5x5(float *buf, float *tmp, uint32_t w, uint32_t h)
         float32x4_t vw0 = vdupq_n_f32(w0);
         float32x4_t vw1 = vdupq_n_f32(w1);
         float32x4_t vw2 = vdupq_n_f32(w2);
+        float32x4_t vbin = vdupq_n_f32(bin_scale);
+        float32x4_t vhalf_b = vdupq_n_f32(0.5f);
+        float32x4_t vzero_b = vdupq_n_f32(0.0f);
+        float32x4_t v255_b = vdupq_n_f32(255.0f);
         for (; x + 4u <= w; x += 4u) {
             float32x4_t a = vld1q_f32(r0 + x);
             float32x4_t b = vld1q_f32(r1 + x);
@@ -632,10 +693,29 @@ static void binomial_smooth_5x5(float *buf, float *tmp, uint32_t w, uint32_t h)
             acc = vmlaq_f32(acc, vaddq_f32(b, d), vw1);
             acc = vmlaq_f32(acc, c, vw2);
             vst1q_f32(dst + x, acc);
+            if (hist) {
+                float32x4_t vs = vaddq_f32(vmaxq_f32(vmulq_f32(acc, vbin), vzero_b), vhalf_b);
+                uint32x4_t b4 = vcvtq_u32_f32(vminq_f32(vs, v255_b));
+                hist[vgetq_lane_u32(b4, 0)]++;
+                hist[vgetq_lane_u32(b4, 1)]++;
+                hist[vgetq_lane_u32(b4, 2)]++;
+                hist[vgetq_lane_u32(b4, 3)]++;
+            }
         }
 #endif
-        for (; x < w; ++x)
-            dst[x] = (r0[x] + r4[x]) * w0 + (r1[x] + r3[x]) * w1 + r2[x] * w2;
+        for (; x < w; ++x) {
+            float v = (r0[x] + r4[x]) * w0 + (r1[x] + r3[x]) * w1 + r2[x] * w2;
+            dst[x] = v;
+            if (hist) {
+                if (v <= 0.0f) {
+                    hist[0]++;
+                } else {
+                    int32_t b = (int32_t)(v * bin_scale + 0.5f);
+                    if (b > 255) b = 255;
+                    hist[b]++;
+                }
+            }
+        }
     }
 }
 
@@ -645,7 +725,7 @@ static float estimate_midtone_anchor(const float *hdr, const float *sdr, size_t 
     uint32_t hist[64];
     uhdr_memset(hist, 0, sizeof(hist));
     uint32_t total = 0;
-    size_t step = n > 65536u ? (n >> 14) : 1u;
+    size_t step = n > 8192u ? (n >> 12) : 1u;
     if (!step) step = 1u;
 
     for (size_t i = 0; i < n; i += step) {
@@ -705,7 +785,7 @@ static float compute_apl_headroom_cap(const float *sdr_lin, size_t n)
     if (!sdr_lin || n == 0u)
         return 2.60f;
 
-    const size_t step = n > 65536u ? (n >> 15) : 1u;
+    const size_t step = n > 16384u ? (n >> 13) : 1u;
     uint32_t total = 0u;
     uint32_t bright = 0u;
     uint32_t clipped = 0u;
@@ -833,23 +913,24 @@ void uhdr_gm_finalize(uhdr_gm_ctx_t *ctx, uhdr_metadata_t *out_meta)
     /* Compute scene-adaptive APL headroom cap before binomial_smooth_5x5 reuses ctx->sdr_lin. */
     const float apl_cap = compute_apl_headroom_cap(ctx->sdr_lin, n);
 
-    /* 4. Smooth log2 gain map to suppress aliasing, micro-halos, and JPEG block artifacts. */
-    binomial_smooth_5x5(ctx->hdr_lin, ctx->sdr_lin, gm_w, gm_h);
-
-    /* 5. Determine adaptive 99.9th-percentile gain_map_max via single-pass 256-bin histogram [0..4.5 EV]. */
+    /* 4+5. Smooth log2 gain map and populate 256-bin [0..4.5 EV] histogram in one fused pass. */
     const float hist_top = 4.5f;
     uint32_t hist[256];
     uhdr_memset(hist, 0, sizeof(hist));
     const float bin_scale = 255.0f / hist_top;
-    for (size_t j = 0; j < n; ++j) {
-        float v = ctx->hdr_lin[j];
-        if (v <= 0.0f) {
-            hist[0]++;
-            continue;
+    if (gm_w >= 5u && gm_h >= 5u) {
+        binomial_smooth_5x5(ctx->hdr_lin, ctx->sdr_lin, gm_w, gm_h, hist, bin_scale);
+    } else {
+        for (size_t j = 0; j < n; ++j) {
+            float v = ctx->hdr_lin[j];
+            if (v <= 0.0f) {
+                hist[0]++;
+                continue;
+            }
+            int32_t b = (int32_t)(v * bin_scale + 0.5f);
+            if (b > 255) b = 255;
+            hist[b]++;
         }
-        int32_t b = (int32_t)(v * bin_scale + 0.5f);
-        if (b > 255) b = 255;
-        hist[b]++;
     }
     uint32_t target_cnt = (uint32_t)(n - (n / 1000u)); /* 99.9th percentile */
     if (target_cnt >= n) target_cnt = (uint32_t)(n - 1u);
@@ -914,4 +995,677 @@ uint32_t uhdr_gm_meta_max_milli_ev(const uhdr_metadata_t *meta)
     if (!meta || meta->gain_map_max <= 0.0f)
         return 0u;
     return (uint32_t)(meta->gain_map_max * 1000.0f + 0.5f);
+}
+
+/* 256-entry Q8 log2(1 + (i + 0.5) / 256) table (max error ~0.0044 EV). */
+static const uint8_t UHDR_LOG2_FRAC_Q8[256] = {
+      1,   2,   4,   5,   6,   8,   9,  11,  12,  13,  15,  16,  18,  19,  20,  22,
+     23,  24,  26,  27,  28,  30,  31,  32,  34,  35,  36,  38,  39,  40,  42,  43,
+     44,  45,  47,  48,  49,  50,  52,  53,  54,  55,  57,  58,  59,  60,  62,  63,
+     64,  65,  66,  68,  69,  70,  71,  72,  74,  75,  76,  77,  78,  80,  81,  82,
+     83,  84,  85,  86,  88,  89,  90,  91,  92,  93,  94,  95,  97,  98,  99, 100,
+    101, 102, 103, 104, 105, 106, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+    118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 131, 132, 133, 134,
+    135, 136, 137, 138, 139, 140, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+    150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 163, 164,
+    165, 166, 167, 168, 169, 170, 171, 172, 173, 173, 174, 175, 176, 177, 178, 179,
+    180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 189, 189, 190, 191, 192, 193,
+    194, 195, 195, 196, 197, 198, 199, 200, 200, 201, 202, 203, 204, 205, 205, 206,
+    207, 208, 209, 210, 210, 211, 212, 213, 214, 214, 215, 216, 217, 218, 218, 219,
+    220, 221, 222, 222, 223, 224, 225, 226, 226, 227, 228, 229, 229, 230, 231, 232,
+    233, 233, 234, 235, 236, 236, 237, 238, 239, 239, 240, 241, 242, 242, 243, 244,
+    245, 245, 246, 247, 248, 248, 249, 250, 251, 251, 252, 253, 253, 254, 255, 255
+};
+
+static inline int32_t fast_log2_q8(const uint8_t l2_lut[256], uint32_t x)
+{
+    if (x == 0u)
+        return 0;
+    int32_t k = 31 - __builtin_clz(x);
+    uint32_t mant = (k >= 8) ? ((x >> (uint32_t)(k - 8)) & 255u)
+                             : ((x << (uint32_t)(8 - k)) & 255u);
+    return (k << 8) + (int32_t)l2_lut[mant];
+}
+
+struct hires_row_cfg {
+    uint32_t ox;
+    uint32_t x_init;
+    uint32_t x_step;
+    uint32_t max_rx;
+    uint32_t stride_bytes;
+    int32_t blk;
+};
+
+static inline void load_be32_pair_aligned_stride(const uint8_t *r0, const uint8_t *r1,
+                                                 size_t byte_off,
+                                                 uint32_t *w0_out, uint32_t *w1_out)
+{
+    uintptr_t a0 = (uintptr_t)(r0 + byte_off);
+    uintptr_t a1 = (uintptr_t)(r1 + byte_off);
+    uint32_t sh_b = (uint32_t)(a0 & 3u) << 3;
+    const uint32_t *wp0 = (const uint32_t *)(a0 & ~(uintptr_t)3u);
+    const uint32_t *wp1 = (const uint32_t *)(a1 & ~(uintptr_t)3u);
+    uint32_t lo0 = wp0[0];
+    uint32_t lo1 = wp1[0];
+    if (sh_b != 0u) {
+        uint32_t rsh = 32u - sh_b;
+        lo0 = (lo0 >> sh_b) | (wp0[1] << rsh);
+        lo1 = (lo1 >> sh_b) | (wp1[1] << rsh);
+    }
+    *w0_out = __builtin_bswap32(lo0);
+    *w1_out = __builtin_bswap32(lo1);
+}
+
+static inline uint16_t unpack_2x2_14be(const uint8_t *r0, const uint8_t *r1,
+                                       uint32_t rx0, int32_t blk)
+{
+    size_t byte_off = (size_t)(rx0 >> 2) * 7u + ((rx0 & 2u) ? 3u : 0u);
+    uint32_t w0, w1;
+    load_be32_pair_aligned_stride(r0, r1, byte_off, &w0, &w1);
+    uint32_t ph = ((rx0 & 2u) ^ 2u) << 1;
+    w0 >>= ph;
+    w1 >>= ph;
+    int32_t a0 = (int32_t)((w0 >> 14) & 0x3fffu) - blk;
+    int32_t a1 = (int32_t)(w0 & 0x3fffu) - blk;
+    int32_t a2 = (int32_t)((w1 >> 14) & 0x3fffu) - blk;
+    int32_t a3 = (int32_t)(w1 & 0x3fffu) - blk;
+    uint32_t sum = (uint32_t)(a0 & ~(a0 >> 31)) + (uint32_t)(a1 & ~(a1 >> 31)) +
+                   (uint32_t)(a2 & ~(a2 >> 31)) + (uint32_t)(a3 & ~(a3 >> 31));
+    return (uint16_t)((sum + 2u) >> 2);
+}
+
+static __attribute__((noinline)) void hires_bayer_row_14be(uint16_t *dst_row,
+                                                         const uint8_t *r0,
+                                                         const uint8_t *r1,
+                                                         uint32_t safe_w,
+                                                         uint32_t gm_w,
+                                                         const struct hires_row_cfg *cfg)
+{
+    const uint32_t ox = cfg->ox;
+    const uint32_t x_step = cfg->x_step;
+    const uint32_t max_rx = cfg->max_rx;
+    const uint32_t stride_bytes = cfg->stride_bytes;
+    const int32_t blk = cfg->blk;
+    uint32_t x_pos = cfg->x_init;
+    uint32_t bx = 0u;
+
+    for (; bx + 8u <= safe_w; bx += 8u) {
+        uint32_t rx0 = (ox + (x_pos >> 16)) & ~1u;
+        size_t pf_off = (size_t)(rx0 >> 2) * 7u + 128u;
+        if (pf_off < stride_bytes) {
+            __builtin_prefetch(r0 + pf_off, 0, 0);
+            __builtin_prefetch(r1 + pf_off, 0, 0);
+        }
+        dst_row[bx + 0u] = unpack_2x2_14be(r0, r1, rx0, blk);
+        x_pos += x_step;
+        dst_row[bx + 1u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 2u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 3u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 4u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 5u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 6u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+        dst_row[bx + 7u] = unpack_2x2_14be(r0, r1, (ox + (x_pos >> 16)) & ~1u, blk);
+        x_pos += x_step;
+    }
+    for (; bx < safe_w; ++bx) {
+        uint32_t rx0 = (ox + (x_pos >> 16)) & ~1u;
+        x_pos += x_step;
+        dst_row[bx] = unpack_2x2_14be(r0, r1, rx0, blk);
+    }
+    for (; bx < gm_w; ++bx) {
+        uint32_t rx0 = (ox + (x_pos >> 16)) & ~1u;
+        if (rx0 > max_rx) rx0 = max_rx;
+        x_pos += x_step;
+        dst_row[bx] = unpack_2x2_14be(r0, r1, rx0, blk);
+    }
+}
+
+void uhdr_hires_read_bayer_u16(uint16_t *hdr_u16, uint32_t gm_w, uint32_t gm_h,
+                               const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                               uint32_t out_w, uint32_t out_h, uint32_t ox, uint32_t oy,
+                               uint32_t raw_fmt, uint32_t black_level)
+{
+    if (!hdr_u16 || !raw || !gm_w || !gm_h || raw_w < 8u || raw_h < 2u || raw_fmt > 2u)
+        return;
+
+    const int32_t blk = (int32_t)black_level;
+    uint32_t stride_bytes;
+    if (raw_fmt == 1u)
+        stride_bytes = (raw_w * 7u) >> 2;
+    else if (raw_fmt == 0u)
+        stride_bytes = (raw_w * 3u) >> 1;
+    else
+        stride_bytes = raw_w << 1;
+
+    const float sx_f = (float)out_w / (float)gm_w;
+    const float sy_f = (float)out_h / (float)gm_h;
+    const uint32_t x_step = (uint32_t)(sx_f * 65536.0f + 0.5f);
+    const uint32_t y_step = (uint32_t)(sy_f * 65536.0f + 0.5f);
+    const uint32_t x_init = (uint32_t)(sx_f * 32768.0f);
+    const uint32_t y_init = (uint32_t)(sy_f * 32768.0f);
+    const uint32_t max_rx = (raw_w - 2u) & ~1u;
+    const uint32_t max_ry = (raw_h - 2u) & ~1u;
+
+    const int fast_14be = (raw_fmt == 1u) &&
+                          ((((uintptr_t)raw | stride_bytes | raw_w) & 3u) == 0u);
+    uint32_t safe_w = gm_w;
+    if (fast_14be) {
+        while (safe_w > 0u) {
+            uint32_t end_x = (ox + ((x_init + (safe_w - 1u) * x_step) >> 16)) & ~1u;
+            if (end_x <= max_rx)
+                break;
+            safe_w--;
+        }
+    }
+    const struct hires_row_cfg cfg = {ox, x_init, x_step, max_rx, stride_bytes, blk};
+
+    uint32_t y_pos = y_init;
+    for (uint32_t by = 0u; by < gm_h; ++by) {
+        uint32_t ry0 = (oy + (y_pos >> 16)) & ~1u;
+        if (ry0 > max_ry) ry0 = max_ry;
+        y_pos += y_step;
+
+        const uint8_t *r0 = raw + (size_t)ry0 * stride_bytes;
+        const uint8_t *r1 = r0 + stride_bytes;
+        uint16_t *dst_row = hdr_u16 + (size_t)by * gm_w;
+
+        if (fast_14be) {
+            hires_bayer_row_14be(dst_row, r0, r1, safe_w, gm_w, &cfg);
+        } else if (raw_fmt == 1u) {
+            uint32_t x_pos = x_init;
+            for (uint32_t bx = 0u; bx < gm_w; ++bx) {
+                uint32_t rx0 = (ox + (x_pos >> 16)) & ~1u;
+                if (rx0 > max_rx) rx0 = max_rx;
+                x_pos += x_step;
+
+                size_t byte_off = (size_t)(rx0 >> 2) * 7u + ((rx0 & 2u) ? 3u : 0u);
+                const uint8_t *p0 = r0 + byte_off;
+                const uint8_t *p1 = r1 + byte_off;
+                uint32_t w0 = ((uint32_t)p0[0] << 24) | ((uint32_t)p0[1] << 16) |
+                              ((uint32_t)p0[2] << 8)  |  (uint32_t)p0[3];
+                uint32_t w1 = ((uint32_t)p1[0] << 24) | ((uint32_t)p1[1] << 16) |
+                              ((uint32_t)p1[2] << 8)  |  (uint32_t)p1[3];
+
+                uint32_t ph = ((rx0 & 2u) ^ 2u) << 1;
+                w0 >>= ph;
+                w1 >>= ph;
+                int32_t a0 = (int32_t)((w0 >> 14) & 0x3fffu) - blk;
+                int32_t a1 = (int32_t)(w0 & 0x3fffu) - blk;
+                int32_t a2 = (int32_t)((w1 >> 14) & 0x3fffu) - blk;
+                int32_t a3 = (int32_t)(w1 & 0x3fffu) - blk;
+                uint32_t sum = (uint32_t)(a0 & ~(a0 >> 31)) + (uint32_t)(a1 & ~(a1 >> 31)) +
+                               (uint32_t)(a2 & ~(a2 >> 31)) + (uint32_t)(a3 & ~(a3 >> 31));
+                dst_row[bx] = (uint16_t)((sum + 2u) >> 2);
+            }
+        } else {
+            uint32_t x_pos = x_init;
+            for (uint32_t bx = 0u; bx < gm_w; ++bx) {
+                uint32_t rx0 = (ox + (x_pos >> 16)) & ~1u;
+                if (rx0 > max_rx) rx0 = max_rx;
+                x_pos += x_step;
+
+                int32_t a0 = (int32_t)bayer_be_px(r0, rx0,      raw_fmt) - blk;
+                int32_t a1 = (int32_t)bayer_be_px(r0, rx0 + 1u, raw_fmt) - blk;
+                int32_t a2 = (int32_t)bayer_be_px(r1, rx0,      raw_fmt) - blk;
+                int32_t a3 = (int32_t)bayer_be_px(r1, rx0 + 1u, raw_fmt) - blk;
+                uint32_t sum = (uint32_t)(a0 & ~(a0 >> 31)) + (uint32_t)(a1 & ~(a1 >> 31)) +
+                               (uint32_t)(a2 & ~(a2 >> 31)) + (uint32_t)(a3 & ~(a3 >> 31));
+                dst_row[bx] = (uint16_t)((sum + 2u) >> 2);
+            }
+        }
+    }
+}
+
+static inline uint32_t ycbcr_q14_hluma(const uint16_t eotf_q14[256], int32_t y,
+                                         int32_t ro, int32_t go, int32_t bo)
+{
+    uint8_t r = clamp_u8_i(y + ro);
+    uint8_t g = clamp_u8_i(y + go);
+    uint8_t b = clamp_u8_i(y + bo);
+    uint32_t rl = eotf_q14[r];
+    uint32_t gl = eotf_q14[g];
+    uint32_t bl = eotf_q14[b];
+    uint32_t luma = (54u * rl + 183u * gl + 19u * bl) >> 8; /* BT.709 Q8 */
+    uint32_t mx = rl > gl ? rl : gl;
+    if (bl > mx) mx = bl;
+    return (218u * luma + 38u * mx) >> 8; /* 0.85 * luma + 0.15 * max in Q14 */
+}
+
+static inline uint8_t hires_eval_bright_px(const uint16_t eotf_q14[256],
+                                           const uint8_t l2_lut[256],
+                                           const uint16_t smooth_q8[48],
+                                           int32_t y, int32_t ro, int32_t go, int32_t bo,
+                                           uint16_t h_raw, uint32_t scale_q16)
+{
+    uint32_t sq = ycbcr_q14_hluma(eotf_q14, y, ro, go, bo);
+    if (sq <= 2949u)
+        return 0u;
+    uint32_t hq = (uint32_t)(((uint64_t)h_raw * (uint64_t)scale_q16) >> 16);
+    int32_t ev_q8 = fast_log2_q8(l2_lut, hq + 256u) - fast_log2_q8(l2_lut, sq + 256u);
+    if (ev_q8 <= 0)
+        return 0u;
+    uint32_t w_q8 = (sq >= 8192u) ? 256u : (uint32_t)smooth_q8[(sq - 2949u) >> 7];
+    uint32_t w_ev_q8 = ((uint32_t)ev_q8 * w_q8) >> 8;
+    uint32_t b = (w_ev_q8 + 2u) >> 2;
+    return (b > 255u) ? 255u : (uint8_t)b;
+}
+
+#ifdef __ARM_NEON
+static inline uint8x16_t neon_quant_u8(uint8x16_t v, uint8x16_t v_cap, uint16x8_t v_mul)
+{
+    v = vminq_u8(v, v_cap);
+    uint8x8_t lo = vqrshrn_n_u16(vmulq_u16(vmovl_u8(vget_low_u8(v)), v_mul), 8);
+    uint8x8_t hi = vqrshrn_n_u16(vmulq_u16(vmovl_u8(vget_high_u8(v)), v_mul), 8);
+    return vcombine_u8(lo, hi);
+}
+#endif
+
+static inline uint8_t scalar_quant_u8(uint8_t b, uint32_t m_cap, uint16_t q_mul_q8)
+{
+    if ((uint32_t)b > m_cap)
+        b = (uint8_t)m_cap;
+    return (uint8_t)(((uint32_t)b * (uint32_t)q_mul_q8 + 128u) >> 8);
+}
+
+static void hires_horiz_smooth_u8(const uint8_t *src, uint8_t *dst,
+                                  uint32_t gm_w, uint32_t gm_h)
+{
+    for (uint32_t y = 0u; y < gm_h; ++y) {
+        const uint8_t *srow = src + (size_t)y * gm_w;
+        uint8_t *drow = dst + (size_t)y * gm_w;
+        uint32_t x = 0u;
+#ifdef __ARM_NEON
+        if (gm_w >= 32u) {
+            uint8x16_t cur = vld1q_u8(srow);
+            uint8x16_t prev = vdupq_lane_u8(vget_low_u8(cur), 0);
+            for (; x + 32u <= gm_w; x += 16u) {
+                uint8x16_t next = vld1q_u8(srow + x + 16u);
+                uint8x16_t left = vextq_u8(prev, cur, 15);
+                uint8x16_t right = vextq_u8(cur, next, 1);
+                vst1q_u8(drow + x, vrhaddq_u8(vrhaddq_u8(left, right), cur));
+                prev = cur;
+                cur = next;
+            }
+            if (x + 16u == gm_w) {
+                uint8x16_t next = vdupq_lane_u8(vget_high_u8(cur), 7);
+                uint8x16_t left = vextq_u8(prev, cur, 15);
+                uint8x16_t right = vextq_u8(cur, next, 1);
+                vst1q_u8(drow + x, vrhaddq_u8(vrhaddq_u8(left, right), cur));
+                x += 16u;
+            }
+        }
+#endif
+        for (; x < gm_w; ++x) {
+            uint32_t xm = (x > 0u) ? (x - 1u) : 0u;
+            uint32_t xp = (x + 1u < gm_w) ? (x + 1u) : (gm_w - 1u);
+            drow[x] = (uint8_t)(((uint32_t)srow[xm] + (uint32_t)srow[x] * 2u +
+                                 (uint32_t)srow[xp] + 2u) >> 2);
+        }
+    }
+}
+
+static void hires_vert_smooth_u8(const uint8_t *src, uint8_t *dst,
+                                 uint32_t gm_w, uint32_t gm_h)
+{
+    for (uint32_t y = 0u; y < gm_h; ++y) {
+        const uint8_t *r0 = src + (size_t)(y > 0u ? y - 1u : 0u) * gm_w;
+        const uint8_t *r1 = src + (size_t)y * gm_w;
+        const uint8_t *r2 = src + (size_t)(y + 1u < gm_h ? y + 1u : gm_h - 1u) * gm_w;
+        uint8_t *drow = dst + (size_t)y * gm_w;
+        uint32_t x = 0u;
+#ifdef __ARM_NEON
+        for (; x + 16u <= gm_w; x += 16u) {
+            uint8x16_t a = vld1q_u8(r0 + x);
+            uint8x16_t b = vld1q_u8(r1 + x);
+            uint8x16_t c = vld1q_u8(r2 + x);
+            vst1q_u8(drow + x, vrhaddq_u8(vrhaddq_u8(a, c), b));
+        }
+#endif
+        for (; x < gm_w; ++x) {
+            drow[x] = (uint8_t)(((uint32_t)r0[x] + (uint32_t)r1[x] * 2u +
+                                 (uint32_t)r2[x] + 2u) >> 2);
+        }
+    }
+}
+
+void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
+                                   uint32_t gm_w, uint32_t gm_h,
+                                   uint32_t white_minus_black,
+                                   uhdr_metadata_t *out_meta)
+{
+    if (!hdr_u16 || !yuv_inout || !out_meta || gm_w < 4u || gm_h < 4u || white_minus_black == 0u)
+        return;
+
+    const size_t n = (size_t)gm_w * (size_t)gm_h;
+
+    uint16_t eotf_q14[256];
+    for (unsigned i = 0u; i < 256u; ++i)
+        eotf_q14[i] = (uint16_t)(UHDR_SRGB_EOTF_LUT[i] * 16384.0f + 0.5f);
+
+    uint8_t l2_lut[256];
+    uhdr_memcpy(l2_lut, UHDR_LOG2_FRAC_Q8, sizeof(l2_lut));
+
+    /* Smoothstep weight [0..256] across SDR linear [0.18..0.50] ([2949..8192] in Q14) */
+    uint16_t smooth_q8[48];
+    for (unsigned i = 0u; i < 48u; ++i) {
+        float t = uhdr_clampf(((float)i + 0.5f) * 128.0f / 5243.0f, 0.0f, 1.0f);
+        smooth_q8[i] = (uint16_t)(t * t * (3.0f - 2.0f * t) * 256.0f + 0.5f);
+    }
+
+    /* Pass 1: Subsampled midtone anchoring + BF APL cap (~8K-16K samples, < 1 ms). */
+    size_t step = n > 16384u ? (n >> 13) : 2u;
+    step &= ~(size_t)1u;
+    if (step < 2u) step = 2u;
+
+    uint32_t apl_total = 0u, apl_bright = 0u, apl_clip = 0u;
+    uint32_t anc_hist[64];
+    uhdr_memset(anc_hist, 0, sizeof(anc_hist));
+    uint32_t anc_total = 0u;
+    const float inv_wmb = 1.0f / (float)white_minus_black;
+    const float eps = 1.0f / 64.0f;
+
+    for (size_t i = 0u; i < n; i += step) {
+        const uint8_t *p = yuv_inout + i * 2u;
+        int32_t d = (int32_t)p[1] - 128;
+        int32_t e = (int32_t)p[3] - 128;
+        int32_t ro = (359 * e + 128) >> 8;
+        int32_t go = -((88 * d + 183 * e + 128) >> 8);
+        int32_t bo = (454 * d + 128) >> 8;
+        uint32_t sq = ycbcr_q14_hluma(eotf_q14, (int32_t)p[0], ro, go, bo);
+        apl_total++;
+        if (sq > 2916u) {
+            apl_bright++;
+            if (sq > 13877u)
+                apl_clip++;
+        }
+        if (sq >= 1966u && sq <= 8192u && hdr_u16[i] > 0u) {
+            float h_lin = (float)hdr_u16[i] * inv_wmb;
+            float s_lin = (float)sq * (1.0f / 16384.0f);
+            float ev = uhdr_fast_log2f(h_lin / s_lin);
+            int32_t bin = (int32_t)((ev + 8.0f) * 4.0f);
+            if (bin < 0) bin = 0;
+            if (bin > 63) bin = 63;
+            anc_hist[bin]++;
+            anc_total++;
+        }
+    }
+
+    float apl_cap = 2.60f;
+    if (apl_total > 0u && apl_bright > 0u) {
+        float pf = (float)apl_bright / (float)apl_total;
+        float qf = (float)apl_clip / (float)apl_bright;
+        float omp1 = 2.0f - pf;
+        apl_cap = uhdr_clampf(0.8f * (omp1 * omp1 - 2.0f * qf), 0.50f, 2.60f);
+    }
+
+    float anchor = 1.0f;
+    if (anc_total < 64u) {
+        uhdr_memset(anc_hist, 0, sizeof(anc_hist));
+        anc_total = 0u;
+        for (size_t i = 0u; i < n; i += step) {
+            const uint8_t *p = yuv_inout + i * 2u;
+            int32_t d = (int32_t)p[1] - 128;
+            int32_t e = (int32_t)p[3] - 128;
+            int32_t ro = (359 * e + 128) >> 8;
+            int32_t go = -((88 * d + 183 * e + 128) >> 8);
+            int32_t bo = (454 * d + 128) >> 8;
+            uint32_t sq = ycbcr_q14_hluma(eotf_q14, (int32_t)p[0], ro, go, bo);
+            if (sq >= 655u && sq <= 11796u && hdr_u16[i] > 0u) {
+                float ev = uhdr_fast_log2f(((float)hdr_u16[i] * inv_wmb) /
+                                           ((float)sq * (1.0f / 16384.0f)));
+                int32_t bin = (int32_t)((ev + 8.0f) * 4.0f);
+                if (bin < 0) bin = 0;
+                if (bin > 63) bin = 63;
+                anc_hist[bin]++;
+                anc_total++;
+            }
+        }
+    }
+    if (anc_total >= 16u) {
+        uint32_t half = anc_total >> 1;
+        uint32_t acc = 0u;
+        int32_t med_bin = 32;
+        for (int32_t b = 0; b < 64; ++b) {
+            acc += anc_hist[b];
+            if (acc >= half) {
+                med_bin = b;
+                break;
+            }
+        }
+        float med_ev = ((float)med_bin + 0.5f) * 0.25f - 8.0f;
+        float sum_ev = 0.0f;
+        uint32_t cnt = 0u;
+        for (size_t i = 0u; i < n; i += step) {
+            const uint8_t *p = yuv_inout + i * 2u;
+            int32_t d = (int32_t)p[1] - 128;
+            int32_t e = (int32_t)p[3] - 128;
+            int32_t ro = (359 * e + 128) >> 8;
+            int32_t go = -((88 * d + 183 * e + 128) >> 8);
+            int32_t bo = (454 * d + 128) >> 8;
+            uint32_t sq = ycbcr_q14_hluma(eotf_q14, (int32_t)p[0], ro, go, bo);
+            if (sq >= 655u && sq <= 11796u && hdr_u16[i] > 0u) {
+                float ev = uhdr_fast_log2f(((float)hdr_u16[i] * inv_wmb) /
+                                           ((float)sq * (1.0f / 16384.0f)));
+                float diff = ev - med_ev;
+                if (diff >= -0.5f && diff <= 0.5f) {
+                    sum_ev += ev;
+                    cnt++;
+                }
+            }
+        }
+        anchor = uhdr_fast_exp2f(cnt >= 8u ? (sum_ev / (float)cnt) : med_ev);
+        if (anchor < 1e-4f)
+            anchor = 1.0f;
+    }
+
+    const float scale_f = (16384.0f * inv_wmb) / anchor;
+    const uint32_t scale_q16 = (uint32_t)uhdr_clampf(scale_f * 65536.0f + 0.5f, 1.0f, 16777216.0f);
+
+    /* Pass 2: Fused NEON shadow-skip + fixed-point log2 gain + 256-bin [0..4.0 EV] histogram.
+     * Writes 6-bit-fractional EV bin (ev_q6 in 0..255) in-place into lower half of hdr_u16. */
+    uint8_t *ev_u8 = (uint8_t *)hdr_u16;
+    uint8_t *tmp_u8 = ev_u8 + n;
+    uint32_t hist[256];
+    uhdr_memset(hist, 0, sizeof(hist));
+
+    size_t idx = 0u;
+#ifdef __ARM_NEON
+    const uint8x16_t v128 = vdupq_n_u8(128u);
+    const uint8x16_t v116 = vdupq_n_u8(116u);
+    const uint8x16_t vzero = vdupq_n_u8(0u);
+    for (; idx + 16u <= n; idx += 16u) {
+        uint8x16x2_t yuv = vld2q_u8(yuv_inout + idx * 2u);
+        uint8x16_t uv_abs = vabdq_u8(yuv.val[1], v128);
+        uint8x16_t uv_max = vmaxq_u8(uv_abs, vrev16q_u8(uv_abs));
+        uint8x16_t bound = vqaddq_u8(yuv.val[0], vqaddq_u8(uv_max, uv_max));
+        uint8x16_t dark = vcleq_u8(bound, v116);
+        uint64x2_t d64 = vreinterpretq_u64_u8(dark);
+        if ((vgetq_lane_u64(d64, 0) & vgetq_lane_u64(d64, 1)) == ~0ULL) {
+            vst1q_u8(ev_u8 + idx, vzero);
+            hist[0] += 16u;
+            continue;
+        }
+        const uint8_t *blk_yuv = yuv_inout + idx * 2u;
+        for (size_t k = 0u; k < 16u; k += 2u) {
+            const uint8_t *p = blk_yuv + k * 2u;
+            int32_t y0 = (int32_t)p[0];
+            int32_t y1 = (int32_t)p[2];
+            int32_t d = (int32_t)p[1] - 128;
+            int32_t e = (int32_t)p[3] - 128;
+            int32_t ro = (359 * e + 128) >> 8;
+            int32_t go = -((88 * d + 183 * e + 128) >> 8);
+            int32_t bo = (454 * d + 128) >> 8;
+            int32_t max_off = ro > go ? ro : go;
+            if (bo > max_off) max_off = bo;
+            if (0 > max_off) max_off = 0;
+
+            uint8_t b0 = (y0 + max_off <= 116)
+                         ? 0u
+                         : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
+                                                y0, ro, go, bo, hdr_u16[idx + k], scale_q16);
+            ev_u8[idx + k] = b0;
+            hist[b0]++;
+
+            uint8_t b1 = (y1 + max_off <= 116)
+                         ? 0u
+                         : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
+                                                y1, ro, go, bo, hdr_u16[idx + k + 1u], scale_q16);
+            ev_u8[idx + k + 1u] = b1;
+            hist[b1]++;
+        }
+    }
+#endif
+    for (; idx + 1u < n; idx += 2u) {
+        const uint8_t *p = yuv_inout + idx * 2u;
+        int32_t y0 = (int32_t)p[0];
+        int32_t y1 = (int32_t)p[2];
+        int32_t d = (int32_t)p[1] - 128;
+        int32_t e = (int32_t)p[3] - 128;
+        int32_t ro = (359 * e + 128) >> 8;
+        int32_t go = -((88 * d + 183 * e + 128) >> 8);
+        int32_t bo = (454 * d + 128) >> 8;
+        int32_t max_off = ro > go ? ro : go;
+        if (bo > max_off) max_off = bo;
+        if (0 > max_off) max_off = 0;
+
+        if (y0 + max_off <= 116 && y1 + max_off <= 116) {
+            ev_u8[idx] = 0u;
+            ev_u8[idx + 1u] = 0u;
+            hist[0] += 2u;
+            continue;
+        }
+
+        uint8_t b0 = (y0 + max_off <= 116)
+                     ? 0u
+                     : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
+                                            y0, ro, go, bo, hdr_u16[idx], scale_q16);
+        ev_u8[idx] = b0;
+        hist[b0]++;
+
+        uint8_t b1 = (y1 + max_off <= 116)
+                     ? 0u
+                     : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
+                                            y1, ro, go, bo, hdr_u16[idx + 1u], scale_q16);
+        ev_u8[idx + 1u] = b1;
+        hist[b1]++;
+    }
+    if (idx < n) {
+        const uint8_t *p = yuv_inout + idx * 2u;
+        int32_t d = (int32_t)p[1] - 128;
+        int32_t e = (int32_t)p[3] - 128;
+        int32_t ro = (359 * e + 128) >> 8;
+        int32_t go = -((88 * d + 183 * e + 128) >> 8);
+        int32_t bo = (454 * d + 128) >> 8;
+        uint8_t b = hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
+                                         (int32_t)p[0], ro, go, bo, hdr_u16[idx], scale_q16);
+        ev_u8[idx] = b;
+        hist[b]++;
+    }
+
+    /* Pass 3: Adaptive 99.9th-percentile gain_max, fused NEON Q8 quantize,
+     * 5x5 binomial smooth (two 3x3 separable passes), and neutral-chroma YUYV422 output. */
+    uint32_t target_cnt = (uint32_t)(n - (n / 1000u));
+    if (target_cnt >= n) target_cnt = (uint32_t)(n - 1u);
+    uint32_t cum = 0u;
+    int32_t p_bin = 255;
+    for (int32_t b = 0; b < 256; ++b) {
+        cum += hist[b];
+        if (cum >= target_cnt) {
+            p_bin = b;
+            break;
+        }
+    }
+    uint32_t m_cap = (p_bin < 32) ? 32u : ((p_bin > 255) ? 255u : (uint32_t)p_bin);
+    uint16_t q_mul_q8 = (uint16_t)((255u * 256u + (m_cap >> 1)) / m_cap);
+    float gain_max = (float)m_cap * (1.0f / 64.0f);
+
+    /* Pass 3a: Fused Q8 quantize + horizontal [1, 2, 1]/4 smooth (ev_u8 -> tmp_u8) */
+#ifdef __ARM_NEON
+    const uint8x16_t v_cap = vdupq_n_u8((uint8_t)m_cap);
+    const uint16x8_t v_mul = vdupq_n_u16(q_mul_q8);
+#endif
+    for (uint32_t y = 0u; y < gm_h; ++y) {
+        const uint8_t *src = ev_u8 + (size_t)y * gm_w;
+        uint8_t *dst = tmp_u8 + (size_t)y * gm_w;
+        uint32_t x = 0u;
+#ifdef __ARM_NEON
+        if (gm_w >= 32u) {
+            uint8x16_t cur_q = neon_quant_u8(vld1q_u8(src), v_cap, v_mul);
+            uint8x16_t prev_q = vdupq_lane_u8(vget_low_u8(cur_q), 0);
+            for (; x + 32u <= gm_w; x += 16u) {
+                uint8x16_t next_q = neon_quant_u8(vld1q_u8(src + x + 16u), v_cap, v_mul);
+                uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
+                uint8x16_t right = vextq_u8(cur_q, next_q, 1);
+                vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
+                prev_q = cur_q;
+                cur_q = next_q;
+            }
+            if (x + 16u == gm_w) {
+                uint8x16_t next_q = vdupq_lane_u8(vget_high_u8(cur_q), 7);
+                uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
+                uint8x16_t right = vextq_u8(cur_q, next_q, 1);
+                vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
+                x += 16u;
+            }
+        }
+#endif
+        for (; x < gm_w; ++x) {
+            uint32_t xm = (x > 0u) ? (x - 1u) : 0u;
+            uint32_t xp = (x + 1u < gm_w) ? (x + 1u) : (gm_w - 1u);
+            uint32_t qm = scalar_quant_u8(src[xm], m_cap, q_mul_q8);
+            uint32_t qc = scalar_quant_u8(src[x],  m_cap, q_mul_q8);
+            uint32_t qp = scalar_quant_u8(src[xp], m_cap, q_mul_q8);
+            dst[x] = (uint8_t)((qm + qc * 2u + qp + 2u) >> 2);
+        }
+    }
+
+    /* Pass 3b: Vertical [1, 2, 1]/4 smooth (tmp_u8 -> ev_u8) */
+    hires_vert_smooth_u8(tmp_u8, ev_u8, gm_w, gm_h);
+
+    /* Pass 3c: Second horizontal [1, 2, 1]/4 smooth (ev_u8 -> tmp_u8) */
+    hires_horiz_smooth_u8(ev_u8, tmp_u8, gm_w, gm_h);
+
+    /* Pass 3d: Second vertical [1, 2, 1]/4 smooth + neutral-chroma YUYV422 output (tmp_u8 -> yuv_inout) */
+    for (uint32_t y = 0u; y < gm_h; ++y) {
+        const uint8_t *r0 = tmp_u8 + (size_t)(y > 0u ? y - 1u : 0u) * gm_w;
+        const uint8_t *r1 = tmp_u8 + (size_t)y * gm_w;
+        const uint8_t *r2 = tmp_u8 + (size_t)(y + 1u < gm_h ? y + 1u : gm_h - 1u) * gm_w;
+        uint8_t *dst = yuv_inout + (size_t)y * gm_w * 2u;
+        uint32_t x = 0u;
+#ifdef __ARM_NEON
+        uint8x16_t v128_out = vdupq_n_u8(128u);
+        for (; x + 16u <= gm_w; x += 16u) {
+            uint8x16_t a = vld1q_u8(r0 + x);
+            uint8x16_t b = vld1q_u8(r1 + x);
+            uint8x16_t c = vld1q_u8(r2 + x);
+            uint8x16x2_t out_pair;
+            out_pair.val[0] = vrhaddq_u8(vrhaddq_u8(a, c), b);
+            out_pair.val[1] = v128_out;
+            vst2q_u8(dst + (size_t)x * 2u, out_pair);
+        }
+#endif
+        for (; x < gm_w; ++x) {
+            uint8_t v = (uint8_t)(((uint32_t)r0[x] + (uint32_t)r1[x] * 2u + (uint32_t)r2[x] + 2u) >> 2);
+            dst[x * 2u + 0u] = v;
+            dst[x * 2u + 1u] = 128u;
+        }
+    }
+
+    float out_max = gain_max < apl_cap ? gain_max : apl_cap;
+    if (out_max < 0.5f)
+        out_max = 0.5f;
+
+    out_meta->gain_map_min = 0.0f;
+    out_meta->gain_map_max = out_max;
+    out_meta->gamma = 1.0f;
+    out_meta->offset_sdr = eps;
+    out_meta->offset_hdr = eps;
+    out_meta->hdr_capacity_min = 0.0f;
+    out_meta->hdr_capacity_max = out_max;
 }

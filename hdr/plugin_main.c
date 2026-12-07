@@ -187,6 +187,13 @@ static uhdr_metadata_t g_gm_meta;
 static uint32_t g_gm_jpg_desc[4];
 static uint8_t *g_gm_jpg_buf;
 static size_t g_gm_jpg_cap;
+static uint32_t g_yuv_desc[4];
+static uint8_t *g_yuv_buf;
+static uint32_t g_yuv_bytes;
+static uint32_t g_hires_active;
+static uint32_t g_hires_w;
+static uint32_t g_hires_h;
+static uint32_t g_hires_white_sub;
 static uhdr_mux_scratch_t g_mux_scratch;
 
 static inline void *to_cached_dram(void *p)
@@ -213,6 +220,85 @@ static void free_work_buf(void)
         g_work_buf = NULL;
         g_work_bytes = 0u;
     }
+}
+
+static void free_yuv_buf(void)
+{
+    if (g_yuv_buf) {
+        fw_dcache_clean_inv();
+        fw_free(g_yuv_desc);
+        g_yuv_buf = NULL;
+        g_yuv_bytes = 0u;
+    }
+}
+
+static int fw_hw_resize_yuv422(uint32_t src_cpu, uint32_t src_w, uint32_t src_h,
+                               uint32_t dst_cpu, uint32_t dst_w, uint32_t dst_h)
+{
+    uint8_t req[288];
+    uhdr_memset(req, 0, sizeof(req));
+    *(uint32_t *)(req + 0x00u) = (src_cpu - 0x40000000u) >> 2;
+    *(uint32_t *)(req + 0x04u) = (dst_cpu - 0x40000000u) >> 2;
+    *(uint32_t *)(req + 0x08u) = src_w;
+    *(uint32_t *)(req + 0x0cu) = src_h;
+    *(uint32_t *)(req + 0x10u) = src_w;
+    *(uint32_t *)(req + 0x14u) = src_h;
+    *(uint32_t *)(req + 0x20u) = dst_w;
+    *(uint32_t *)(req + 0x24u) = dst_h;
+    req[0x103] = 0u;
+    if ((dst_h & 3u) == 0u)
+        req[0x104] = 1u;
+
+    int rc = ((int (*)(void *))(uintptr_t)0xc01b2509u)(req);
+    uint32_t hw_err = *(const volatile uint32_t *)(req + 0x34u);
+    return (rc == 0 && hw_err == 0u) ? 0 : -1;
+}
+
+static int fw_hw_jpeg_encode_yuv422(uint32_t yuv_cpu, uint32_t w, uint32_t h,
+                                    uint32_t jpg_cpu, uint32_t jpg_cap,
+                                    uint8_t quality, uint8_t ch, size_t *out_len)
+{
+    uint8_t cfg[20];
+    uint32_t bufs[5];
+    uint32_t dims[13];
+    uint8_t ctrl[12];
+    uint32_t result[8];
+    uhdr_memset(cfg, 0, sizeof(cfg));
+    uhdr_memset(bufs, 0, sizeof(bufs));
+    uhdr_memset(dims, 0, sizeof(dims));
+    uhdr_memset(ctrl, 0, sizeof(ctrl));
+    uhdr_memset(result, 0, sizeof(result));
+
+    cfg[8] = quality;
+    bufs[0] = jpg_cpu;
+    bufs[1] = yuv_cpu;
+    dims[0] = w;
+    dims[1] = h;
+    dims[7] = jpg_cap;
+    ctrl[4] = ch;
+
+    int rc = ((int (*)(void *, void *, void *, void *, void *))(uintptr_t)0xc01a7109u)(
+        cfg, bufs, dims, ctrl, result);
+    if (rc != 0 || result[3] != 0u)
+        return -1;
+    uint32_t len = result[2];
+    if (len < 64u || len > jpg_cap)
+        return -1;
+
+    fw_dcache_clean_inv();
+    const uint8_t *jb = (const uint8_t *)(uintptr_t)jpg_cpu;
+    if (jb[0] != 0xffu || jb[1] != 0xd8u)
+        return -1;
+
+    /* Hardware JPEG bitstream is DMA-padded up to 16 bytes; trim trailing 0x00 after EOI. */
+    uint32_t min_len = (len > 16u) ? (len - 16u) : 2u;
+    while (len > min_len && jb[len - 1u] == 0x00u)
+        len--;
+    if (len < 64u || jb[len - 2u] != 0xffu || jb[len - 1u] != 0xd9u)
+        return -1;
+
+    *out_len = (size_t)len;
+    return 0;
 }
 #endif
 static size_t g_gm_jpg_len;
@@ -271,6 +357,8 @@ static void reset_shot_state(void)
     g_pending_armed = 0u;
 #else
     free_work_buf();
+    free_yuv_buf();
+    g_hires_active = 0u;
 #endif
     g_hdr_active = 0u;
     g_hdr_ready = 0u;
@@ -312,19 +400,73 @@ static uint32_t vfp_read_bayer_raw(void *arg)
     return 1u;
 }
 
+struct hires_bayer_job {
+    const uint8_t *raw;
+    uint16_t *hdr_u16;
+    uint32_t gm_w;
+    uint32_t gm_h;
+    uint32_t raw_w;
+    uint32_t raw_h;
+    uint32_t out_w;
+    uint32_t out_h;
+    uint32_t ox;
+    uint32_t oy;
+    uint32_t raw_fmt;
+};
+
+static uint32_t vfp_read_bayer_hires(void *arg)
+{
+    struct hires_bayer_job *j = (struct hires_bayer_job *)arg;
+    uint32_t black_level = (j->raw_fmt == 0u) ? 128u : 512u;
+    uhdr_hires_read_bayer_u16(j->hdr_u16, j->gm_w, j->gm_h,
+                              j->raw, j->raw_w, j->raw_h,
+                              j->out_w, j->out_h, j->ox, j->oy,
+                              j->raw_fmt, black_level);
+    return 1u;
+}
+
+struct hires_yuyv_job {
+    uint16_t *hdr_u16;
+    uint8_t *yuv_inout;
+    uint32_t gm_w;
+    uint32_t gm_h;
+    uint32_t white_sub;
+};
+
+static uint32_t vfp_build_hires_yuyv(void *arg)
+{
+    struct hires_yuyv_job *hj = (struct hires_yuyv_job *)arg;
+    uhdr_hires_build_yuyv_inplace(hj->hdr_u16, hj->yuv_inout,
+                                  hj->gm_w, hj->gm_h,
+                                  hj->white_sub, &g_gm_meta);
+    g_gain_max_milli_ev = uhdr_gm_meta_max_milli_ev(&g_gm_meta);
+    return 1u;
+}
+
 struct encoder_job {
     const uint8_t *yuv;
     uint8_t *gm_jpg_out;
     uint32_t total_w;
     uint32_t total_h;
+    uint32_t crop_x;
+    uint32_t crop_y;
+    uint32_t crop_w;
+    uint32_t crop_h;
+    uint32_t is_isp_scaled;
 };
 
 static uint32_t vfp_build_gainmap(void *arg)
 {
     struct encoder_job *e = (struct encoder_job *)arg;
     uint32_t t0 = fw_micros();
-    uhdr_gm_set_sdr_yuv422(&g_gm_ctx, e->yuv, e->total_w, e->total_h,
-                           e->total_w * 2u, 0);
+    if (e->is_isp_scaled) {
+        uhdr_gm_set_sdr_yuv422_cropped_scaled(&g_gm_ctx, e->yuv, e->total_w * 2u,
+                                              e->crop_x, e->crop_y,
+                                              e->crop_w, e->crop_h, 0);
+    } else {
+        uhdr_gm_set_sdr_yuv422(&g_gm_ctx, e->yuv, e->total_w, e->total_h,
+                               e->total_w * 2u, 0);
+    }
     uint32_t t1 = fw_micros();
     uhdr_gm_finalize(&g_gm_ctx, &g_gm_meta);
     uint32_t t2 = fw_micros();
@@ -469,6 +611,38 @@ static void cb_wait(uint32_t origin, uint32_t status, uint32_t unused)
 static void cb_resize(uint32_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
 static void cb_transfer(uint32_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
 
+#ifndef FPL_HDR_PROBE_ONLY
+static void run_encoder_gainmap(uint32_t yuv_cpu, uint32_t total_w, uint32_t total_h,
+                                uint32_t crop_x, uint32_t crop_y,
+                                uint32_t crop_w, uint32_t crop_h, uint32_t is_isp_scaled)
+{
+    fw_dcache_clean_inv();
+    struct encoder_job ej = {
+        .yuv = (const uint8_t *)to_cached_dram((void *)(uintptr_t)yuv_cpu),
+        .gm_jpg_out = (uint8_t *)to_cached_dram(g_gm_jpg_buf),
+        .total_w = total_w,
+        .total_h = total_h,
+        .crop_x = crop_x,
+        .crop_y = crop_y,
+        .crop_w = crop_w,
+        .crop_h = crop_h,
+        .is_isp_scaled = is_isp_scaled,
+    };
+    uint32_t ok = fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_gainmap), &ej);
+    free_work_buf();
+    g_hdr_active = 0u;
+    if (ok) {
+        g_hdr_ready = 1u;
+        fpl_plugin_diag[24] = g_hdr_us;
+        fpl_plugin_diag[25] = g_sdr_us;
+        fpl_plugin_diag[26] = g_fin_us;
+        fpl_plugin_diag[27] = g_enc_us;
+        fpl_plugin_diag[28] = (uint32_t)g_gm_jpg_len;
+        fpl_plugin_diag[29] = g_gain_max_milli_ev;
+    }
+}
+#endif
+
 static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t unused)
 {
     (void)unused;
@@ -485,10 +659,14 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t unused)
     const volatile uint32_t *img_desc = (const volatile uint32_t *)(uintptr_t)img_desc_addr;
     uint32_t total_w = img_desc[0];
     uint32_t total_h = img_desc[1];
+    uint32_t crop_x  = img_desc[2];
+    uint32_t crop_y  = img_desc[3];
     uint32_t crop_w  = img_desc[4];
     uint32_t crop_h  = img_desc[5];
     uint32_t yuv_handle = img_desc[7];
     uint32_t yuv_cpu = yuv_handle ? fw_jpeg_handle_addr(yuv_handle) : 0u;
+    (void)crop_x;
+    (void)crop_y;
 
     fpl_plugin_diag[16] = total_w | (total_h << 16);
     fpl_plugin_diag[17] = crop_w | (crop_h << 16);
@@ -511,28 +689,81 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t unused)
         fpl_probe_capture[2] |= 8u;
     }
 #else
-    if (g_hdr_active && g_work_buf && g_gm_jpg_buf && valid_dram_ptr(yuv_cpu, 64u) &&
-        total_w >= 160u && total_h >= 120u &&
-        total_w == g_gm_ctx.full_w && total_h == g_gm_ctx.full_h) {
-        fw_dcache_clean_inv();
-        struct encoder_job ej = {
-            .yuv = (const uint8_t *)to_cached_dram((void *)(uintptr_t)yuv_cpu),
-            .gm_jpg_out = (uint8_t *)to_cached_dram(g_gm_jpg_buf),
-            .total_w = total_w,
-            .total_h = total_h,
-        };
-        uint32_t ok = fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_gainmap), &ej);
-        free_work_buf();
-        g_hdr_active = 0u;
-        if (ok) {
-            g_hdr_ready = 1u;
+    if (g_hdr_active && !g_hdr_ready && g_work_buf && g_gm_jpg_buf &&
+        valid_dram_ptr(yuv_cpu, 64u) && total_w >= 160u && total_h >= 120u) {
+        if (g_hires_active && total_w == g_full_w && total_h == g_full_h) {
             g_expected_jpeg_buf = jpeg_buf;
+            uint32_t hw_w = g_hires_w;
+            uint32_t hw_h = g_hires_h;
+            uint32_t yuv_need = hw_w * hw_h * 2u;
+            free_yuv_buf();
+            static const uint32_t cls[4] = {9u, 11u, 10u, 0u};
+            void *yb = NULL;
+            for (unsigned i = 0u; i < 4u && !yb; ++i)
+                yb = fw_alloc_class(g_yuv_desc, cls[i], yuv_need);
+            if (!yb) {
+                reset_shot_state();
+                return;
+            }
+            g_yuv_buf = (uint8_t *)yb;
+            g_yuv_bytes = yuv_need;
+
+            uint32_t t0 = fw_micros();
+            fw_dcache_clean_inv();
+            int res_rc = fw_hw_resize_yuv422(yuv_cpu, total_w, total_h,
+                                             (uint32_t)(uintptr_t)g_yuv_buf, hw_w, hw_h);
+            uint32_t t1 = fw_micros();
+            if (res_rc != 0) {
+                reset_shot_state();
+                return;
+            }
+
+            fw_dcache_clean_inv();
+            struct hires_yuyv_job hj = {
+                .hdr_u16 = (uint16_t *)to_cached_dram(g_work_buf),
+                .yuv_inout = (uint8_t *)to_cached_dram(g_yuv_buf),
+                .gm_w = hw_w,
+                .gm_h = hw_h,
+                .white_sub = g_hires_white_sub,
+            };
+            fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_hires_yuyv), &hj);
+            uint32_t t2 = fw_micros();
+            free_work_buf();
+            g_hires_active = 0u;
+            g_hdr_active = 0u;
+
+            uint8_t ch = *(const volatile uint8_t *)(uintptr_t)(r4_obj + 0x25u);
+            if (ch > 3u) ch = 0u;
+            fw_dcache_clean_inv();
+            int jpg_rc = fw_hw_jpeg_encode_yuv422((uint32_t)(uintptr_t)g_yuv_buf, hw_w, hw_h,
+                                                  (uint32_t)(uintptr_t)g_gm_jpg_buf,
+                                                  (uint32_t)g_gm_jpg_cap, 90u, ch,
+                                                  &g_gm_jpg_len);
+            uint32_t t3 = fw_micros();
+            free_yuv_buf();
+
+            g_sdr_us = t1 - t0;
+            g_fin_us = t2 - t1;
+            g_enc_us = t3 - t2;
             fpl_plugin_diag[24] = g_hdr_us;
             fpl_plugin_diag[25] = g_sdr_us;
             fpl_plugin_diag[26] = g_fin_us;
             fpl_plugin_diag[27] = g_enc_us;
-            fpl_plugin_diag[28] = (uint32_t)g_gm_jpg_len;
-            fpl_plugin_diag[29] = g_gain_max_milli_ev;
+            if (jpg_rc == 0 && g_gm_jpg_len >= 64u) {
+                g_hdr_ready = 1u;
+                fpl_plugin_diag[28] = (uint32_t)g_gm_jpg_len;
+                fpl_plugin_diag[29] = g_gain_max_milli_ev;
+            }
+        } else if (total_w == g_full_w && total_h == g_full_h) {
+            g_expected_jpeg_buf = jpeg_buf;
+            if (total_w > 1280u)
+                return; /* Wait for ISP hardware-resized 640x480 preview buffer */
+            run_encoder_gainmap(yuv_cpu, total_w, total_h, 0u, 0u, total_w, total_h, 0u);
+        } else if (!g_hires_active && total_w >= 320u && total_h >= 240u && total_w < g_full_w &&
+                   crop_w >= 160u && crop_h >= 120u &&
+                   crop_x + crop_w <= total_w && crop_y + crop_h <= total_h &&
+                   valid_dram_ptr(yuv_cpu, total_w * total_h * 2u)) {
+            run_encoder_gainmap(yuv_cpu, total_w, total_h, crop_x, crop_y, crop_w, crop_h, 1u);
         }
     }
 #endif
@@ -737,6 +968,8 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
             }
         }
     }
+    if (!g_hdr_ready && g_hdr_active && is_jpg_filename(fname))
+        reset_shot_state();
 #endif
     return fpl_hdr_writer_original(save_obj, arg1);
 }
@@ -779,15 +1012,67 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                             : (raw_fmt == 0u ? ((raw_w * 3u) >> 1) : (raw_w << 1));
             if (raw_h <= 0x40000000u / stride && valid_dram_ptr(raw_cpu, stride * raw_h)) {
                 free_work_buf();
+                free_yuv_buf();
+                g_hires_active = 0u;
 
-                uint32_t sc = (out_w >= 4000u) ? 16u : 8u;
-                size_t need = (uhdr_gm_workspace_bytes(out_w, out_h, sc) + 63u) & ~(size_t)63u;
+                uint32_t ox = ((raw_w - out_w) / 2u) & ~3u;
+                uint32_t oy = ((raw_h - out_h) / 2u) & ~1u;
+                g_full_w = out_w;
+                g_full_h = out_h;
+                fpl_plugin_diag[12] = raw_cpu;
+                fpl_plugin_diag[13] = out_w | (out_h << 16);
+                fpl_plugin_diag[14] = raw_w | (raw_fmt << 16);
+                fpl_plugin_diag[15] = raw_h;
+
+                /* Prefer BF/4K-parity hires path when >= 2560 px wide and DRAM headroom is available. */
                 static const uint32_t cls[4] = {9u, 11u, 10u, 0u};
                 void *wb = NULL;
+                uint32_t hw_w = 0u, hw_h = 0u;
+                if (out_w >= 2560u && out_h >= 1024u) {
+                    hw_w = (out_w >= 4800u) ? ((out_w / 4u + 8u) & ~15u) : ((out_w / 2u + 8u) & ~15u);
+                    hw_h = (out_w >= 4800u) ? ((out_h / 4u + 4u) & ~7u)  : ((out_h / 2u + 4u) & ~7u);
+                    size_t need_hi = ((size_t)hw_w * (size_t)hw_h * 2u + 63u) & ~(size_t)63u;
+                    for (unsigned i = 0u; i < 4u && !wb; ++i)
+                        wb = fw_alloc_class(g_work_desc, cls[i], (uint32_t)need_hi);
+                    if (wb) {
+                        g_work_buf = (uint8_t *)wb;
+                        g_work_bytes = (uint32_t)need_hi;
+                        g_hires_w = hw_w;
+                        g_hires_h = hw_h;
+                        g_hires_white_sub = (raw_fmt == 0u) ? (4095u - 128u) : (16383u - 512u);
+                        g_hires_active = 1u;
+                        g_hdr_active = 1u;
+                        fpl_plugin_diag[30] = (uint32_t)(uintptr_t)g_work_buf;
+                        fpl_plugin_diag[31] = g_work_bytes;
+
+                        uint32_t t0 = fw_micros();
+                        fw_dcache_clean_inv();
+                        struct hires_bayer_job hbj = {
+                            .raw = (const uint8_t *)to_cached_dram((void *)(uintptr_t)raw_cpu),
+                            .hdr_u16 = (uint16_t *)to_cached_dram(g_work_buf),
+                            .gm_w = hw_w,
+                            .gm_h = hw_h,
+                            .raw_w = raw_w,
+                            .raw_h = raw_h,
+                            .out_w = out_w,
+                            .out_h = out_h,
+                            .ox = ox,
+                            .oy = oy,
+                            .raw_fmt = raw_fmt,
+                        };
+                        fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &hbj);
+                        g_hdr_us = fw_micros() - t0;
+                        fpl_plugin_diag[24] = g_hdr_us;
+                        return;
+                    }
+                }
+
+                uint32_t sc = (out_w >= 7000u) ? 32u : ((out_w >= 3000u) ? 16u : 8u);
+                size_t need = (uhdr_gm_workspace_bytes(out_w, out_h, sc) + 63u) & ~(size_t)63u;
                 for (unsigned i = 0u; i < 4u && !wb; ++i)
                     wb = fw_alloc_class(g_work_desc, cls[i], (uint32_t)need);
-                if (!wb && sc != 16u) {
-                    sc = 16u;
+                if (!wb && sc != 32u) {
+                    sc = 32u;
                     need = (uhdr_gm_workspace_bytes(out_w, out_h, sc) + 63u) & ~(size_t)63u;
                     for (unsigned i = 0u; i < 4u && !wb; ++i)
                         wb = fw_alloc_class(g_work_desc, cls[i], (uint32_t)need);
@@ -798,15 +1083,6 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                 g_work_buf = (uint8_t *)wb;
                 g_work_bytes = (uint32_t)need;
                 g_scale = sc;
-
-                uint32_t ox = ((raw_w - out_w) / 2u) & ~3u;
-                uint32_t oy = ((raw_h - out_h) / 2u) & ~1u;
-                g_full_w = out_w;
-                g_full_h = out_h;
-                fpl_plugin_diag[12] = raw_cpu;
-                fpl_plugin_diag[13] = out_w | (out_h << 16);
-                fpl_plugin_diag[14] = raw_w | (raw_fmt << 16);
-                fpl_plugin_diag[15] = raw_h;
                 fpl_plugin_diag[30] = (uint32_t)(uintptr_t)g_work_buf;
                 fpl_plugin_diag[31] = g_work_bytes;
 
@@ -985,6 +1261,7 @@ static int plugin_quiesce(void *ctx)
     }
 #ifndef FPL_HDR_PROBE_ONLY
     free_work_buf();
+    free_yuv_buf();
     if (g_gm_jpg_buf) {
         fw_free(g_gm_jpg_desc);
         g_gm_jpg_buf = NULL;
@@ -1024,8 +1301,12 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     g_observers_registered = true;
 
 #ifndef FPL_HDR_PROBE_ONLY
-    g_gm_jpg_cap = 262144u;
+    g_gm_jpg_cap = 524288u;
     g_gm_jpg_buf = (uint8_t *)fw_alloc_class(g_gm_jpg_desc, 0u, (uint32_t)g_gm_jpg_cap);
+    if (!g_gm_jpg_buf) {
+        g_gm_jpg_cap = 262144u;
+        g_gm_jpg_buf = (uint8_t *)fw_alloc_class(g_gm_jpg_desc, 0u, (uint32_t)g_gm_jpg_cap);
+    }
     if (!g_gm_jpg_buf) {
         g_gm_jpg_cap = 0u;
         fpl_plugin_diag[1] = 0xeeu;

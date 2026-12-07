@@ -70,6 +70,15 @@ void uhdr_gm_set_sdr_rgb8(uhdr_gm_ctx_t *ctx, const uint8_t *rgb, uint32_t width
 void uhdr_gm_set_sdr_yuv422(uhdr_gm_ctx_t *ctx, const uint8_t *yuv, uint32_t width,
                             uint32_t height, uint32_t stride_bytes, int uyvy);
 
+/* Set SDR image from a hardware-resized YUV422 buffer (e.g. 640x480 with active crop 640x424).
+ * Samples the active [crop_x..crop_x+crop_w) x [crop_y..crop_y+crop_h) region directly onto
+ * the ctx->gm_w x ctx->gm_h gain-map grid. */
+void uhdr_gm_set_sdr_yuv422_cropped_scaled(uhdr_gm_ctx_t *ctx, const uint8_t *yuv,
+                                           uint32_t stride_bytes,
+                                           uint32_t crop_x, uint32_t crop_y,
+                                           uint32_t crop_w, uint32_t crop_h,
+                                           int uyvy);
+
 /* Set SDR image from semi-planar Y + interleaved UV (4:2:0 if vsub==2, 4:2:2 if vsub==1). */
 void uhdr_gm_set_sdr_nv(uhdr_gm_ctx_t *ctx, const uint8_t *y_plane, uint32_t y_stride,
                         const uint8_t *uv_plane, uint32_t uv_stride,
@@ -80,6 +89,21 @@ void uhdr_gm_finalize(uhdr_gm_ctx_t *ctx, uhdr_metadata_t *out_meta);
 
 /* Integer helper for soft-float callers to read gain_map_max in milli-EV. */
 uint32_t uhdr_gm_meta_max_milli_ev(const uhdr_metadata_t *meta);
+
+/* Extract linear 14-bit-normalized Bayer 2x2 RGGB quad averages into uint16_t[gm_w * gm_h]
+ * (scaled 0..16383 above black_level). Uses fast 32-bit BE word unpack for raw_fmt==1. */
+void uhdr_hires_read_bayer_u16(uint16_t *hdr_u16, uint32_t gm_w, uint32_t gm_h,
+                               const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                               uint32_t out_w, uint32_t out_h, uint32_t ox, uint32_t oy,
+                               uint32_t raw_fmt, uint32_t black_level);
+
+/* Compute BF-APL-capped high-res gain map from hdr_u16 + hardware-resized YUYV422 sdr_yuv,
+ * overwriting yuv_inout in-place with neutral-chroma YUYV422 [gm_u8, 128, gm_u8, 128] ready
+ * for hardware JPEG encoding. Also reuses hdr_u16 (2*gm_w*gm_h bytes) as temporary scratch. */
+void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
+                                   uint32_t gm_w, uint32_t gm_h,
+                                   uint32_t white_minus_black,
+                                   uhdr_metadata_t *out_meta);
 
 #ifdef __cplusplus
 }

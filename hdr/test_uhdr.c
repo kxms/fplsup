@@ -139,7 +139,8 @@ static int bench_61mp(void)
     }
 
     uhdr_gm_ctx_t gm;
-    uhdr_gm_begin(&gm, W, H, SCALE, ws, ws_bytes);
+    if (uhdr_gm_begin(&gm, W, H, SCALE, ws, ws_bytes) != 0)
+        return -1;
 
     double t0 = now_ms();
     for (uint32_t y0 = 0; y0 < H; y0 += 64u) {
@@ -236,9 +237,15 @@ static int test_bayer_be14_prb2(void)
     float got_val = gm.hdr_lin[0];
     printf("[test_bayer_be14_prb2] live col=7956..7963 avg=%.1f ADU, got=%.6f exp=%.6f\n",
            (double)exp_sum / 16.0, got_val, exp_val);
+    /* Also check uhdr_hires_read_bayer_u16 across both (rx0 & 3 == 0) and (rx0 & 3 == 2) */
+    uint16_t hires_q[2] = {0u, 0u};
+    uhdr_hires_read_bayer_u16(hires_q, 2u, 1u, raw, raw_w, raw_h, 4u, 2u, 7956u, 0u, 1u, 512u);
+    uint16_t exp_q0 = (uint16_t)(((exp_px[0] - 512u) * 2u + (exp_px[1] - 512u) * 2u + 2u) >> 2);
+    uint16_t exp_q1 = (uint16_t)(((exp_px[2] - 512u) * 2u + (exp_px[3] - 512u) * 2u + 2u) >> 2);
     free(ws);
     free(raw);
-    if (fabsf(got_val - exp_val) > 1e-5f) return -1;
+    if (fabsf(got_val - exp_val) > 1e-5f || hires_q[0] != exp_q0 || hires_q[1] != exp_q1)
+        return -1;
     return 0;
 }
 
@@ -286,7 +293,8 @@ static int bench_61mp_bayer_be_scale(uint32_t scale)
     }
 
     uhdr_gm_ctx_t gm;
-    uhdr_gm_begin(&gm, W, H, SCALE, ws, ws_bytes);
+    if (uhdr_gm_begin(&gm, W, H, SCALE, ws, ws_bytes) != 0)
+        return -1;
     double t0 = now_ms();
     uhdr_gm_set_hdr_bayer_be(&gm, raw, RAW_W, RAW_H, 8u, 8u, 1u, 512u, 16383u);
     double t1 = now_ms();
@@ -487,6 +495,212 @@ static int test_bf_apl_limiter(void)
     return 0;
 }
 
+static int test_isp_sdr_cropped_scaled(void)
+{
+    const uint32_t RAW_W = 9536u, RAW_H = 6344u;
+    const uint32_t W = 9520u, H = 6328u, SCALE = 32u;
+    const uint32_t PREV_W = 640u, PREV_H = 480u, CROP_X = 0u, CROP_Y = 28u, CROP_W = 640u, CROP_H = 424u;
+    const uint32_t stride = (RAW_W * 7u) >> 2;
+    size_t ws_bytes = uhdr_gm_workspace_bytes(W, H, SCALE);
+    void *ws = malloc(ws_bytes);
+    uint8_t *raw = calloc((size_t)RAW_H, stride);
+    uint8_t *prev_yuv = malloc((size_t)PREV_W * PREV_H * 2u);
+    uint8_t *gm_jpg = malloc(512u * 1024u);
+    if (!ws || !raw || !prev_yuv || !gm_jpg) return -1;
+
+    /* Canyon-like scene with 20% center-bottom highlight ramp so BF APL allows ~2 EV */
+    for (uint32_t y = 0; y < RAW_H; ++y) {
+        if ((y & 2u) != 2u) continue;
+        uint8_t *row = raw + (size_t)y * stride;
+        for (uint32_t g = 0; g < RAW_W / 4u; ++g) {
+            uint32_t x = g * 4u;
+            float xf = (float)x / (float)RAW_W;
+            float lin = (y >= RAW_H * 70u / 100u && fabsf(xf - 0.5f) <= 0.20f)
+                        ? (0.20f + 7.80f * (float)(y - RAW_H * 70u / 100u) / (float)(RAW_H * 30u / 100u))
+                        : 0.14f;
+            uint16_t adu = (uint16_t)fminf(16383.0f, 512.0f + lin * 2000.0f);
+            uint8_t *p = row + (size_t)g * 7u;
+            p[0] = (uint8_t)(adu >> 6);
+            p[1] = (uint8_t)(((adu & 0x3fu) << 2) | (adu >> 12));
+            p[2] = (uint8_t)((adu >> 4) & 0xffu);
+            p[3] = (uint8_t)(((adu & 0x0fu) << 4) | (adu >> 10));
+            p[4] = (uint8_t)((adu >> 2) & 0xffu);
+            p[5] = (uint8_t)(((adu & 0x03u) << 6) | (adu >> 8));
+            p[6] = (uint8_t)(adu & 0xffu);
+        }
+    }
+
+    for (uint32_t py = 0; py < PREV_H; ++py) {
+        uint8_t *row = prev_yuv + (size_t)py * PREV_W * 2u;
+        for (uint32_t px = 0; px < PREV_W; px += 2u) {
+            uint8_t y8 = 0u;
+            if (py >= CROP_Y && py < CROP_Y + CROP_H) {
+                float yf = (float)(py - CROP_Y) / (float)CROP_H;
+                float xf = (float)px / (float)CROP_W;
+                float lin = (yf >= 0.70f && fabsf(xf - 0.5f) <= 0.20f)
+                            ? (0.20f + 7.80f * (yf - 0.70f) / 0.30f)
+                            : 0.14f;
+                y8 = linear_to_srgb_u8(lin);
+            }
+            row[px * 2u + 0u] = y8; row[px * 2u + 1u] = 128u;
+            row[px * 2u + 2u] = y8; row[px * 2u + 3u] = 128u;
+        }
+    }
+
+    uhdr_gm_ctx_t gm;
+    if (uhdr_gm_begin(&gm, W, H, SCALE, ws, ws_bytes) != 0)
+        return -1;
+    double t0 = now_ms();
+    uhdr_gm_set_hdr_bayer_be(&gm, raw, RAW_W, RAW_H, 8u, 8u, 1u, 512u, 16383u);
+    double t1 = now_ms();
+    uhdr_gm_set_sdr_yuv422_cropped_scaled(&gm, prev_yuv, PREV_W * 2u, CROP_X, CROP_Y, CROP_W, CROP_H, 0);
+    double t2 = now_ms();
+    uhdr_metadata_t meta;
+    uhdr_gm_finalize(&gm, &meta);
+    double t3 = now_ms();
+    size_t gm_jpg_len = 0;
+    if (uhdr_jpeg_encode_gray8(gm.gm_u8, gm.gm_w, gm.gm_h, gm.gm_w, 92,
+                               gm_jpg, 512u * 1024u, &gm_jpg_len) != 0)
+        return -1;
+    double t4 = now_ms();
+
+    uint8_t mid = gm.gm_u8[(gm.gm_h / 4u) * gm.gm_w + gm.gm_w / 2u];
+    uint8_t hi  = gm.gm_u8[(gm.gm_h - 3u) * gm.gm_w + gm.gm_w / 2u];
+    printf("[test_isp_sdr_cropped_scaled] %ux%u -> %ux%u (ws=%.2f MB, bayer=%.2f ms, isp_sdr=%.2f ms, fin=%.2f ms, enc=%.2f ms, TOT=%.2f ms, gm_jpg=%zu B, gain_max=%.3f EV, mid=%u, hi=%u)\n",
+           RAW_W, RAW_H, gm.gm_w, gm.gm_h, (double)ws_bytes / (1024.0 * 1024.0),
+           t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0, gm_jpg_len, meta.gain_map_max, mid, hi);
+
+    free(gm_jpg); free(prev_yuv); free(raw); free(ws);
+    if (mid > 5u || hi < 240u || meta.gain_map_max < 0.50f || meta.gain_map_max > 2.61f)
+        return -1;
+    return 0;
+}
+
+static int test_hires_2384_bf_parity(void)
+{
+    const uint32_t RAW_W = 9536u, RAW_H = 6344u;
+    const uint32_t W = 9520u, H = 6328u;
+    const uint32_t GM_W = 2384u, GM_H = 1584u;
+    const uint32_t stride = (RAW_W * 7u) >> 2;
+    size_t n = (size_t)GM_W * (size_t)GM_H;
+    uint16_t *hdr_u16 = malloc(n * sizeof(uint16_t));
+    uint8_t *raw = calloc((size_t)RAW_H, stride);
+    uint8_t *yuv_inout = malloc(n * 2u);
+    if (!hdr_u16 || !raw || !yuv_inout) return -1;
+
+    /* Canyon-framed highlight ramp across all rows so both (rx0&3)==0 and (rx0&3)==2 execute */
+    for (uint32_t y = 0; y < RAW_H; y += 2u) {
+        uint8_t *row = raw + (size_t)y * stride;
+        uint8_t *row1 = row + stride;
+        float yf = (float)y / (float)RAW_H;
+        for (uint32_t g = 0; g < RAW_W / 4u; ++g) {
+            uint32_t x = g * 4u;
+            float xf = (float)x / (float)RAW_W;
+            float lin = (yf >= 0.50f && fabsf(xf - 0.5f) <= 0.14f)
+                        ? (0.25f + 7.75f * ((yf - 0.50f) / 0.50f) * ((yf - 0.50f) / 0.50f))
+                        : 0.14f;
+            uint16_t adu = (uint16_t)fminf(16383.0f, 512.0f + lin * 1900.0f);
+            uint8_t b0 = (uint8_t)(adu >> 6);
+            uint8_t b1 = (uint8_t)(((adu & 0x3fu) << 2) | (adu >> 12));
+            uint8_t b2 = (uint8_t)((adu >> 4) & 0xffu);
+            uint8_t b3 = (uint8_t)(((adu & 0x0fu) << 4) | (adu >> 10));
+            uint8_t b4 = (uint8_t)((adu >> 2) & 0xffu);
+            uint8_t b5 = (uint8_t)(((adu & 0x03u) << 6) | (adu >> 8));
+            uint8_t b6 = (uint8_t)(adu & 0xffu);
+            uint8_t *p = row + (size_t)g * 7u;
+            uint8_t *q = row1 + (size_t)g * 7u;
+            p[0] = q[0] = b0; p[1] = q[1] = b1; p[2] = q[2] = b2; p[3] = q[3] = b3;
+            p[4] = q[4] = b4; p[5] = q[5] = b5; p[6] = q[6] = b6;
+        }
+    }
+
+    for (uint32_t by = 0; by < GM_H; ++by) {
+        float yf = (float)by / (float)(GM_H - 1u);
+        uint8_t *row = yuv_inout + (size_t)by * GM_W * 2u;
+        for (uint32_t bx = 0; bx < GM_W; bx += 2u) {
+            float xf = (float)bx / (float)(GM_W - 1u);
+            float lin = (yf >= 0.50f && fabsf(xf - 0.5f) <= 0.14f)
+                        ? (0.25f + 7.75f * ((yf - 0.50f) / 0.50f) * ((yf - 0.50f) / 0.50f))
+                        : 0.14f;
+            uint8_t y8 = linear_to_srgb_u8(lin);
+            row[bx * 2u + 0u] = y8; row[bx * 2u + 1u] = 128u;
+            row[bx * 2u + 2u] = y8; row[bx * 2u + 3u] = 128u;
+        }
+    }
+
+    uhdr_metadata_t meta;
+    double t0 = now_ms();
+    uhdr_hires_read_bayer_u16(hdr_u16, GM_W, GM_H, raw, RAW_W, RAW_H, W, H, 8u, 8u, 1u, 512u);
+    double t1 = now_ms();
+    uhdr_hires_build_yuyv_inplace(hdr_u16, yuv_inout, GM_W, GM_H, 16383u - 512u, &meta);
+    double t2 = now_ms();
+
+    uint8_t mid = yuv_inout[((GM_H / 4u) * GM_W + GM_W / 2u) * 2u];
+    uint8_t hi  = yuv_inout[((GM_H - 4u) * GM_W + GM_W / 2u) * 2u];
+    for (size_t k = 0; k < n; ++k) {
+        if (yuv_inout[k * 2u + 1u] != 128u) {
+            fprintf(stderr, "non-neutral chroma at %zu: %u\n", k, yuv_inout[k * 2u + 1u]);
+            return -1;
+        }
+    }
+    for (uint32_t by = GM_H / 2u + 8u; by + 4u < GM_H; ++by) {
+        uint8_t a = yuv_inout[(by * GM_W + GM_W / 2u) * 2u];
+        uint8_t b = yuv_inout[((by + 1u) * GM_W + GM_W / 2u) * 2u];
+        if (b + 1u < a) {
+            fprintf(stderr, "hires ramp non-monotone at y=%u: %u -> %u\n", by, a, b);
+            return -1;
+        }
+    }
+
+    printf("[test_hires_2384_bf_parity] %ux%u (3.78 MP, ws=15.1 MB, bayer=%.2f ms, build_yuyv=%.2f ms, TOT=%.2f ms, gain_max=%.3f EV, mid=%u, hi=%u)\n",
+           GM_W, GM_H, t1 - t0, t2 - t1, t2 - t0, meta.gain_map_max, mid, hi);
+
+    free(yuv_inout); free(raw); free(hdr_u16);
+    if (mid > 5u || hi < 240u || meta.gain_map_max < 1.50f || meta.gain_map_max > 2.61f)
+        return -1;
+    return 0;
+}
+
+static int test_hires_spike_damping(void)
+{
+    const uint32_t W = 64u, H = 32u;
+    const size_t n = (size_t)W * (size_t)H;
+    uint16_t *hdr_u16 = calloc(n, sizeof(uint16_t));
+    uint8_t *yuv_inout = malloc(n * 2u);
+    if (!hdr_u16 || !yuv_inout) return -1;
+
+    /* Dark/midtone background with a bright band on the bottom half and a single 1-px spike */
+    for (uint32_t y = 0; y < H; ++y) {
+        uint8_t y8 = (y >= H - 4u) ? 190u : 110u;
+        uint16_t h16 = (y >= H - 4u) ? 15800u : 2200u;
+        for (uint32_t x = 0; x < W; ++x) {
+            size_t idx = (size_t)y * W + x;
+            hdr_u16[idx] = h16;
+            yuv_inout[idx * 2u + 0u] = y8;
+            yuv_inout[idx * 2u + 1u] = 128u;
+        }
+    }
+    /* Isolated 1-px highlight spike at (32, 8) */
+    size_t sp = 8u * W + 32u;
+    hdr_u16[sp] = 15800u;
+    yuv_inout[sp * 2u] = 190u;
+
+    uhdr_metadata_t meta;
+    uhdr_hires_build_yuyv_inplace(hdr_u16, yuv_inout, W, H, 16383u - 512u, &meta);
+
+    uint8_t peak = yuv_inout[sp * 2u];
+    uint8_t far3 = yuv_inout[(8u * W + 35u) * 2u];
+    uint8_t hi   = yuv_inout[((H - 2u) * W + 32u) * 2u];
+    printf("[test_hires_spike_damping] 1px spike=%u (<=42), +/-3px=%u (==0), plateau=%u\n",
+           peak, far3, hi);
+
+    free(yuv_inout);
+    free(hdr_u16);
+    if (peak > 42u || far3 != 0u || hi < 240u)
+        return -1;
+    return 0;
+}
+
 int main(void)
 {
     if (test_math() != 0) { fprintf(stderr, "FAIL: test_math\n"); return 1; }
@@ -495,9 +709,13 @@ int main(void)
     if (test_bayer_be14_prb2() != 0) { fprintf(stderr, "FAIL: test_bayer_be14_prb2\n"); return 1; }
     if (test_mux_5node_fpl() != 0) { fprintf(stderr, "FAIL: test_mux_5node_fpl\n"); return 1; }
     if (test_bf_apl_limiter() != 0) { fprintf(stderr, "FAIL: test_bf_apl_limiter\n"); return 1; }
+    if (test_isp_sdr_cropped_scaled() != 0) { fprintf(stderr, "FAIL: test_isp_sdr_cropped_scaled\n"); return 1; }
+    if (test_hires_2384_bf_parity() != 0) { fprintf(stderr, "FAIL: test_hires_2384_bf_parity\n"); return 1; }
+    if (test_hires_spike_damping() != 0) { fprintf(stderr, "FAIL: test_hires_spike_damping\n"); return 1; }
     if (bench_61mp() != 0) { fprintf(stderr, "FAIL: bench_61mp\n"); return 1; }
     if (bench_61mp_bayer_be_scale(8u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=8\n"); return 1; }
     if (bench_61mp_bayer_be_scale(16u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=16\n"); return 1; }
+    if (bench_61mp_bayer_be_scale(32u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=32\n"); return 1; }
     printf("ALL HOST C TESTS PASSED\n");
     return 0;
 }

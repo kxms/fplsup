@@ -318,6 +318,105 @@ static int validate_file(const char *path)
     return 0;
 }
 
+static int verify_hires_3ch_gainmap(const char *out_path)
+{
+    const uint32_t w = 9520u, h = 6328u, gm_w = 2384u, gm_h = 1584u;
+    printf("\n=== Validating hires 3ch YCbCr %ux%u (4K/BF parity) -> %s ===\n", gm_w, gm_h, out_path);
+
+    uint8_t *sdr_rgb = malloc((size_t)w * h * 3u);
+    uint8_t *gm_sdr_rgb = malloc((size_t)gm_w * gm_h * 3u);
+    uint16_t *hdr_u16 = malloc((size_t)gm_w * gm_h * sizeof(uint16_t));
+    uint8_t *yuv_inout = malloc((size_t)gm_w * gm_h * 2u);
+    if (!sdr_rgb || !gm_sdr_rgb || !hdr_u16 || !yuv_inout) return -1;
+
+    for (uint32_t y = 0; y < h; ++y) {
+        float yf = (float)y / (float)(h - 1u);
+        uint8_t *row = sdr_rgb + (size_t)y * w * 3u;
+        for (uint32_t x = 0; x < w; ++x) {
+            float xf = (float)x / (float)(w - 1u);
+            float rl, gl, bl;
+            synth_scene_pixel(xf, yf, &rl, &gl, &bl);
+            float sr = (rl <= 0.75f) ? rl : (0.75f + 0.25f * (rl - 0.75f) / (0.25f + (rl - 0.75f)));
+            float sg = (gl <= 0.75f) ? gl : (0.75f + 0.25f * (gl - 0.75f) / (0.25f + (gl - 0.75f)));
+            float sb = (bl <= 0.75f) ? bl : (0.75f + 0.25f * (bl - 0.75f) / (0.25f + (bl - 0.75f)));
+            row[x * 3u + 0u] = lin_to_srgb(sr);
+            row[x * 3u + 1u] = lin_to_srgb(sg);
+            row[x * 3u + 2u] = lin_to_srgb(sb);
+        }
+    }
+    NSData *primary_data = encode_sdr_jpeg(sdr_rgb, w, h);
+    free(sdr_rgb);
+    if (!primary_data) return -1;
+
+    for (uint32_t by = 0; by < gm_h; ++by) {
+        float yf = ((float)by + 0.5f) / (float)gm_h;
+        uint8_t *yrow = yuv_inout + (size_t)by * gm_w * 2u;
+        for (uint32_t bx = 0; bx < gm_w; ++bx) {
+            float xf = ((float)bx + 0.5f) / (float)gm_w;
+            float rl, gl, bl;
+            synth_scene_pixel(xf, yf, &rl, &gl, &bl);
+            float sr = (rl <= 0.75f) ? rl : (0.75f + 0.25f * (rl - 0.75f) / (0.25f + (rl - 0.75f)));
+            float sg = (gl <= 0.75f) ? gl : (0.75f + 0.25f * (gl - 0.75f) / (0.25f + (gl - 0.75f)));
+            float sb = (bl <= 0.75f) ? bl : (0.75f + 0.25f * (bl - 0.75f) / (0.25f + (bl - 0.75f)));
+            float sy = 0.299f * sr + 0.587f * sg + 0.114f * sb;
+            float hl = 0.2126f * rl + 0.7152f * gl + 0.0722f * bl;
+            float mx = rl > gl ? rl : gl;
+            if (bl > mx) mx = bl;
+            float hluma = 0.85f * hl + 0.15f * mx;
+            float v = hluma * 1900.0f;
+            if (v > 15871.0f) v = 15871.0f;
+            hdr_u16[(size_t)by * gm_w + bx] = (uint16_t)(v + 0.5f);
+            yrow[bx * 2u + 0u] = lin_to_srgb(sy <= 1.0f ? sy : 1.0f);
+            yrow[bx * 2u + 1u] = 128u;
+        }
+    }
+
+    uhdr_metadata_t meta;
+    uhdr_hires_build_yuyv_inplace(hdr_u16, yuv_inout, gm_w, gm_h, 15871u, &meta);
+    for (size_t k = 0; k < (size_t)gm_w * gm_h; ++k) {
+        uint8_t gv = yuv_inout[k * 2u];
+        gm_sdr_rgb[k * 3u + 0u] = gv;
+        gm_sdr_rgb[k * 3u + 1u] = gv;
+        gm_sdr_rgb[k * 3u + 2u] = gv;
+    }
+    NSData *gm_data = encode_sdr_jpeg(gm_sdr_rgb, gm_w, gm_h);
+    free(gm_sdr_rgb);
+    free(hdr_u16);
+    free(yuv_inout);
+    if (!gm_data) return -1;
+
+    size_t out_cap = primary_data.length + gm_data.length + 4096u;
+    uint8_t *uhdr_buf = malloc(out_cap);
+    size_t uhdr_len = 0;
+    if (uhdr_mux_contiguous(primary_data.bytes, primary_data.length,
+                            gm_data.bytes, gm_data.length, &meta,
+                            uhdr_buf, out_cap, &uhdr_len) != 0)
+        return -1;
+    FILE *f = fopen(out_path, "wb");
+    if (!f) return -1;
+    fwrite(uhdr_buf, 1, uhdr_len, f);
+    fclose(f);
+    free(uhdr_buf);
+    printf("Wrote hires 3ch Ultra HDR JPEG: %zu B (gm=%lu B, gain_max=%.3f EV)\n",
+           uhdr_len, (unsigned long)gm_data.length, meta.gain_map_max);
+
+    if (validate_file(out_path) != 0)
+        return -1;
+
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:out_path]];
+    CIImage *ciHdr = [CIImage imageWithContentsOfURL:url options:@{kCIImageExpandToHDR : @YES}];
+    CIContext *ciCtx = [CIContext contextWithOptions:nil];
+    CGColorSpaceRef linCs = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+    float mid_px[4] = {0}, hi_px[4] = {0};
+    [ciCtx render:ciHdr toBitmap:mid_px rowBytes:16 bounds:CGRectMake(w * 3.0 / 4.0, h * 7.0 / 8.0, 1, 1) format:kCIFormatRGBAf colorSpace:linCs];
+    [ciCtx render:ciHdr toBitmap:hi_px  rowBytes:16 bounds:CGRectMake(w / 2.0, 4, 1, 1) format:kCIFormatRGBAf colorSpace:linCs];
+    CGColorSpaceRelease(linCs);
+    printf("CoreImage hires 3ch HDR render: midtone_R=%.3f, peak_HDR_R=%.3f\n", mid_px[0], hi_px[0]);
+    if (isnan(hi_px[0]) || hi_px[0] < 3.0f || mid_px[0] > 0.25f)
+        return -1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -332,6 +431,8 @@ int main(int argc, char **argv)
         if (run_scene(1920, 1280, 4, "/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_1920_uhdr.jpg") != 0)
             return 1;
         if (run_scene(9520, 6328, 8, "/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_61mp_uhdr.jpg") != 0)
+            return 1;
+        if (verify_hires_3ch_gainmap("/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_hires_3ch_uhdr.jpg") != 0)
             return 1;
         printf("\nALL MACOS IMAGEIO / COREIMAGE HDR VALIDATIONS PASSED\n");
     }

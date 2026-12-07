@@ -3,12 +3,12 @@
 In-camera ISO 21496-1 + Ultra HDR JPEG generator for **SIGMA fp L (firmware 3.02)**.
 
 Hooks the native still-processing / DNG-development pipeline (`0xc04276ec` 14-bit Bayer submit, `0xc042ea78` JPEG encoder, `0xc0698a68` scatter-gather file writer) to:
-1. Extract 14-bit MSB-first packed linear Bayer RAW highlights (`raw_fmt=1`, `9536×6344`).
-2. Compare against the camera's full-res YUYV SDR frame (`9520×6328`) with midtone exposure anchoring, smoothstep highlight weighting (`0.18..0.50`), NEON 5-tap binomial smoothing, adaptive 99.9th-percentile quantization range (`[0.5, 4.0]` EV), and a SIGMA BF-derived scene-adaptive APL headroom limiter (`EV_cap = clamp(0.8 * ((2 - p)^2 - 2*q), 0.50, 2.60)` EV from linear SDR bright fraction `p = P(Y > 0.178)` and clipped-within-bright fraction `q = P(Y > 0.847 | Y > 0.178)`), capping emitted `GainMapMax` / `HDRCapacityMax` metadata (floored at `0.50` EV) while preserving full `[0..255]` gain-map highlight gradation.
-3. Encode a `595×396` (`scale=16`, or `scale=8` below 4000 px) baseline grayscale gain-map JPEG via ARMv7 NEON AAN FDCT.
+1. Extract 14-bit MSB-first packed linear Bayer RAW highlights (`raw_fmt=1`, `9536×6344`) using alignment-safe 32-bit word unpack into a `2384×1584` `uint16_t` grid (`1/4` linear on 61 MP FF, `1/2` linear on APS-C / >= 2560 px wide, matching BF/4K gain-map resolution).
+2. Downscale the camera's full-res YUYV SDR frame (`9520×6328` -> `2384×1584`) via the **ISP hardware YUV resizer** (`0xc01b2508`), then compute the gain map in-place using Q14/Q8 fixed-point math (`256`-entry `log2` LUT, 16-pixel NEON shadow-skip), midtone exposure anchoring, smoothstep highlight weighting (`0.18..0.50`), adaptive 99.9th-percentile quantization range (`[0.5, 4.0]` EV), a SIGMA BF-derived scene-adaptive APL headroom limiter (`EV_cap = clamp(0.8 * ((2 - p)^2 - 2*q), 0.50, 2.60)` EV from linear SDR bright fraction `p = P(Y > 0.178)` and clipped-within-bright fraction `q = P(Y > 0.847 | Y > 0.178)`), fused NEON Q8 quantization, and separable NEON 5×5 binomial smoothing into neutral-chroma (`Cb=Cr=128`) YUYV 4:2:2.
+3. Encode the `2384×1584` gain map via the **ISP hardware JPEG encoder** (`0xc01a7108`, Q=90, `512 KB` buffer cap, trimming trailing DMA `0x00` padding after `FF D9`), with automatic fallback to the `scale=32` / ISP-resized preview (`640×424`) + NEON AAN FDCT path for small frames or low DRAM headroom.
 4. Splice XMP (`hdrgm:` + `Container:Directory`), ISO 21496-1 APP2, CIPA DC-007 MPF, and the secondary gain-map JPEG cleanly into the writer's 5-node scatter-gather list.
 
-Runs hot DSP loops and bulk DRAM access through the firmware's cached MMU mirror (`+0x80000000`), adding **~0.37–0.40 s** on camera for 61 MP stills and in-camera DNG develop.
+Runs hot DSP loops and bulk DRAM access through the firmware's cached MMU mirror (`+0x80000000`), adding **~0.87 s** on camera for 61 MP stills at `2384×1584` (`~366 ms` Bayer unpack, `~107 ms` HW resize, `~366 ms` NEON gain-map + 5×5 smooth, `~29 ms` HW JPEG).
 
 ## Build & Host Verification
 
