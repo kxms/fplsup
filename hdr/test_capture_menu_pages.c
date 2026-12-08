@@ -8,11 +8,35 @@ static unsigned busy_preflight, busy_install, busy_restore;
 static unsigned failed_install;
 static unsigned restore_order[FPL_HDR_QUALITY_PAGES];
 static uint32_t page_addresses[FPL_HDR_QUALITY_PAGES];
+static unsigned allocations, releases;
+static bool allocation_fails, release_fails, owns_gui = true;
+
+static bool gui_owner(void *context)
+{
+    (void)context;
+    return owns_gui;
+}
 
 static bool owns_arena(void *context, uint32_t address, uint32_t bytes)
 {
     (void)context;
     return address == 64 && bytes <= 128;
+}
+
+static uint32_t allocate_arena(void *context, uint32_t bytes)
+{
+    (void)context;
+    assert(bytes == 128);
+    ++allocations;
+    return allocation_fails ? 0 : 64;
+}
+
+static bool release_arena(void *context, uint32_t address)
+{
+    (void)context;
+    assert(address == 64);
+    ++releases;
+    return !release_fails;
 }
 
 bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
@@ -59,7 +83,7 @@ int fpl_lut_color_resources_restore(struct fpl_lut_color_resources *state)
 int main(void)
 {
     struct fpl_hdr_menu_pages state = {0};
-    struct fpl_lut_color_resource_api api = {.owned_range = owns_arena};
+    struct fpl_lut_color_resource_api api = {.gui_owner = gui_owner, .owned_range = owns_arena};
     struct fpl_lut_shared_pool_profile profile = {180872, false};
     struct fpl_lut_resource_page pages[FPL_HDR_QUALITY_PAGES] = {
         {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32},
@@ -105,6 +129,34 @@ int main(void)
     for (unsigned i = 0; i < FPL_HDR_QUALITY_PAGES; ++i)
         assert(page_addresses[i] == buffers[i]);
     assert(fpl_hdr_menu_pages_restore(&state) == 0);
+
+    struct fpl_hdr_page_storage storage = {.allocate = allocate_arena, .release = release_arena, .bytes = 128};
+    next_entry = installs = restore_count = failed_install = 0;
+    owns_gui = false;
+    assert(fpl_hdr_menu_pages_start(&state, &storage, &api, 1, 1024, &profile, pages) == -1);
+    assert(!allocations && !storage.address);
+    owns_gui = true;
+    allocation_fails = true;
+    assert(fpl_hdr_menu_pages_start(&state, &storage, &api, 1, 1024, &profile, pages) == -1);
+    assert(allocations == 1 && !storage.address && !state.prepared);
+    allocation_fails = false;
+    busy_preflight = 3;
+    assert(fpl_hdr_menu_pages_start(&state, &storage, &api, 1, 1024, &profile, pages) == 1);
+    assert(allocations == 2 && storage.address == 64 && installs == 0);
+    busy_preflight = 0;
+    assert(fpl_hdr_menu_pages_start(&state, &storage, &api, 1, 1024, &profile, pages) == 0);
+    assert(allocations == 2 && installs == 4);
+    busy_restore = 3;
+    assert(fpl_hdr_menu_pages_stop(&state, &storage) == 1);
+    assert(storage.address == 64 && releases == 0 && restore_count == 1);
+    busy_restore = 0;
+    release_fails = true;
+    assert(fpl_hdr_menu_pages_stop(&state, &storage) == -1 && storage.address == 64);
+    assert(releases == 1 && restore_count == 4);
+    release_fails = false;
+    assert(fpl_hdr_menu_pages_stop(&state, &storage) == 0);
+    assert(releases == 2 && !storage.address);
+    assert(fpl_hdr_menu_pages_stop(&state, &storage) == 0 && releases == 2);
     puts("HDR quality pages: owned storage, alignment, overlap, deferral and restore passed");
     return 0;
 }

@@ -76,16 +76,17 @@ enum fpl_hdr_capture_mode fpl_hdr_quality_capture(const struct fpl_hdr_quality *
     return resolve_mode(menu, selection, factory_quality);
 }
 
-struct fpl_hdr_shot_quality fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *source)
+struct fpl_hdr_shot_quality fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *source,
+                                                    uintptr_t capture_request)
 {
     struct fpl_hdr_shot_quality shot = {.mode = FPL_HDR_CAPTURE_STOCK};
-    if (!source || !source->menu || !source->get_capture_quality)
+    if (!capture_request || !source || !source->menu || !source->get_capture_quality)
         return shot;
 
     const struct fpl_hdr_quality *menu = source->menu;
     const unsigned before = atomic_load_explicit(&menu->selection, memory_order_acquire);
     uint32_t factory_quality;
-    if (!source->get_capture_quality(source->context, &factory_quality) ||
+    if (!source->get_capture_quality(source->context, capture_request, &factory_quality) ||
         factory_quality >= menu->factory_count)
         return shot;
     shot.factory_known = true;

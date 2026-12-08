@@ -100,3 +100,37 @@ int fpl_hdr_menu_pages_restore(struct fpl_hdr_menu_pages *state)
     state->install_failed = false;
     return 0;
 }
+
+int fpl_hdr_menu_pages_start(struct fpl_hdr_menu_pages *state, struct fpl_hdr_page_storage *storage,
+                             const struct fpl_lut_color_resource_api *api, uint32_t app, uint32_t pool,
+                             const struct fpl_lut_shared_pool_profile *profile,
+                             const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES])
+{
+    if (!state || !storage || !storage->allocate || !storage->release || !storage->bytes ||
+        !api || !api->gui_owner || !api->gui_owner(api->context))
+        return -1;
+    if (!storage->address) {
+        if (state->prepared)
+            return -1;
+        storage->address = storage->allocate(storage->context, storage->bytes);
+        if (!storage->address)
+            return -1;
+    }
+    if (!state->prepared && !fpl_hdr_menu_pages_prepare_in_arena(
+            state, api, app, storage->address, storage->bytes, pool, profile, resources))
+        return -1;
+    return fpl_hdr_menu_pages_install(state);
+}
+
+int fpl_hdr_menu_pages_stop(struct fpl_hdr_menu_pages *state, struct fpl_hdr_page_storage *storage)
+{
+    if (!storage || !storage->release)
+        return -1;
+    const int result = fpl_hdr_menu_pages_restore(state);
+    if (result || !storage->address)
+        return result;
+    if (!storage->release(storage->context, storage->address))
+        return -1;
+    storage->address = 0;
+    return 0;
+}

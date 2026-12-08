@@ -812,7 +812,7 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
     const struct fpl_hdr_quality_source *source =
         atomic_load_explicit(&g_quality_source, memory_order_acquire);
-    const struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(source);
+    const struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(source, a);
     const uint32_t quality = shot.factory_known ? shot.factory_quality : FPL_HDR_QUALITY_UNKNOWN;
     fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | (quality << 8) | (uint32_t)shot.mode;
     atomic_store_explicit(&g_shot_quality, shot.mode, memory_order_release);

@@ -27,6 +27,17 @@ static struct fpl_display_menu_bridge menu_bridge;
 static uint32_t applied_menu_sequence;
 #ifdef FPL_DISPLAY_MENU_NATIVE
 static struct fpl_display_menu_native native_menu;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+#include "hdr_quality_profile.h"
+static struct fpl_hdr_menu_pages quality_pages;
+static struct fpl_hdr_page_storage quality_storage;
+static struct fpl_hdr_quality quality_menu;
+static struct fpl_hdr_quality_source quality_source;
+static uint32_t quality_pages_descriptor[4];
+static bool quality_bound;
+extern uintptr_t fpl_manager_allocate_pages(uint32_t *, uint32_t);
+extern uint32_t fpl_manager_release_pages(uint32_t *);
+#endif
 #ifndef FPL_DISPLAY_OBSERVE_ONLY
 #include "display_slots_platform.h"
 static struct fpl_display_slots_platform slots_platform;
@@ -90,6 +101,11 @@ static bool native_gui_owner(void *context)
 }
 static bool native_owned_range(void *context, uint32_t address, uint32_t bytes)
 {
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    if (quality_storage.address && address >= quality_storage.address && bytes &&
+        bytes <= quality_storage.bytes && address - quality_storage.address <= quality_storage.bytes - bytes)
+        return true;
+#endif
 #ifdef FPL_INSTALL_LIVE_PAGES
     if (live_buffer_address && address >= live_buffer_address &&
         bytes <= FPL_PAGE_BUFFER_PROBE && address - live_buffer_address <= FPL_PAGE_BUFFER_PROBE - bytes)
@@ -104,8 +120,82 @@ static uint32_t menu_page(void) { return (uint32_t)(uintptr_t)fpl_display_menu_p
 static uint32_t menu_page_bytes(void) { return (uint32_t)(fpl_display_menu_page_end - fpl_display_menu_page); }
 static uint32_t menu_pool(void) { return (uint32_t)(uintptr_t)fpl_display_menu_pool; }
 static uint32_t menu_pool_bytes(void) { return (uint32_t)(fpl_display_menu_pool_end - fpl_display_menu_pool); }
-static void setup_native_menu(void *base, uint32_t size)
+#ifdef FPL_DISPLAY_HDR_QUALITY
+static uint32_t allocate_quality_pages(void *context, uint32_t bytes)
 {
+    (void)context;
+    const uintptr_t address = fpl_manager_allocate_pages(quality_pages_descriptor, bytes);
+    /* Match the cached alias and allocator range used by the shared LUT pages. */
+    if ((address & 3u) || address < 0x44000000u || address > 0x48000000u - bytes) {
+        (void)fpl_manager_release_pages(quality_pages_descriptor);
+        return 0;
+    }
+    return (uint32_t)address + 0x80000000u;
+}
+
+static bool release_quality_pages(void *context, uint32_t address)
+{
+    (void)context;
+    return address == quality_storage.address && fpl_manager_release_pages(quality_pages_descriptor);
+}
+
+static int sync_quality_menu(void *context, const struct fpl_hdr_quality_ops *ops)
+{
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    return fpl_hdr_quality_init(context, ops, 5u, profile->jpeg_fine, profile->dng_jpeg);
+}
+
+static int start_quality_menu(void *context, uint32_t app, uint32_t pool, uint32_t bytes)
+{
+    (void)context;
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    const struct fpl_lut_color_resource_api resources = {
+        &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,
+        native_write32, native_publish, native_unload, native_release_cache,
+    };
+    if (bytes != profile->pool.bytes)
+        return -1;
+    if (!quality_bound) {
+        const int bound = profile->bind_capture_source(profile->capture_context, &quality_source);
+        if (bound)
+            return bound;
+        quality_bound = true;
+    }
+    return fpl_hdr_menu_pages_start(&quality_pages, &quality_storage, &resources, app, pool,
+                                    &profile->pool, profile->pages);
+}
+
+static int stop_quality_menu(void *context)
+{
+    (void)context;
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    if (quality_bound) {
+        const int detached = profile->bind_capture_source(profile->capture_context, NULL);
+        if (detached)
+            return detached;
+        quality_bound = false;
+    }
+    return fpl_hdr_menu_pages_stop(&quality_pages, &quality_storage);
+}
+#endif
+
+static bool setup_native_menu(void *base, uint32_t size)
+{
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    if (!profile->resident_name || !profile->pages || !profile->get_capture_quality ||
+        !profile->bind_capture_source || !profile->page_bytes || profile->page_bytes > 0x300000u ||
+        profile->pool.bytes != menu_pool_bytes() || quality_storage.address || quality_bound)
+        return false;
+    for (unsigned i = 0; i < sizeof "MV_fpL_HDRQuality"; ++i)
+        if (profile->resident_name[i] != fpl_hdr_quality_menu_key[i])
+            return false;
+    quality_storage = (struct fpl_hdr_page_storage){
+        .allocate = allocate_quality_pages, .release = release_quality_pages, .bytes = profile->page_bytes,
+    };
+    quality_source = (struct fpl_hdr_quality_source){&quality_menu, profile->capture_context,
+                                                     profile->get_capture_quality};
+#endif
     const struct fpl_display_menu_resource_api resource_api = {
         &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,
         native_write32, native_publish, native_unload, native_release_cache,
@@ -130,8 +220,15 @@ static void setup_native_menu(void *base, uint32_t size)
         .set_color_files = set_color_files,
 #endif
         .select = fpl_plugin_display_menu_select,
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        .quality_context = &quality_menu,
+        .quality_pages_start = start_quality_menu, .quality_pages_stop = stop_quality_menu,
+        .stable_quality_name = profile->resident_name,
+        .quality_select = fpl_hdr_quality_menu_selected, .quality_sync = sync_quality_menu,
+#endif
     };
     fpl_display_menu_native_init(&native_menu, &api);
+    return true;
 }
 
 #endif
@@ -787,8 +884,8 @@ static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
         !register_entries())
         return 0;
 #ifdef FPL_DISPLAY_MENU_NATIVE
-    setup_native_menu((void *)(uintptr_t)native_menu.api.module_base,
-                      native_menu.api.module_bytes);
+    if (!setup_native_menu((void *)(uintptr_t)native_menu.api.module_base, native_menu.api.module_bytes))
+        return 0;
 #endif
 #ifdef FPL_PAGE_BUFFER_PROBE
     page_buffer_sampled = false;
@@ -871,7 +968,8 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         return 0;
     lut_runtime = (struct fpl_upstream_lut_runtime *)(((uintptr_t)lut_buffer + 63u) & ~63u);
 #endif
-    setup_native_menu(base, size);
+    if (!setup_native_menu(base, size))
+        return 0;
 #ifdef FPL_ICON_STATE_PROBE
     resident_icon_bytes = 0;
     resident_icon_query[0] = FPL_RESIDENT_DISPLAY_LUT_ICONS;

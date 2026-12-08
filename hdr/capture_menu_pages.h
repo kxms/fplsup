@@ -11,6 +11,22 @@ struct fpl_hdr_menu_pages {
     bool install_failed;
 };
 
+struct fpl_hdr_page_storage {
+    void *context;
+    uint32_t (*allocate)(void *, uint32_t bytes);
+    bool (*release)(void *, uint32_t address);
+    uint32_t address;
+    uint32_t bytes;
+};
+
+/* The lease remains owned after a failed/deferred start. Stop restores all
+ * installed pages before returning the allocation. */
+int fpl_hdr_menu_pages_start(struct fpl_hdr_menu_pages *, struct fpl_hdr_page_storage *,
+                             const struct fpl_lut_color_resource_api *, uint32_t app, uint32_t pool,
+                             const struct fpl_lut_shared_pool_profile *,
+                             const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES]);
+int fpl_hdr_menu_pages_stop(struct fpl_hdr_menu_pages *, struct fpl_hdr_page_storage *);
+
 /* Call on the current GUI owner, with its already-published shared pool and
  * four nonoverlapping, module-owned page buffers. */
 bool fpl_hdr_menu_pages_prepare(struct fpl_hdr_menu_pages *,

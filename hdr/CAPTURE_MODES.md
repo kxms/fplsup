@@ -47,7 +47,9 @@ The menu installer has a shared Main/QS quality subscription for the private var
 
 The current menu owner now exposes a GUI-side adapter for `ST_ImageQuality`. It reuses the native app-variable publish and dispatch methods, honors the `EXCL_ImageQuality` control, and verifies the registered descriptor before publishing the shared Main/QS row. The three method signatures match the pinned fp L 3.02 image. The adapter reads the GUI setting on its owner thread.
 
-The four rebuilt pages require 1,797,676 bytes of aligned runtime buffers, separate from the module image. The page helper can partition a single owned allocation and rejects a short or unowned range before preparing any page. The display build still needs to provision that allocation and supply the menu client at runtime. The existing still callback precedes construction of the Bayer request, and the available Bayer fields describe geometry and RAW packing. A verified source for the actual Fine/file plan of the exposure is still required before enabling HDR menu capture in a camera build.
+The optional display composition now allocates the four rebuilt pages from the same native allocator as the LUT pages. The 1,797,676-byte allocation stays live during UI deferrals. Stop detaches and drains the capture source, restores the four pages, then releases the allocation. The normal display build retains its existing startup path.
+
+The original HDR still callback now supplies its opaque stock request input to the capture-quality provider. Unknown requests stay on the factory path. The original still callback precedes construction of the Bayer request, and the available Bayer fields describe geometry and RAW packing. The optional composition requires a profile with a verified per-request Fine/file-plan reader and a capture-source binding. That camera profile and an installable integrated package remain pending.
 
 ## First hardware acceptance
 
