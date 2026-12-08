@@ -701,6 +701,43 @@ static int test_hires_spike_damping(void)
     return 0;
 }
 
+static int test_hires_strength(void)
+{
+    enum { WIDTH = 64, HEIGHT = 64, PIXELS = WIDTH * HEIGHT };
+    const struct {
+        uint16_t shadow;
+        uint8_t light;
+        float expected[FPL_HDR_STRENGTH_COUNT];
+    } scenes[] = {
+        {150, 198, {2.45f, 3.30f, 4.00f}},    /* Scene limit and both hard ceilings. */
+        {2200, 190, {1.09375f, 1.640625f, 2.1875f}}, /* Scale without hitting the cap. */
+    };
+    uint16_t hdr[PIXELS];
+    uint8_t yuyv[2 * PIXELS], mild[2 * PIXELS];
+    for (unsigned scene = 0; scene < sizeof scenes / sizeof scenes[0]; ++scene) {
+        for (unsigned strength = 0; strength < FPL_HDR_STRENGTH_COUNT; ++strength) {
+            for (unsigned i = 0; i < PIXELS; ++i) {
+                const int bright = i >= PIXELS * 3 / 4;
+                hdr[i] = bright ? 15800u : scenes[scene].shadow;
+                yuyv[2 * i] = bright ? scenes[scene].light : 110u;
+                yuyv[2 * i + 1] = 128u;
+            }
+            uhdr_metadata_t meta;
+            uhdr_hires_build_yuyv_with_strength(hdr, yuyv, WIDTH, HEIGHT, 15871u,
+                                               (enum fpl_hdr_strength)strength, &meta);
+            if (fabsf(meta.gain_map_max - scenes[scene].expected[strength]) > 1e-5f ||
+                meta.hdr_capacity_max != meta.gain_map_max || yuyv[0] != 0u)
+                return -1;
+            if (strength == FPL_HDR_STRENGTH_MILD)
+                memcpy(mild, yuyv, sizeof mild);
+            else if (memcmp(mild, yuyv, sizeof mild))
+                return -1;
+        }
+    }
+    printf("[test_hires_strength] scene limits, metadata-only scaling and dark pixels passed\n");
+    return 0;
+}
+
 int main(void)
 {
     if (test_math() != 0) { fprintf(stderr, "FAIL: test_math\n"); return 1; }
@@ -712,6 +749,7 @@ int main(void)
     if (test_isp_sdr_cropped_scaled() != 0) { fprintf(stderr, "FAIL: test_isp_sdr_cropped_scaled\n"); return 1; }
     if (test_hires_2384_bf_parity() != 0) { fprintf(stderr, "FAIL: test_hires_2384_bf_parity\n"); return 1; }
     if (test_hires_spike_damping() != 0) { fprintf(stderr, "FAIL: test_hires_spike_damping\n"); return 1; }
+    if (test_hires_strength() != 0) { fprintf(stderr, "FAIL: test_hires_strength\n"); return 1; }
     if (bench_61mp() != 0) { fprintf(stderr, "FAIL: bench_61mp\n"); return 1; }
     if (bench_61mp_bayer_be_scale(8u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=8\n"); return 1; }
     if (bench_61mp_bayer_be_scale(16u) != 0) { fprintf(stderr, "FAIL: bench_61mp_bayer_be s=16\n"); return 1; }

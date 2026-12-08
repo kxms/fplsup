@@ -72,6 +72,15 @@ from the original JPEG pipeline for that exposure. This option supports both
 61 MP Fine modes and keeps their existing file plans. Read the completed
 exposure report with `python3 usb/modules.py --hdr-geometry`.
 
+## HDR Strength
+
+On cards built with `--hdr-fpsup-menu`, open **SYSTEM → fpSup → HDR Strength**
+and choose **Mild**, **Bright**, or **Strong**. Mild is the original rendering.
+Both HDR and DNG+H read the selection at the start of each 61 MP Fine shot.
+The setting is stored on the card independently of the selected image quality.
+The gain map uses the same quantization and filtering for all three choices.
+Scene brightness still limits the gain represented by the map.
+
 ## Hardware verification
 
 Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS agrees, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select DNG+H from QS, check Main, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. With the same card, verify that COLOR opens and the selected LUT remains active.

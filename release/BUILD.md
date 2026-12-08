@@ -36,5 +36,8 @@ Use the local seven-choice quality resources, the single-overlay QS donor, the
 fp L 3.02 page index and the NBR from `hdr/build_quality_icons.py`.
 The builder rebases the HDR pages into the shared string pool for each display
 selection. Use `--hdr-only` to build the HDR additions for an existing composer.
+Pass `--hdr-fpsup-menu SERVICES HOME_CARD` to include HDR Strength.
+Rebuild SERVICES with the current `lut/build_loader_services.py` and use the same
+SERVICES and HOME_CARD for both LUT profiles when supplying LUT inputs.
 
 Some feature combinations still need camera testing.

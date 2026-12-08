@@ -1334,14 +1334,24 @@ static void hires_vert_smooth_u8(const uint8_t *src, uint8_t *dst,
     }
 }
 
-void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
-                                   uint32_t gm_w, uint32_t gm_h,
-                                   uint32_t white_minus_black,
-                                   uhdr_metadata_t *out_meta)
+void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
+                                        uint32_t gm_w, uint32_t gm_h,
+                                        uint32_t white_minus_black, enum fpl_hdr_strength strength,
+                                        uhdr_metadata_t *out_meta)
 {
     if (!hdr_u16 || !yuv_inout || !out_meta || gm_w < 4u || gm_h < 4u || white_minus_black == 0u)
         return;
 
+    static const struct {
+        float k, scale, ceiling_ev;
+    } strengths[FPL_HDR_STRENGTH_COUNT] = {
+        [FPL_HDR_STRENGTH_MILD] = {0.80f, 1.00f, 2.60f},
+        [FPL_HDR_STRENGTH_BRIGHT] = {1.20f, 1.50f, 3.30f},
+        [FPL_HDR_STRENGTH_STRONG] = {1.50f, 2.00f, 4.00f},
+    };
+    if ((unsigned)strength >= FPL_HDR_STRENGTH_COUNT)
+        strength = FPL_HDR_STRENGTH_MILD;
+    const float ceiling_ev = strengths[strength].ceiling_ev;
     const size_t n = (size_t)gm_w * (size_t)gm_h;
 
     uint16_t eotf_q14[256];
@@ -1396,12 +1406,13 @@ void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
         }
     }
 
-    float apl_cap = 2.60f;
+    float apl_cap = ceiling_ev;
     if (apl_total > 0u && apl_bright > 0u) {
         float pf = (float)apl_bright / (float)apl_total;
         float qf = (float)apl_clip / (float)apl_bright;
         float omp1 = 2.0f - pf;
-        apl_cap = uhdr_clampf(0.8f * (omp1 * omp1 - 2.0f * qf), 0.50f, 2.60f);
+        apl_cap = uhdr_clampf(strengths[strength].k * (omp1 * omp1 - 2.0f * qf),
+                             0.50f, ceiling_ev);
     }
 
     float anchor = 1.0f;
@@ -1657,7 +1668,8 @@ void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
         }
     }
 
-    float out_max = gain_max < apl_cap ? gain_max : apl_cap;
+    const float scaled_gain = gain_max * strengths[strength].scale;
+    float out_max = scaled_gain < apl_cap ? scaled_gain : apl_cap;
     if (out_max < 0.5f)
         out_max = 0.5f;
 
@@ -1668,4 +1680,12 @@ void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
     out_meta->offset_hdr = eps;
     out_meta->hdr_capacity_min = 0.0f;
     out_meta->hdr_capacity_max = out_max;
+}
+
+void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
+                                   uint32_t gm_w, uint32_t gm_h, uint32_t white_minus_black,
+                                   uhdr_metadata_t *out_meta)
+{
+    uhdr_hires_build_yuyv_with_strength(hdr_u16, yuv_inout, gm_w, gm_h, white_minus_black,
+                                       FPL_HDR_STRENGTH_MILD, out_meta);
 }

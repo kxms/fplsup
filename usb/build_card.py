@@ -239,8 +239,25 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
     }
 
 
-def read_lut_boot_files(services, runtime, library, colshare, home_card, manager):
+def read_fpsup_home(home_card):
     from lut.build_manager_page import validate_resource
+    from lut.prepare_upstream_runtime import REFERENCE_REVISIONS
+
+    path = "fpSup/UI/FPSUP.BIN"
+    home = (home_card / path).read_bytes()
+    receipt = json.loads((home_card / "fpl-upstream-loader.json").read_text())
+    entry = {"path": path, "sha256": sha256(home).hexdigest(), "bytes": len(home)}
+    if (receipt["upstream_commit"] != REFERENCE_REVISIONS["0.1.0test"] or
+            receipt["fp_l_main_sha256"] != FPL_HASH or entry not in receipt["package_files"]):
+        raise ValueError("The fp L homepage does not match its pinned build receipt")
+    validate_resource(home)
+    if (home[52:64].split(b"\0", 1)[0] != b"TransFtTab" or
+            b"FT_Go\0" not in home or b"FT_GO__________________________\0" not in home):
+        raise ValueError("The fp L homepage is missing its upstream page request")
+    return path, home
+
+
+def read_lut_boot_files(services, runtime, library, colshare, home_card, manager):
     from lut.build_runtime_fixture import verify_fixture, verify_sup_header
     from lut.prepare_upstream_runtime import REFERENCE_REVISIONS
 
@@ -264,17 +281,7 @@ def read_lut_boot_files(services, runtime, library, colshare, home_card, manager
             (len(cols), cols_header[3], cols_header[6]) or cols_facts["max_rows"] != 12):
         raise ValueError("COL-Share does not match its pinned build receipt")
 
-    home_path = "fpSup/UI/FPSUP.BIN"
-    home = (home_card / home_path).read_bytes()
-    home_receipt = json.loads((home_card / "fpl-upstream-loader.json").read_text())
-    home_entry = {"path": home_path, "sha256": sha256(home).hexdigest(), "bytes": len(home)}
-    if (home_receipt["upstream_commit"] != REFERENCE_REVISIONS["0.1.0test"] or
-            home_receipt["fp_l_main_sha256"] != FPL_HASH or home_entry not in home_receipt["package_files"]):
-        raise ValueError("The fp L homepage does not match its pinned build receipt")
-    validate_resource(home)
-    if (home[52:64].split(b"\0", 1)[0] != b"TransFtTab" or
-            b"FT_Go\0" not in home or b"FT_GO__________________________\0" not in home):
-        raise ValueError("The fp L homepage is missing its upstream page request")
+    home_path, home = read_fpsup_home(home_card)
 
     cols_name, lut_name = "COL-Share_v0.0.1test.BIN", "LUT_v0.1.10test.BIN"
     if cols_facts["file"] != cols_name or verify_sup_header(lut, 0x3454554c)[6] != 0x0000010a:
@@ -291,7 +298,8 @@ def read_lut_boot_files(services, runtime, library, colshare, home_card, manager
 def build(firmware_path, output, compiler="clang", display_hooks=False, color_hooks=False, fpsup=None,
           icon_state=None, color_tile=None, *, lut_offline=None, lut_boot_preflight=False,
           lut_boot_trial=False, lut_boot_full_trial=False, instant_start=False, settings_fast_start=False,
-          release_profile=False, display_boot=None, hdr_boot=None, hdr_menu_asset=None, hdr_menu_icons=None):
+          release_profile=False, display_boot=None, hdr_boot=None, hdr_menu_asset=None, hdr_menu_icons=None,
+          hdr_fpsup_menu=None):
     if sum((lut_boot_preflight, lut_boot_trial, lut_boot_full_trial)) > 1:
         raise ValueError("Choose only one LUT boot mode")
     lut_autostart = lut_boot_trial or lut_boot_full_trial
@@ -301,6 +309,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
         raise ValueError("LUT boot preflight and trial require the offline LUT resources")
     if hdr_menu_asset and not (release_profile and display_hooks and display_boot and hdr_boot):
         raise ValueError("HDR menu data requires the display and HDR boot components")
+    if hdr_fpsup_menu and (not hdr_menu_asset or (lut_offline and not lut_autostart)):
+        raise ValueError("HDR Strength requires the HDR quality menu and bootable LUTs when selected")
     if output.exists():
         raise ValueError("Choose a new output directory")
     firmware = firmware_path.read_bytes()
@@ -319,13 +329,21 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             raise ValueError("The photo LUT boot trial requires the still-photo runtime")
         if lut_boot_full_trial and lut_runtime["cinemadng_gain_rule"] != "upstream":
             raise ValueError("The full LUT boot trial requires the upstream CinemaDNG gain rule")
+    home_files = {}
+    if hdr_fpsup_menu:
+        services, home_card = hdr_fpsup_menu
+        home_path, home = read_fpsup_home(home_card)
+        if lut_services and (services.resolve() != lut_services.resolve() or lut_files[home_path] != home):
+            raise ValueError("HDR Strength and LUT must use the same fpSup loader and home page")
+        lut_services = services
+        home_files[home_path] = home
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
         file_views = (fpsup, firmware) if fpsup else None
         resident = build_resident(stage / "resident-build", compiler, display_hooks, color_hooks, file_views,
                                   icon_state.read_bytes() if icon_state else None,
                                   color_tile.read_bytes() if color_tile else None,
-                                  lut_loader_services=lut_services, lut_boot_handoff=bool(lut_files),
+                                  lut_loader_services=lut_services, lut_boot_handoff=bool(lut_files or home_files),
                                   lut_boot_preflight=lut_boot_preflight, lut_boot_trial=lut_autostart,
                                   boot_record=PARKED_RECORD if startup_variant else None,
                                   include_test_worker=not release_profile,
@@ -333,12 +351,14 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                   hdr_boot_image=hdr_boot.read_bytes() if hdr_boot else None,
                                   firmware=firmware,
                                   hdr_menu_asset=hdr_menu_asset.read_bytes() if hdr_menu_asset else None,
-                                  hdr_menu_icons=hdr_menu_icons.read_bytes() if hdr_menu_icons else None)
+                                  hdr_menu_icons=hdr_menu_icons.read_bytes() if hdr_menu_icons else None,
+                                  hdr_strength_menu=bool(hdr_fpsup_menu))
         owned = (stage / "resident-build/resident-owned.bin").read_bytes()
         files, recovery, layout = make_card(firmware, owned, shared, compiler, display_hooks, color_hooks,
                                            bool(fpsup), instant_start=instant_start,
                                            settings_fast_start=settings_fast_start)
         files.update(lut_files)
+        files.update(home_files)
         for name, data in files.items():
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,10 +397,12 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                 "hdr/plugin_main.c", "hdr/uhdr_gainmap.c", "hdr/uhdr_gainmap.h",
                 "hdr/uhdr_jpeg_enc.c", "hdr/uhdr_jpeg_enc.h", "hdr/uhdr_math.h",
                 "hdr/uhdr_mux.c", "hdr/uhdr_mux.h", "hdr/vfp_trampoline.S",
-                "hdr/build_hdr_plugin.py")
+                "hdr/build_hdr_plugin.py", "hdr/strength.h")
         if resident.get("hdr_geometry_diagnostic"):
             source_paths += ("hdr/geometry_alignment.c", "hdr/geometry_alignment.h",
                              "usb/resident/fpl-usb-debug/hdr_geometry_report.h")
+        if hdr_fpsup_menu:
+            source_paths += ("lut/fpl_v4_adapter.h", "lut/fpl_v4_lut_pair.inc")
         if hdr_menu_asset:
             source_paths += ("display/hdr_quality_profile.h", "display/menu_native.c",
                              "hdr/capture_menu_asset.c", "hdr/capture_menu_asset.h",
@@ -414,6 +436,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             receipt["resident_image"]["hdr_boot_sha256"] = resident["hdr_boot_sha256"]
         if resident.get("hdr_geometry_diagnostic"):
             receipt["resident_image"]["hdr_geometry_diagnostic"] = True
+        if hdr_fpsup_menu:
+            receipt["resident_image"]["hdr_strength_menu"] = True
         if hdr_menu_asset:
             receipt["resident_image"]["hdr_menu_asset_sha256"] = resident["hdr_menu_asset_sha256"]
             receipt["resident_image"]["hdr_menu_icons_sha256"] = resident["hdr_menu_icons_sha256"]
@@ -473,6 +497,8 @@ def main():
                         help="Bundle the standalone HDR quality resource alongside the boot components")
     parser.add_argument("--hdr-menu-icons", type=Path, metavar="NBR",
                         help="Bundle the native HDR quality labels in resident storage")
+    parser.add_argument("--hdr-fpsup-menu", nargs=2, type=Path, metavar=("SERVICES", "HOME_CARD"),
+                        help="Add the HDR Strength list to the fpSup page")
     parser.add_argument("--color-hooks", action="store_true",
                         help="Record COLOR, YGAM and CKNEE originals for recovery; requires --display-hooks")
     parser.add_argument("--fpsup-file-views", type=Path, metavar="FPSUP",
@@ -499,7 +525,7 @@ def main():
                         instant_start=args.instant_start, settings_fast_start=args.settings_fast_start,
                         release_profile=args.release_profile, display_boot=args.display_boot,
                         hdr_boot=args.hdr_boot, hdr_menu_asset=args.hdr_menu_asset,
-                        hdr_menu_icons=args.hdr_menu_icons)
+                        hdr_menu_icons=args.hdr_menu_icons, hdr_fpsup_menu=args.hdr_fpsup_menu)
     except (OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB card: {exc}\n")
     print("Built standard.zip and fast.zip")

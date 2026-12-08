@@ -16,6 +16,8 @@
 
 在组合页勾选「Ultra HDR 照片」。相机设为 STILL、61 MP（9.5K、3:2），在画质菜单选 HDR 只存 JPG，或选 DNG+H 同时保存 JPG 和 DNG。两种模式都采用原厂畸变对齐。
 
+在「系统 → fpSup → HDR Strength」选择 Mild、Bright 或 Strong，默认 Mild。
+
 ## 新版 LUT
 
 在下载页勾选「新版 LUT」。改回「原版 LUT」即可下载原版卡包。两项都取消时，下载的卡包不含 LUT。

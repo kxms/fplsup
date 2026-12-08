@@ -359,7 +359,7 @@ void fpl_v4_discard_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)
     mem_free(heap, boot);
 }
 
-int fpl_v4_prepare_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage)
+static int prepare_card_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage, int with_lut)
 {
     if (!service || *service || !stage || stage->allocations[0] || stage->allocations[1])
         return SL_BADARG;
@@ -388,7 +388,7 @@ int fpl_v4_prepare_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stag
     struct state *st = (struct state *)svc;
     st->fpl_boot_allocation = allocation;
     int result = fpl_v4_bind_journal(svc, owned + size, JOURNAL_BYTES);
-    if (result == SL_OK)
+    if (result == SL_OK && with_lut)
         result = fpl_v4_stage_lut_pair(svc, "COL-Share_v0.0.1test.BIN", "LUT_v0.1.10test.BIN", stage);
     if (result == SL_OK)
         result = fpl_v4_load_home(svc);
@@ -397,6 +397,16 @@ int fpl_v4_prepare_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stag
     else
         fpl_v4_discard_boot(svc, stage);
     return result;
+}
+
+int fpl_v4_prepare_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage)
+{
+    return prepare_card_boot(service, stage, 1);
+}
+
+int fpl_v4_prepare_home_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage)
+{
+    return prepare_card_boot(service, stage, 0);
 }
 
 static int fpl_v4_stock_home_hooks(void)
@@ -433,11 +443,15 @@ int fpl_v4_boot_region_ready(void)
     return SL_OK;
 }
 
-int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)
+int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
+                                int with_lut, const struct sl_row *row,
+                                const void *strings, uint32_t string_bytes)
 {
     struct state *st = (struct state *)svc;
     if (!st || !st->fpl_boot_allocation || !st->ui_home || st->svc.version ||
-        !stage || !stage->allocations[0] || !stage->allocations[1])
+        !stage || (with_lut && (!stage->allocations[0] || !stage->allocations[1])) ||
+        (!with_lut && (stage->allocations[0] || stage->allocations[1] || !row)) ||
+        (row && (!strings || !string_bytes || string_bytes > 128u)))
         return SL_BADARG;
     /* Admit an empty arena or reuse ours after the upstream journal ran. */
     int result = fpl_v4_boot_region_ready();
@@ -456,10 +470,31 @@ int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)
         return result;
     }
     svc->version = SL4_SVC_VERSION;
-    result = fpl_v4_apply_lut_pair(svc, stage);
+    if (with_lut)
+        result = fpl_v4_apply_lut_pair(svc, stage);
+    if (result == SL_OK && row) {
+        /* The resident owns this built-in row for the lifetime of the home page. */
+        result = svc->borrow(svc, strings, (const u8 *)strings + string_bytes);
+        if (result == SL_OK) {
+            const u32 previous = st->cur;
+            result = fpl_v4_enter_owner(svc, st->ui_sup);
+            if (result == SL_OK) {
+                const int index = svc->page_add(svc, row);
+                fpl_v4_leave_owner(svc);
+                st->cur = previous;
+                if (index < 0)
+                    result = index;
+            }
+        }
+    }
     if (result == SL_OK)
         result = fpl_v4_publish_home(svc);
     if (result != SL_OK)
         svc->version = 0;
     return result;
+}
+
+int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)
+{
+    return fpl_v4_finish_feature_boot(svc, stage, 1, 0, 0, 0);
 }

@@ -992,7 +992,7 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     if (!api || api->stop_fn || api->quiesce_fn)
         return 0;
 #ifdef FPL_DISPLAY_HDR_QUALITY
-    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC)
+    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC && api->vtable != FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
         return 0;
 #else
     if (api->vtable != FPL_OWNED_TASK_API_MAGIC)
@@ -1089,6 +1089,10 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
 #endif
         fpl_display_slots_platform_init(&slots_platform, &menu_bridge, &native_menu,
                                         &stopping, feature_mask);
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        if (api->vtable == FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
+            slots_platform.hdr_strength = resident->hdr_menu->strength;
+#endif
     }
 #endif
     struct fpl_display_settings settings = {.options = {1.0, false, false}};

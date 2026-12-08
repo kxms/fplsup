@@ -98,7 +98,8 @@ def hdr_module(work):
     return fpm
 
 
-def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, icons=None):
+def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, icons=None,
+                 hdr_strength_menu=False):
     path = build / "fast.zip"
     receipt = verify_package(path)
     if receipt["resident_image"].get("continuous_test_worker") is not False:
@@ -115,7 +116,11 @@ def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, ic
         receipt["resident_image"].get("hdr_menu_icons_sha256") == digest(icons.read_bytes())
     ):
         raise ValueError("Expected the aligned HDR module and its native quality menu and labels")
+    if bool(receipt["resident_image"].get("hdr_strength_menu")) != hdr_strength_menu:
+        raise ValueError("Card includes the wrong fpSup HDR settings profile")
     expected = {"AutoRun.txt", CORE_FILES[mode]} | (LUT_FILES if lut else set())
+    if hdr_strength_menu:
+        expected.add("fpSup/UI/FPSUP.BIN")
     if set(receipt["files"]) != expected:
         raise ValueError(f"{mode} download has unexpected card files")
     with ZipFile(path) as package:
@@ -130,7 +135,7 @@ def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, ic
     return files
 
 
-def instructions(mode, lut_profile, display, developer, language, hdr=False):
+def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr_strength_menu=False):
     if language == "zh":
         text = [
             "# fpLSup",
@@ -146,6 +151,8 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False):
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
         if hdr:
             text.append("在 STILL 使用 61 MP（9.5K、3:2），从画质菜单选 HDR（只写 JPG）或 DNG+H（另存 DNG）。两种模式都采用原厂畸变对齐。")
+        if hdr_strength_menu:
+            text.append("在「系统 → fpSup → HDR Strength」选 Mild、Bright 或 Strong，默认 Mild。")
         if developer:
             text.append("使用 USB 工具时，请在相机上选「相机操控」，并在电脑上安装 `pyusb` 和 `libusb-package`。")
         if display:
@@ -169,6 +176,8 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False):
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
         if hdr:
             text.append("In STILL, use 61 MP (9.5K, 3:2) and choose HDR for an Ultra HDR JPEG or DNG+H for the JPEG plus a DNG. Both modes follow the camera’s lens correction.")
+        if hdr_strength_menu:
+            text.append("Choose Mild, Bright or Strong under SYSTEM → fpSup → HDR Strength. The default is Mild.")
         if developer:
             text.append("For USB tools, select Camera Control on the camera and install `pyusb` and `libusb-package` on the computer.")
         if display:
@@ -214,6 +223,7 @@ def compile_card(args, work, mode, lut_profile, features, display, hdr_boot=None
     resources = lut_resources(args, lut_profile)
     display_boot, quality = display
     icons = args.hdr_menu_inputs[-1] if hdr_boot else None
+    hdr_strength_menu = args.hdr_fpsup_menu if hdr_boot else None
     hdr_tag = "-uhdr" if hdr_boot else ""
     build_path = work / f"{mode}-{lut_profile}-{'-'.join(features) or 'none'}{hdr_tag}"
     command = [sys.executable, str(ROOT / "usb/build_card.py"), str(args.firmware),
@@ -225,13 +235,16 @@ def compile_card(args, work, mode, lut_profile, features, display, hdr_boot=None
     if hdr_boot:
         command += ["--hdr-boot", str(hdr_boot), "--hdr-menu-asset", str(quality / "quality-pages.hqr"),
                     "--hdr-menu-icons", str(icons)]
+    if hdr_strength_menu:
+        command += ["--hdr-fpsup-menu", *map(str, hdr_strength_menu)]
     if resources:
         command += ["--lut-boot-full-trial", "--lut-offline", *map(str, resources)]
     subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
-    return card_members(build_path, mode, bool(resources), display_boot, hdr_boot, quality, icons)
+    return card_members(build_path, mode, bool(resources), display_boot, hdr_boot, quality, icons,
+                        hdr_strength_menu=bool(hdr_strength_menu))
 
 
-def package_card(path, card, mode, lut_profile, features, developer, hdr=False):
+def package_card(path, card, mode, lut_profile, features, developer, hdr=False, hdr_strength_menu=False):
     files = dict(card)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         files[name] = (ROOT / name).read_bytes()
@@ -239,7 +252,8 @@ def package_card(path, card, mode, lut_profile, features, developer, hdr=False):
         for name in ("modules.py", "boot_timing.py"):
             files[f"Tools/{name}"] = (ROOT / "usb" / name).read_bytes()
     for suffix, language in (("zh-CN", "zh"), ("en", "en")):
-        files[f"README.{suffix}.md"] = instructions(mode, lut_profile, features, developer, language, hdr=hdr)
+        files[f"README.{suffix}.md"] = instructions(
+            mode, lut_profile, features, developer, language, hdr=hdr, hdr_strength_menu=hdr_strength_menu)
     write_download(path, files)
 
 
@@ -274,7 +288,8 @@ def build_selection(args):
                                  args.hdr_menu_inputs if hdr else None) if features or hdr else (None, None)
         hdr_fpm = hdr_module(work) if hdr else None
         card = compile_card(args, work, mode, lut_profile, features, display, hdr_boot=hdr_fpm)
-        package_card(args.output, card, mode, lut_profile, features, developer, hdr=hdr)
+        package_card(args.output, card, mode, lut_profile, features, developer, hdr=hdr,
+                     hdr_strength_menu=hdr and bool(args.hdr_fpsup_menu))
 
 
 def build(args):
@@ -323,7 +338,8 @@ def build(args):
             suffix = "".join(f"-{feature}" for feature in lut_suffix + features + hdr_suffix + developer_suffix)
             package = downloads / f"fplsup-302-{mode}{suffix}.zip"
             package_card(package, card_files[mode, lut_profile, features, hdr],
-                         mode, lut_profile, features, developer, hdr=hdr)
+                         mode, lut_profile, features, developer, hdr=hdr,
+                         hdr_strength_menu=hdr and bool(args.hdr_fpsup_menu))
             manifest[key] = {"file": package.name, "bytes": package.stat().st_size, "sha256": digest(package.read_bytes())}
         (site / "packages.js").write_text(f"window.FPL_PACKAGES = {json.dumps(manifest, indent=2)};\n", encoding="ascii")
         shutil.copytree(site, output)
@@ -338,6 +354,8 @@ def main():
     parser.add_argument("--upstream", type=Path, help="Local fpSup checkout with the pinned menu remapper")
     parser.add_argument("--hdr-menu-inputs", type=Path, nargs=4, metavar=("DONOR", "QS_DONOR", "INDEX", "ICONS"),
                         help="Add aligned 61 MP HDR packages built with the native quality menu")
+    parser.add_argument("--hdr-fpsup-menu", type=Path, nargs=2, metavar=("SERVICES", "HOME_CARD"),
+                        help="Include the fpSup HDR Strength settings when HDR is selected")
     parser.add_argument("--hdr-only", action="store_true", help="Build only the packages with HDR enabled")
     parser.add_argument("--lut-offline", type=Path, nargs=6,
                         metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"))
@@ -345,6 +363,8 @@ def main():
                         metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"),
                         help="Add downloads with per-LUT contrast, sharpness and saturation")
     args = parser.parse_args()
+    if args.hdr_fpsup_menu and not args.hdr_menu_inputs:
+        parser.error("--hdr-fpsup-menu requires --hdr-menu-inputs")
     if args.hdr_only and (args.selection or not args.hdr_menu_inputs):
         parser.error("--hdr-only requires --hdr-menu-inputs and a full build")
     try:

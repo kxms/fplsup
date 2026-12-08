@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "strength.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -104,6 +105,10 @@ void uhdr_hires_build_yuyv_inplace(uint16_t *hdr_u16, uint8_t *yuv_inout,
                                    uint32_t gm_w, uint32_t gm_h,
                                    uint32_t white_minus_black,
                                    uhdr_metadata_t *out_meta);
+void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
+                                        uint32_t gm_w, uint32_t gm_h,
+                                        uint32_t white_minus_black, enum fpl_hdr_strength strength,
+                                        uhdr_metadata_t *out_meta);
 
 #ifdef __cplusplus
 }

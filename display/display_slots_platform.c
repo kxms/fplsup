@@ -30,9 +30,12 @@ enum {
 
 static const char cfg_path[] = "\\FPLDISP.CFG";
 #ifdef FPL_DISPLAY_HDR_QUALITY
+#include "../hdr/strength.h"
 static const char hdr_cfg_path[] = "\\FPLHDR.CFG";
 _Static_assert((unsigned)FPL_HDR_QUALITY_CFG_WORDS == (unsigned)FPL_DISPLAY_CFG_WORDS,
                "HDR preferences must fit the shared SD settings I/O");
+_Static_assert((unsigned)FPL_HDR_STRENGTH_WORDS == (unsigned)FPL_DISPLAY_CFG_WORDS,
+               "HDR strength must fit the shared SD settings I/O");
 #endif
 static _Alignas(8) uint32_t cfg_file_obj[64];
 static _Alignas(8) uint32_t cfg_io_buf[FPL_DISPLAY_CFG_WORDS];
@@ -289,6 +292,44 @@ static void save_hdr_preference(struct fpl_display_slots_platform *platform)
         ++platform->hdr_save_failures;
     }
 }
+
+static void load_saved_hdr_strength(struct fpl_display_slots_platform *platform)
+{
+    uint32_t words[FPL_HDR_STRENGTH_WORDS];
+    if (platform->hdr_strength && platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, false)) {
+        const unsigned saved = fpl_hdr_strength_decode(words);
+        if (saved < FPL_HDR_STRENGTH_COUNT)
+            platform->strength_saved = saved;
+    }
+}
+
+static void save_hdr_strength(struct fpl_display_slots_platform *platform)
+{
+    if (!platform->hdr_strength)
+        return;
+    const unsigned wanted = atomic_load_explicit(platform->hdr_strength, memory_order_acquire);
+    if (wanted >= FPL_HDR_STRENGTH_COUNT || wanted == platform->strength_saved)
+        return;
+    if (wanted != platform->strength_last_attempted) {
+        platform->strength_last_attempted = wanted;
+        platform->strength_save_failures = 0u;
+    }
+    if (platform->strength_save_failures >= FPL_DISPLAY_SAVE_MAX_FAILURES ||
+        platform_is_recording(platform))
+        return;
+
+    uint32_t words[FPL_HDR_STRENGTH_WORDS];
+    fpl_hdr_strength_encode(wanted, words);
+    if (platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, true) &&
+        platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, false) &&
+        fpl_hdr_strength_decode(words) == wanted) {
+        platform->strength_saved = wanted;
+        platform->strength_save_failures = 0u;
+    } else {
+        platform->strength_saved = FPL_HDR_STRENGTH_COUNT;
+        ++platform->strength_save_failures;
+    }
+}
 #endif
 
 static void platform_request_relayout(void *context)
@@ -353,17 +394,20 @@ void fpl_display_slots_task_entry(void *context)
     }
 #ifdef FPL_DISPLAY_HDR_QUALITY
     load_hdr_preference(platform);
+    load_saved_hdr_strength(platform);
 #endif
     (void)fpl_display_slots_load(&platform->slots);
     while (!atomic_load_explicit(platform->stopping, memory_order_acquire)) {
 #ifdef FPL_DISPLAY_HDR_QUALITY
         save_hdr_preference(platform);
+        save_hdr_strength(platform);
 #endif
         fpl_display_slots_poll(&platform->slots);
         (void)((int (*)(uint32_t))(uintptr_t)FPL_TASK_DELAY_FN)(25u);
     }
 #ifdef FPL_DISPLAY_HDR_QUALITY
     save_hdr_preference(platform);
+    save_hdr_strength(platform);
 #endif
     atomic_store_explicit(&platform->task_exited, true, memory_order_release);
     ((void (*)(void))(uintptr_t)FPL_TASK_EXIT_FN)();

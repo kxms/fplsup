@@ -63,10 +63,14 @@ int fpl_v4_install_home_hooks(struct sl_svc *svc);
 int fpl_v4_publish_home(struct sl_svc *svc);
 /* Boots the service registry with its retained storage and prepared card data. */
 int fpl_v4_prepare_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage);
+int fpl_v4_prepare_home_boot(struct sl_svc **service, struct fpl_v4_staged_pair *stage);
 int fpl_v4_preflight_manager(struct sl_svc *svc);
 int fpl_v4_boot_region_ready(void);
 /* Finish on the GUI owner. Discard on failure, including before apply. */
 int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage);
+int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
+                                int with_lut, const struct sl_row *row,
+                                const void *strings, uint32_t string_bytes);
 void fpl_v4_discard_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage);
 int fpl_v4_open_row(struct sl_svc *svc, uint32_t index);
 void fpl_v4_page_entered(struct sl_svc *svc, uint32_t go_value);

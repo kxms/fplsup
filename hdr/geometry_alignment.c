@@ -5,6 +5,7 @@
 
 enum { RADIUS_INTERVALS = 16, SQUARED_INTERVALS = 256 };
 #define UNITY_GEOMETRY_CONTROL UINT32_C(0x1fff0800)
+#define ALTERNATE_FORWARD_CONTROL UINT32_C(0x0c870800)
 
 static unsigned inverse_code(const uint32_t table[13], unsigned node)
 {
@@ -47,7 +48,12 @@ enum fpl_hdr_alignment_status fpl_hdr_align_luminance(
 {
     if (!input || !output || input == output || !forward || !inverse || width < 2u || height < 2u ||
         !jpeg_width || !jpeg_height || raw_width < jpeg_width || raw_height < jpeg_height ||
-        forward[0] != UNITY_GEOMETRY_CONTROL || inverse[0] != UNITY_GEOMETRY_CONTROL)
+        inverse[0] != UNITY_GEOMETRY_CONTROL)
+        return FPL_HDR_ALIGNMENT_UNSUPPORTED;
+
+    /* Both observed forward controls use the verified inverse table encoding.
+     * The resampler uses the inverse coefficients only. */
+    if (forward[0] != UNITY_GEOMETRY_CONTROL && forward[0] != ALTERNATE_FORWARD_CONTROL)
         return FPL_HDR_ALIGNMENT_UNSUPPORTED;
 
     float native_nodes[RADIUS_INTERVALS + 1u];

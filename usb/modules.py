@@ -368,7 +368,7 @@ def lut_boot_report(link):
     magic, phase, mode, resources, manager, region, cols, lut = struct.unpack("<4sIIiiiII", raw)
     phases = ("unrequested", "reading", "gui-pending", "applying", "active", "failed", "preflight-done",
               "input-rejected", "gui-install-failed")
-    modes = ("disabled", "read-only-preflight", "apply")
+    modes = ("disabled", "read-only-preflight", "apply", "fpsup-home-only")
     if magic != b"LUT1" or phase >= len(phases) or mode >= len(modes):
         raise RuntimeError("Unexpected LUT boot report layout")
     report = {"phase": phases[phase], "mode": modes[mode],

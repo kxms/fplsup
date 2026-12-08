@@ -29,6 +29,8 @@ struct fpl_display_slots_platform {
 #ifdef FPL_DISPLAY_HDR_QUALITY
     atomic_uint hdr_preference;
     unsigned hdr_saved, hdr_last_attempted, hdr_save_failures;
+    const atomic_uint *hdr_strength;
+    unsigned strength_saved, strength_last_attempted, strength_save_failures;
 #endif
 };
 

@@ -1,7 +1,9 @@
 #ifndef FPL_OWNED_TASK_API_H
 #define FPL_OWNED_TASK_API_H
+#include <stdatomic.h>
 #define FPL_OWNED_TASK_API_MAGIC 0x314b5354u
 #define FPL_OWNED_TASK_HDR_MENU_MAGIC 0x334b5354u
+#define FPL_OWNED_TASK_HDR_STRENGTH_MAGIC 0x344b5354u
 #define FPL_RESIDENT_OBSERVER_ABI 3u
 #define FPL_RESIDENT_OBSERVER_ENTRIES 13u
 #define FPL_RESIDENT_OBSERVER_CALLBACKS 13u
@@ -23,6 +25,7 @@ typedef struct {
     uint32_t (*allocate_pages)(uint32_t bytes);
     int (*release_pages)(uint32_t address);
     int (*register_icons)(uint32_t app);
+    atomic_uint *strength;
 } FplHdrMenuData;
 
 typedef struct {

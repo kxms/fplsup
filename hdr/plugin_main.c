@@ -186,6 +186,8 @@ static uint32_t g_work_bytes;
 static _Atomic uint32_t g_wait_admit;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
 static const struct fpl_hdr_shared_selection *g_shared_quality;
+static const atomic_uint *g_shared_strength;
+static enum fpl_hdr_strength g_shot_strength;
 static _Atomic uint32_t g_shot_quality;
 static _Atomic uint32_t g_scope_frame, g_scope_task;
 static uint32_t g_shot_frame, g_shot_registry, g_shot_factory, g_expected_jpeg_bytes;
@@ -684,14 +686,14 @@ struct hires_yuyv_job {
     uint32_t gm_w;
     uint32_t gm_h;
     uint32_t white_sub;
+    enum fpl_hdr_strength strength;
 };
 
 static uint32_t vfp_build_hires_yuyv(void *arg)
 {
     struct hires_yuyv_job *hj = (struct hires_yuyv_job *)arg;
-    uhdr_hires_build_yuyv_inplace(hj->hdr_u16, hj->yuv_inout,
-                                  hj->gm_w, hj->gm_h,
-                                  hj->white_sub, &g_gm_meta);
+    uhdr_hires_build_yuyv_with_strength(hj->hdr_u16, hj->yuv_inout, hj->gm_w, hj->gm_h,
+                                       hj->white_sub, hj->strength, &g_gm_meta);
     g_gain_max_milli_ev = uhdr_gm_meta_max_milli_ev(&g_gm_meta);
     return 1u;
 }
@@ -998,6 +1000,9 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
                 .gm_w = hw_w,
                 .gm_h = hw_h,
                 .white_sub = g_hires_white_sub,
+#ifdef FPL_HDR_QUALITY_MODES
+                .strength = g_shot_strength,
+#endif
             };
 #ifdef FPL_HDR_GEOMETRY_DIAG
             if (g_geometry_claimed && g_geometry_shot.jpeg_id == jpeg_buf)
@@ -1089,6 +1094,8 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
         ((const volatile uint32_t *)(uintptr_t)g_shot_frame)[FRAME_QUALITY_WORD] : FPL_HDR_QUALITY_UNKNOWN;
     g_shot_factory = quality;
     const enum fpl_hdr_capture_mode mode = fpl_hdr_shared_selection_get(g_shared_quality, quality);
+    g_shot_strength = g_shared_strength ?
+        atomic_load_explicit(g_shared_strength, memory_order_acquire) : FPL_HDR_STRENGTH_MILD;
     fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | ((quality & 0xffu) << 8) | (uint32_t)mode;
     atomic_store_explicit(&g_shot_quality, mode, memory_order_release);
 #endif
@@ -1626,12 +1633,14 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     if (!api || api->stop_fn || api->quiesce_fn)
         return 0;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
-    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC)
+    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC && api->vtable != FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
         return 0;
     const FplHdrMenuData *menu = ((const FplOwnedTaskApi *)api)->hdr_menu;
     if (!menu || !menu->selection)
         return 0;
     g_shared_quality = menu->selection;
+    if (api->vtable == FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
+        g_shared_strength = menu->strength;
 #else
     if (api->vtable != FPL_OWNED_TASK_API_MAGIC)
         return 0;

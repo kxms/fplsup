@@ -166,10 +166,12 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
           icon_state=None, color_tile=None, *, lut_loader_services=None, lut_boot_handoff=False,
           lut_boot_preflight=False, lut_boot_trial=False, boot_record=None, include_test_worker=True,
           display_boot_image=None, hdr_boot_image=None, firmware=None, hdr_menu_asset=None,
-          hdr_menu_icons=None):
+          hdr_menu_icons=None, hdr_strength_menu=False):
     if lut_boot_preflight and lut_boot_trial:
         raise ValueError("Choose either the LUT preflight or the photo trial")
-    lut_boot_mode = 2 if lut_boot_trial else int(lut_boot_preflight)
+    if hdr_strength_menu and (not hdr_menu_asset or lut_boot_preflight):
+        raise ValueError("HDR Strength requires the HDR quality menu and a normal fpSup boot")
+    lut_boot_mode = 2 if lut_boot_trial else 3 if hdr_strength_menu else int(lut_boot_preflight)
     lut_boot_handoff = lut_boot_handoff or bool(lut_boot_mode)
     if lut_boot_handoff and (not display_hooks or lut_loader_services is None):
         raise ValueError("The offline LUT boot handoff requires display hooks and LUT loader services")
@@ -254,6 +256,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         inputs["hdr-menu.hqr"] = hdr_menu_asset
         inputs["hdr-icons.nbr"] = hdr_menu_icons
         inputs["fpl-usb-debug/capture_modes.h"] = (source.parents[1] / "hdr/capture_modes.h").read_bytes()
+        if hdr_strength_menu:
+            inputs["fpl-usb-debug/strength.h"] = (source.parents[1] / "hdr/strength.h").read_bytes()
         inputs["hdr-menu.S"] = (
             b'.section .rodata.fpl_hdr_menu,"a",%progbits\n.balign 4\n'
             b'.global fpl_card_hdr_menu_asset\nfpl_card_hdr_menu_asset:\n.incbin "hdr-menu.hqr"\n'
@@ -304,6 +308,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         if lut_boot_handoff:
             lut_service_entries += ("fpl_v4_prepare_boot", "fpl_v4_finish_boot", "fpl_v4_discard_boot",
                                     "fpl_v4_preflight_manager", "fpl_v4_boot_region_ready")
+            if hdr_strength_menu:
+                lut_service_entries += ("fpl_v4_prepare_home_boot", "fpl_v4_finish_feature_boot")
             for name, key in (("fpl_v4_adapter.h", "adapter_header_sha256"),
                               ("sloader4.h", "service_header_sha256")):
                 header = (lut_loader_services / name).read_bytes()
@@ -339,6 +345,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         if hdr_menu_asset is not None:
             flags += ("-DFPL_RESIDENT_HDR_MENU",)
             sources += ("hdr-menu.S",)
+        if hdr_strength_menu:
+            flags += ("-DFPL_RESIDENT_HDR_STRENGTH",)
         if icon_state is not None:
             flags += ("-DFPL_RESIDENT_LUT_ICONS",)
         sources += DISPLAY_SOURCES if display_hooks else ()
@@ -418,6 +426,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             receipt["display_boot_sha256"] = sha256(display_boot_image).hexdigest()
         if hdr_geometry:
             receipt["hdr_geometry_diagnostic"] = True
+        if hdr_strength_menu:
+            receipt["hdr_strength_menu"] = True
         if hdr_boot_image is not None:
             receipt["hdr_boot_sha256"] = sha256(hdr_boot_image).hexdigest()
         if hdr_menu_asset is not None:

@@ -96,6 +96,12 @@ extern const uint8_t fpl_card_hdr_menu_asset[], fpl_card_hdr_menu_asset_end[];
 extern const uint8_t fpl_card_hdr_icons[], fpl_card_hdr_icons_end[];
 static const char hdr_menu_name[] = "MV_fpL_HDRQuality";
 static struct fpl_hdr_shared_selection hdr_menu_selection;
+#ifdef FPL_RESIDENT_HDR_STRENGTH
+atomic_uint fpl_hdr_strength_selected;
+#define HDR_MENU_ABI FPL_OWNED_TASK_HDR_STRENGTH_MAGIC
+#else
+#define HDR_MENU_ABI FPL_OWNED_TASK_HDR_MENU_MAGIC
+#endif
 static uint32_t hdr_page_descriptor[4], hdr_page_address;
 static uint32_t hdr_allocate_pages(uint32_t bytes);
 static int hdr_release_pages(uint32_t address);
@@ -104,6 +110,9 @@ static FplHdrMenuData hdr_menu_data = {
  .selection=&hdr_menu_selection,.asset=fpl_card_hdr_menu_asset,.menu_name=hdr_menu_name,
  .allocate_pages=hdr_allocate_pages,.release_pages=hdr_release_pages,
  .register_icons=hdr_register_icons,
+#ifdef FPL_RESIDENT_HDR_STRENGTH
+ .strength=&fpl_hdr_strength_selected,
+#endif
 };
 #endif
 static void*plugin_alloc(void*c,uint32_t bytes,uint32_t desc[4]){(void)c;((void*(*)(void*,uint32_t,uint32_t,uint32_t))0xc001d740u)(desc,0,bytes,0);return (void*)(uintptr_t)((uint32_t(*)(void*))0xc001d7f0u)(desc);}
@@ -451,7 +460,7 @@ static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,ui
  struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
 #ifdef FPL_RESIDENT_HDR_MENU
- a->vtable=FPL_OWNED_TASK_HDR_MENU_MAGIC;
+ a->vtable=HDR_MENU_ABI;
  slot->owned_task_api.hdr_menu=&hdr_menu_data;
 #endif
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)plugin_register_observers;
@@ -702,7 +711,7 @@ static int hdr_plugin_init(void *c, uint32_t entry, FplLoaderApi *a,
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
 #ifdef FPL_RESIDENT_HDR_MENU
- a->vtable=FPL_OWNED_TASK_HDR_MENU_MAGIC;
+ a->vtable=HDR_MENU_ABI;
  slot->owned_task_api.hdr_menu=&hdr_menu_data;
 #endif
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)hdr_register_observers;
@@ -1030,6 +1039,9 @@ int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
 #ifdef FPL_RESIDENT_HDR_MENU
  hdr_menu_data.asset_bytes=(uintptr_t)fpl_card_hdr_menu_asset_end-(uintptr_t)fpl_card_hdr_menu_asset;
  atomic_init(&hdr_menu_selection.value,0);
+#ifdef FPL_RESIDENT_HDR_STRENGTH
+ atomic_init(&fpl_hdr_strength_selected,0);
+#endif
 #endif
 #ifdef FPL_RESIDENT_HDR_BOOT
  hdr_plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,hdr_plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};

@@ -361,7 +361,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                                          if menu_candidate else ()),
                                        *(("display_slots.h", "display_slots_platform.h")
                                          if menu_candidate and not observe_only else ()),
-                                       *(("../hdr/capture_modes.h",) if hdr_menu else ()))},
+                                       *(("../hdr/capture_modes.h", "../hdr/strength.h") if hdr_menu else ()))},
         "camera_acceptance": "pending",
         "scope": "Experimental screen flip, desqueeze and tap zoom module; requires optional display resident build",
     }
