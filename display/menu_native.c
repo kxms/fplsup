@@ -47,8 +47,12 @@ void fpl_display_menu_native_init(struct fpl_display_menu_native *state,
     state->api.set_color_files = api->set_color_files;
 #endif
     state->api.select = api->select;
+    state->api.quality_context = api->quality_context;
     state->api.quality_pages_start = api->quality_pages_start;
     state->api.quality_pages_stop = api->quality_pages_stop;
+    state->api.stable_quality_name = api->stable_quality_name;
+    state->api.quality_select = api->quality_select;
+    state->api.quality_sync = api->quality_sync;
     state->resource_api.context = api->resource_api.context;
     state->resource_api.gui_owner = api->resource_api.gui_owner;
     state->resource_api.owned_range = api->resource_api.owned_range;
@@ -60,11 +64,11 @@ void fpl_display_menu_native_init(struct fpl_display_menu_native *state,
     state->resource_api.release_cache = api->resource_api.release_cache;
 }
 
-/* Slot order matches the visible tools: Desqueeze, Screen Flip, Tap to Zoom. */
+/* Preserve the three Tools slots. Main and QS share the fourth binding. */
 static const char *binding_name(const struct fpl_display_menu_native *state, unsigned slot)
 {
     const char *names[] = {state->api.stable_desqueeze_name, state->api.stable_flip_name,
-                           state->api.stable_tap_name};
+                           state->api.stable_tap_name, state->api.stable_quality_name};
     return names[slot];
 }
 
@@ -80,7 +84,9 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
 {
     const char *name = binding_name(state, slot);
     const uint32_t bit = 1u << slot;
-    const uint32_t maximum = binding_control(slot) == FPL_DISPLAY_MENU_TAP_ZOOM ? 1u : 3u;
+    const bool quality = slot == FPL_DISPLAY_MENU_QUALITY_SLOT;
+    const uint32_t maximum = quality ? 6u :
+                             (binding_control(slot) == FPL_DISPLAY_MENU_TAP_ZOOM ? 1u : 3u);
     struct fpl_ui_descriptor *descriptor = 0;
     uint32_t result = lookup(state->app, name, &descriptor);
     if (result) {
@@ -131,7 +137,10 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
         state->registration_detail = 4u | ((result & 0xffffu) << 8);
         return -1;
     }
-    if (!state->api.select(state->api.context, binding_control(slot), descriptor->value)) {
+    const bool synced = quality ? state->api.quality_sync(state->api.quality_context) == 0 :
+                                  state->api.select(state->api.context, binding_control(slot),
+                                                    descriptor->value) != 0;
+    if (!synced) {
         state->registration_detail = 5u;
         return -1;
     }
@@ -144,7 +153,7 @@ static int start_quality_pages(struct fpl_display_menu_native *state)
         return 0;
     /* The start step may have installed only some pages when the GUI defers. */
     state->quality_pages_started = true;
-    const int result = state->api.quality_pages_start(state->api.context, state->app,
+    const int result = state->api.quality_pages_start(state->api.quality_context, state->app,
                                                       state->api.pool(), state->api.pool_bytes());
     if (result == 0)
         state->quality_pages_installed = true;
@@ -158,7 +167,11 @@ int fpl_display_menu_native_start_step(struct fpl_display_menu_native *state)
     if (!state || state->fault || state->stopping || !state->resource_api.gui_owner ||
         !state->resource_api.gui_owner(state->resource_api.context))
         return -1;
-    if (!!state->api.quality_pages_start != !!state->api.quality_pages_stop)
+    const bool quality = state->api.quality_pages_start != 0;
+    if (quality != (state->api.quality_pages_stop != 0) ||
+        quality != (state->api.stable_quality_name != 0) ||
+        quality != (state->api.quality_select != 0) ||
+        quality != (state->api.quality_sync != 0))
         return -1;
     if (state->installed)
         return start_quality_pages(state);
@@ -240,9 +253,13 @@ int32_t fpl_display_menu_selected_c(struct fpl_ui_descriptor *descriptor, void *
         !state->resource_api.gui_owner(state->resource_api.context))
         return -1;
     for (unsigned slot = 0; slot < FPL_DISPLAY_MENU_BINDINGS; ++slot) {
-        if ((state->subscribed & (1u << slot)) &&
-            (uintptr_t)descriptor == state->bindings[slot].descriptor &&
-            state->api.select(state->api.context, binding_control(slot), descriptor->value))
+        if (!(state->subscribed & (1u << slot)) ||
+            (uintptr_t)descriptor != state->bindings[slot].descriptor)
+            continue;
+        if (slot == FPL_DISPLAY_MENU_QUALITY_SLOT)
+            return state->quality_pages_installed ?
+                   state->api.quality_select(state->api.quality_context, descriptor->value) : -1;
+        if (state->api.select(state->api.context, binding_control(slot), descriptor->value))
             return 0;
     }
     state->fault = 1;
@@ -260,7 +277,7 @@ int fpl_display_menu_native_stop_step(struct fpl_display_menu_native *state)
     if (state->foreign_subscriptions)
         return -1;
     if (state->quality_pages_started) {
-        const int result = state->api.quality_pages_stop(state->api.context);
+        const int result = state->api.quality_pages_stop(state->api.quality_context);
         if (result)
             return result;
         state->quality_pages_started = false;

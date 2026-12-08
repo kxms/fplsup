@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { FACTORY_ROWS = 5, JPEG_FINE = 2, DNG_JPEG = 0 };
 
@@ -14,6 +15,7 @@ struct fake_menu {
     bool ignore_next_write;
     uint32_t capture_factory;
     bool capture_available;
+    struct fpl_hdr_quality *change_during_capture;
 };
 
 static bool editable(void *context)
@@ -56,6 +58,10 @@ static bool read_capture(void *context, uint32_t *value)
     if (!fake->capture_available)
         return false;
     *value = fake->capture_factory;
+    if (fake->change_during_capture) {
+        assert(fpl_hdr_quality_menu_selected(fake->change_during_capture, JPEG_FINE) == 0);
+        assert(fpl_hdr_quality_menu_selected(fake->change_during_capture, FACTORY_ROWS + 1) == 0);
+    }
     return true;
 }
 
@@ -66,31 +72,33 @@ int main(void)
     struct fpl_hdr_quality menu;
     const struct fpl_hdr_quality_source source = {&menu, &fake, read_capture};
     assert(fpl_hdr_quality_init(&menu, &ops, FACTORY_ROWS, JPEG_FINE, DNG_JPEG) == 0);
+    assert(strcmp(fpl_hdr_quality_menu_key, "MV_fpL_HDRQuality") == 0);
 
-    /* Enter single HDR from DNG+JPEG. Its factory plan must now be JPEG-only. */
-    assert(fpl_hdr_quality_select(&menu, FACTORY_ROWS + 1) == 0);
+    /* Main and QS deliver through the same variable callback. */
+    assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS + 1) == 0);
     assert(fake.factory == JPEG_FINE);
-    assert(fpl_hdr_quality_for_shot(NULL) == FPL_HDR_CAPTURE_STOCK);
-    assert(fpl_hdr_quality_for_shot(&source) == FPL_HDR_CAPTURE_STOCK);
+    assert(!fpl_hdr_quality_for_shot(NULL).factory_known);
+    assert(!fpl_hdr_quality_for_shot(&source).factory_known);
     fake.capture_available = true;
     fake.capture_factory = DNG_JPEG;
-    assert(fpl_hdr_quality_for_shot(&source) == FPL_HDR_CAPTURE_STOCK);
+    struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(&source);
+    assert(shot.factory_known && shot.factory_quality == DNG_JPEG && shot.mode == FPL_HDR_CAPTURE_STOCK);
     fake.capture_factory = JPEG_FINE;
-    enum fpl_hdr_capture_mode shot = fpl_hdr_quality_for_shot(&source);
-    assert(shot == FPL_HDR_CAPTURE_JPEG);
+    shot = fpl_hdr_quality_for_shot(&source);
+    assert(shot.factory_known && shot.factory_quality == JPEG_FINE && shot.mode == FPL_HDR_CAPTURE_JPEG);
 
     /* Selecting native Fine from HDR shares the factory value but disables HDR. */
-    assert(fpl_hdr_quality_select(&menu, JPEG_FINE) == 0);
+    assert(fpl_hdr_quality_menu_selected(&menu, JPEG_FINE) == 0);
     assert(fake.writes == 1);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_STOCK);
-    assert(shot == FPL_HDR_CAPTURE_JPEG);
+    assert(shot.mode == FPL_HDR_CAPTURE_JPEG);
 
-    assert(fpl_hdr_quality_select(&menu, FACTORY_ROWS) == 0);
+    assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS) == 0);
     assert(fake.factory == DNG_JPEG);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_WITH_DNG);
-    assert(fpl_hdr_quality_for_shot(&source) == FPL_HDR_CAPTURE_STOCK);
+    assert(fpl_hdr_quality_for_shot(&source).mode == FPL_HDR_CAPTURE_STOCK);
     fake.capture_factory = DNG_JPEG;
-    assert(fpl_hdr_quality_for_shot(&source) == FPL_HDR_CAPTURE_WITH_DNG);
+    assert(fpl_hdr_quality_for_shot(&source).mode == FPL_HDR_CAPTURE_WITH_DNG);
     assert(fpl_hdr_quality_capture(&menu, JPEG_FINE) == FPL_HDR_CAPTURE_STOCK);
     assert(fpl_hdr_quality_select(&menu, DNG_JPEG) == 0);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_STOCK);
@@ -112,8 +120,20 @@ int main(void)
     assert(fake.visible_row == JPEG_FINE);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_STOCK);
     fake.editable = false;
-    assert(fpl_hdr_quality_select(&menu, FACTORY_ROWS) != 0);
-    assert(fake.factory == JPEG_FINE);
-    puts("HDR quality selection, file plans, and rollback passed");
+    fake.visible_row = FACTORY_ROWS;
+    assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS) != 0);
+    assert(fake.factory == JPEG_FINE && fake.visible_row == JPEG_FINE);
+
+    fake.editable = true;
+    assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS + 1) == 0);
+    fake.capture_factory = FACTORY_ROWS;
+    assert(!fpl_hdr_quality_for_shot(&source).factory_known);
+    fake.capture_factory = JPEG_FINE;
+    fake.change_during_capture = &menu;
+    shot = fpl_hdr_quality_for_shot(&source);
+    assert(shot.factory_known && shot.factory_quality == JPEG_FINE && shot.mode == FPL_HDR_CAPTURE_STOCK);
+    fake.change_during_capture = NULL;
+    assert(fpl_hdr_quality_for_shot(&source).mode == FPL_HDR_CAPTURE_JPEG);
+    puts("Main/QS selection, actual shot quality, file plans, and rollback passed");
     return 0;
 }

@@ -9,7 +9,7 @@
 
 struct fpl_display_menu_native;
 
-enum { FPL_DISPLAY_MENU_BINDINGS = 3 };
+enum { FPL_DISPLAY_MENU_QUALITY_SLOT = 3, FPL_DISPLAY_MENU_BINDINGS = 4 };
 
 struct fpl_display_menu_native_api {
     struct fpl_display_menu_resource_api resource_api;
@@ -26,9 +26,14 @@ struct fpl_display_menu_native_api {
 #endif
     int (*select)(void *, uint32_t, uint32_t);
     /* Optional same-owner quality page client. Start runs only after the
-     * shared pool is active; stop must restore its pages before Tools do. */
+     * shared pool is active; stop restores its pages before Tools. The
+     * variable name has the same resident lifetime as the Tools names. */
+    void *quality_context;
     int (*quality_pages_start)(void *, uint32_t app, uint32_t pool, uint32_t pool_bytes);
     int (*quality_pages_stop)(void *);
+    const char *stable_quality_name;
+    int (*quality_select)(void *, uint32_t row);
+    int (*quality_sync)(void *);
 };
 
 struct fpl_display_menu_native {

@@ -41,7 +41,9 @@ The old seven-choice UI used a different runtime and set both HDR rows to DNG + 
 
 The local all-Tools candidate keeps all 180,476 bytes of its existing pool and appends 396 bytes. The four rebuilt pages passed the existing semantic and seven-choice cursor checks. The current menu lifecycle accepts the extended pool and has a same-owner start/stop interface for the four pages. The page batch checks the resources before installation and restores them in reverse order before Tools releases the pool.
 
-The camera package still needs the display composition to register the quality page client and route Main and QS selections to `capture_modes.c`. The resident also needs a verified source for the actual factory quality of each capture request. Keep the existing build configuration until those bindings are available and verify the resulting menu and file sets on camera.
+The menu installer has a shared Main/QS quality subscription for the private variable `MV_fpL_HDRQuality`. It syncs the initial row before the pages are opened and restores the pages before removing that subscription. A refused selection restores the canonical row. The HDR callback records the actual factory quality and resolved HDR mode for each shot. If quality is missing, mismatched, or the menu selection changes during the read, the exposure follows the factory path. Read the quality diagnostic after each shot has finished saving.
+
+The display package still needs to supply the quality page client and the factory setting adapter. The original still callback carries no documented factory quality field. Bind a verified capture-request quality source, then verify the actual JPEG/DNG file sets on camera.
 
 ## JPEG compatibility follow-up
 

@@ -11,6 +11,8 @@ enum fpl_hdr_capture_mode {
     FPL_HDR_CAPTURE_JPEG = 2,
 };
 
+enum { FPL_HDR_QUALITY_DIAG_TAG = 0x48510000u, FPL_HDR_QUALITY_UNKNOWN = 0xffu };
+
 struct fpl_hdr_quality_row {
     const char *label;
     enum fpl_hdr_capture_mode mode;
@@ -18,6 +20,7 @@ struct fpl_hdr_quality_row {
 
 /* Preserve the row order of the original seven-choice Main/QS resources. */
 extern const struct fpl_hdr_quality_row fpl_hdr_quality_rows[2];
+extern const char fpl_hdr_quality_menu_key[];
 
 struct fpl_hdr_quality_ops {
     void *context;
@@ -32,7 +35,7 @@ struct fpl_hdr_quality {
     uint32_t factory_count;
     uint32_t jpeg_fine;
     uint32_t dng_jpeg;
-    atomic_uint active;
+    atomic_uint selection;
 };
 
 /* Factory IDs come from a verified menu adapter. Init, select and sync are
@@ -41,6 +44,10 @@ int fpl_hdr_quality_init(struct fpl_hdr_quality *, const struct fpl_hdr_quality_
                          uint32_t factory_count, uint32_t jpeg_fine, uint32_t dng_jpeg);
 int fpl_hdr_quality_select(struct fpl_hdr_quality *, uint32_t row);
 int fpl_hdr_quality_sync(struct fpl_hdr_quality *);
+
+/* Main and QS both refer to fpl_hdr_quality_menu_key. The GUI owner registers
+ * a resident copy of that name, then uses this callback for both pages. */
+int fpl_hdr_quality_menu_selected(void *context, uint32_t row);
 
 /* Call once with the capture request's actual factory quality. Keep the result
  * with that shot; changing the menu must not change a pending file plan. */
@@ -55,7 +62,13 @@ struct fpl_hdr_quality_source {
     bool (*get_capture_quality)(void *context, uint32_t *factory_quality);
 };
 
-enum fpl_hdr_capture_mode fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *);
+struct fpl_hdr_shot_quality {
+    enum fpl_hdr_capture_mode mode;
+    uint32_t factory_quality;
+    bool factory_known;
+};
+
+struct fpl_hdr_shot_quality fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *);
 
 /* Optional menu build: the composition owner supplies a stable source before
  * enabling menu capture. Keep it live until all HDR callbacks are quiescent. */
