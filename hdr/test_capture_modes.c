@@ -71,13 +71,17 @@ int main(void)
     struct fake_menu fake = {.editable = true, .factory = DNG_JPEG};
     const struct fpl_hdr_quality_ops ops = {&fake, editable, get_factory, set_factory, publish};
     struct fpl_hdr_quality menu;
+    struct fpl_hdr_shared_selection shared = {0};
     const struct fpl_hdr_quality_source source = {&menu, &fake, read_capture};
     assert(fpl_hdr_quality_init(&menu, &ops, FACTORY_ROWS, JPEG_FINE, DNG_JPEG) == 0);
+    fpl_hdr_quality_share(&menu, &shared);
     assert(strcmp(fpl_hdr_quality_menu_key, "MV_fpL_HDRQuality") == 0);
 
     /* Main and QS deliver through the same variable callback. */
     assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS + 1) == 0);
     assert(fake.factory == JPEG_FINE);
+    assert(fpl_hdr_shared_selection_get(&shared, JPEG_FINE) == FPL_HDR_CAPTURE_JPEG);
+    assert(fpl_hdr_shared_selection_get(&shared, DNG_JPEG) == FPL_HDR_CAPTURE_STOCK);
     assert(!fpl_hdr_quality_for_shot(NULL, capture_request).factory_known);
     assert(!fpl_hdr_quality_for_shot(&source, capture_request).factory_known);
     fake.capture_available = true;
@@ -98,11 +102,14 @@ int main(void)
     assert(fpl_hdr_quality_menu_selected(&menu, JPEG_FINE) == 0);
     assert(fake.writes == 1);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_STOCK);
+    assert(fpl_hdr_shared_selection_get(&shared, JPEG_FINE) == FPL_HDR_CAPTURE_STOCK);
     assert(shot.mode == FPL_HDR_CAPTURE_JPEG);
 
     assert(fpl_hdr_quality_menu_selected(&menu, FACTORY_ROWS) == 0);
     assert(fake.factory == DNG_JPEG);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_WITH_DNG);
+    assert(fpl_hdr_shared_selection_get(&shared, DNG_JPEG) == FPL_HDR_CAPTURE_WITH_DNG);
+    assert(fpl_hdr_shared_selection_get(&shared, JPEG_FINE) == FPL_HDR_CAPTURE_STOCK);
     assert(fpl_hdr_quality_for_shot(&source, capture_request).mode == FPL_HDR_CAPTURE_STOCK);
     fake.capture_factory = DNG_JPEG;
     assert(fpl_hdr_quality_for_shot(&source, capture_request).mode == FPL_HDR_CAPTURE_WITH_DNG);
@@ -121,6 +128,7 @@ int main(void)
     assert(fpl_hdr_quality_select(&menu, FACTORY_ROWS + 1) != 0);
     assert(fake.factory == DNG_JPEG && fake.visible_row == FACTORY_ROWS);
     assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_WITH_DNG);
+    assert(fpl_hdr_shared_selection_get(&shared, DNG_JPEG) == FPL_HDR_CAPTURE_WITH_DNG);
 
     fake.factory = JPEG_FINE;
     assert(fpl_hdr_quality_sync(&menu) == 0);
@@ -143,6 +151,49 @@ int main(void)
     assert(shot.factory_known && shot.factory_quality == JPEG_FINE && shot.mode == FPL_HDR_CAPTURE_STOCK);
     fake.change_during_capture = NULL;
     assert(fpl_hdr_quality_for_shot(&source, capture_request).mode == FPL_HDR_CAPTURE_JPEG);
-    puts("Main/QS selection, actual shot quality, file plans, and rollback passed");
+    fpl_hdr_quality_share(&menu, NULL);
+    assert(fpl_hdr_shared_selection_get(&shared, JPEG_FINE) == FPL_HDR_CAPTURE_STOCK);
+    /* Reboot using the SD record and the original quality saved by the camera. */
+    atomic_uint preference = FPL_HDR_CAPTURE_STOCK;
+    uint32_t record[FPL_HDR_QUALITY_CFG_WORDS];
+    enum fpl_hdr_capture_mode saved;
+    assert(fpl_hdr_quality_restore(&menu, &preference) == 0);
+    for (unsigned row = FACTORY_ROWS; row < FACTORY_ROWS + 2; ++row) {
+        const enum fpl_hdr_capture_mode wanted = fpl_hdr_quality_rows[row - FACTORY_ROWS].mode;
+        assert(fpl_hdr_quality_menu_selected(&menu, row) == 0);
+        assert(atomic_load(&preference) == wanted);
+        fpl_hdr_quality_cfg_encode(wanted, record);
+        assert(fpl_hdr_quality_cfg_decode(record, &saved) && saved == wanted);
+
+        const uint32_t original_writes = fake.writes;
+        atomic_store(&preference, saved);
+        assert(fpl_hdr_quality_init(&menu, &ops, FACTORY_ROWS, JPEG_FINE, DNG_JPEG) == 0);
+        fpl_hdr_quality_share(&menu, &shared);
+        assert(fpl_hdr_quality_restore(&menu, &preference) == 0);
+        assert(fake.visible_row == row && fake.writes == original_writes);
+        assert(fpl_hdr_shared_selection_get(&shared, fake.factory) == wanted);
+
+        fake.fail_announce_once = true;
+        assert(fpl_hdr_quality_menu_selected(&menu, fake.factory) != 0);
+        assert(atomic_load(&preference) == wanted);
+        assert(fpl_hdr_quality_menu_selected(&menu, fake.factory) == 0);
+        assert(fake.writes == original_writes);
+        assert(atomic_load(&preference) == FPL_HDR_CAPTURE_STOCK);
+        assert(fpl_hdr_quality_capture(&menu, fake.factory) == FPL_HDR_CAPTURE_STOCK);
+        fpl_hdr_quality_cfg_encode(FPL_HDR_CAPTURE_STOCK, record);
+        assert(fpl_hdr_quality_cfg_decode(record, &saved) && saved == FPL_HDR_CAPTURE_STOCK);
+    }
+    assert(fpl_hdr_quality_init(&menu, &ops, FACTORY_ROWS, JPEG_FINE, DNG_JPEG) == 0);
+    atomic_store(&preference, FPL_HDR_CAPTURE_WITH_DNG);
+    assert(fake.factory == JPEG_FINE);
+    const uint32_t original_writes = fake.writes;
+    assert(fpl_hdr_quality_restore(&menu, &preference) == 0);
+    assert(fake.visible_row == JPEG_FINE && fake.writes == original_writes);
+    assert(fpl_hdr_quality_capture(&menu, JPEG_FINE) == FPL_HDR_CAPTURE_STOCK);
+    record[4] ^= 1u;
+    assert(!fpl_hdr_quality_cfg_decode(record, &saved));
+    fpl_hdr_quality_cfg_encode((enum fpl_hdr_capture_mode)FPL_HDR_QUALITY_UNKNOWN, record);
+    assert(!fpl_hdr_quality_cfg_decode(record, &saved));
+    puts("Main/QS selection, actual shot quality, file plans, persistence, and rollback passed");
     return 0;
 }

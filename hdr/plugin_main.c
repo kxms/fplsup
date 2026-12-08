@@ -162,16 +162,11 @@ static uint32_t g_work_bytes;
 /* Per-shot state */
 static _Atomic uint32_t g_wait_admit;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
-static _Atomic(const struct fpl_hdr_quality_source *) g_quality_source;
+static const struct fpl_hdr_shared_selection *g_shared_quality;
 static _Atomic uint32_t g_shot_quality;
 static _Atomic uint32_t g_scope_frame, g_scope_task;
 static uint32_t g_shot_frame, g_shot_registry, g_shot_factory, g_expected_jpeg_bytes;
 enum { FRAME_QUALITY_WORD = 0x0c / 4, FRAME_RAW_WORD = 0x4c / 4, FRAME_REGISTRY_WORD = 0x138 / 4 };
-
-void fpl_hdr_bind_quality_source(const struct fpl_hdr_quality_source *source)
-{
-    atomic_store_explicit(&g_quality_source, source, memory_order_release);
-}
 
 static bool captured_hdr_enabled(void)
 {
@@ -346,14 +341,6 @@ static uint32_t capture_task(void)
     return ((uint32_t (*)(void))(uintptr_t)0xc0016b0cu)();
 }
 
-static bool read_scoped_quality(void *context, uintptr_t frame, uint32_t *quality)
-{
-    (void)context;
-    if (!frame || frame != g_shot_frame)
-        return false;
-    *quality = ((const volatile uint32_t *)frame)[FRAME_QUALITY_WORD];
-    return true;
-}
 #endif
 
 #ifdef FPL_HDR_PROBE_ONLY
@@ -858,8 +845,6 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
     const uint32_t frame = atomic_load_explicit(&g_scope_frame, memory_order_acquire);
     const uint32_t task = atomic_load_explicit(&g_scope_task, memory_order_relaxed);
     atomic_store_explicit(&g_scope_frame, 0u, memory_order_release);
-    const struct fpl_hdr_quality_source *bound =
-        atomic_load_explicit(&g_quality_source, memory_order_acquire);
     if (frame && task && task == capture_task()) {
         const uint32_t registry = ((const volatile uint32_t *)(uintptr_t)frame)[FRAME_REGISTRY_WORD];
         if (!(registry & 3u) && valid_ram_ptr(registry, 8u)) {
@@ -867,12 +852,12 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
             g_shot_registry = registry;
         }
     }
-    const struct fpl_hdr_quality_source source = {bound ? bound->menu : NULL, NULL, read_scoped_quality};
-    const struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(&source, g_shot_frame);
-    g_shot_factory = shot.factory_quality;
-    const uint32_t quality = shot.factory_known ? shot.factory_quality : FPL_HDR_QUALITY_UNKNOWN;
-    fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | (quality << 8) | (uint32_t)shot.mode;
-    atomic_store_explicit(&g_shot_quality, shot.mode, memory_order_release);
+    const uint32_t quality = g_shot_frame ?
+        ((const volatile uint32_t *)(uintptr_t)g_shot_frame)[FRAME_QUALITY_WORD] : FPL_HDR_QUALITY_UNKNOWN;
+    g_shot_factory = quality;
+    const enum fpl_hdr_capture_mode mode = fpl_hdr_shared_selection_get(g_shared_quality, quality);
+    fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | ((quality & 0xffu) << 8) | (uint32_t)mode;
+    atomic_store_explicit(&g_shot_quality, mode, memory_order_release);
 #endif
 }
 
@@ -1391,8 +1376,19 @@ static int plugin_quiesce(void *ctx)
 int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descriptor[4])
 {
     (void)base; (void)size; (void)descriptor;
-    if (!api || api->vtable != FPL_OWNED_TASK_API_MAGIC || api->stop_fn || api->quiesce_fn)
+    if (!api || api->stop_fn || api->quiesce_fn)
         return 0;
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC)
+        return 0;
+    const FplHdrMenuData *menu = ((const FplOwnedTaskApi *)api)->hdr_menu;
+    if (!menu || !menu->selection)
+        return 0;
+    g_shared_quality = menu->selection;
+#else
+    if (api->vtable != FPL_OWNED_TASK_API_MAGIC)
+        return 0;
+#endif
 
     g_resident = (FplOwnedTaskApi *)api;
     api->stop_ctx = (uint32_t)(uintptr_t)fpl_plugin_diag;

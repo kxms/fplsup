@@ -354,14 +354,19 @@ def display_module_report(link, path):
     identity = status(link, CMD_IDENTITY)
     if not identity[0] or identity[1] not in (2, 3, 4) or not identity[3]:
         raise RuntimeError("No active or stopped display module")
+    timing = None
     if identity[1] == 4:
         command, start = CMD_READ_MODULE, offset
+        if data[32 + offset + 128:32 + offset + 132] == b"HMT1":
+            timing = read_span(link, command, start + 128, 24)
     else:
         windows = diagnostic_windows(link)
         base, size = windows[-1]
-        if len(windows) != 4 or size != 656 or read_span(link, CMD_READ_WINDOW, base, 4) != b"ULG1":
+        if len(windows) != 4 or size not in (656, 680) or read_span(link, CMD_READ_WINDOW, base, 4) != b"ULG1":
             raise RuntimeError("This resident cannot snapshot running module diagnostics")
         command, start = CMD_READ_WINDOW, base + 132 * 4
+        if size == 680:
+            timing = read_span(link, command, start + 128, 24)
     leading = read_span(link, command, start, 36)
     config = read_span(link, command, start + 36, 12)
     details = (read_span(link, command, start + 48, 16) +
@@ -418,6 +423,10 @@ def display_module_report(link, path):
                         f"overlay-requests={masks >> 6 & 3:#x} enabled={masks >> 8 & 0x3f:#04x} "
                         f"gates={masks >> 16 & 0x3f:#04x} ")
         summary += f"input={rects[0]} output={rects[1]}"
+    if timing and timing.startswith(b"HMT1"):
+        _, loaded, first_idle, core_ready, ui_ready, active = struct.unpack("<4s5I", timing)
+        summary += (f"\nhdr-menu module-us={loaded} first-idle-us={first_idle} "
+                    f"main-qs-ready-us={core_ready} live-view-ready-us={ui_ready} gui-work-us={active}")
     if any(counts):
         total, applied, lock, snapshot, route, update, zoom = counts
         summary += (f"\nframes={total} applied={applied} lock-rejected={lock} "
@@ -435,14 +444,24 @@ def display_module_report(link, path):
     menu_states = ("not-observed", "no-arguments", "other-origin", "valid-event",
                    "deferred", "installed", "failed", "stopped")
     registration_stage = (menu_flags >> 8) & 255
-    if menu_state >= len(menu_states) or registration_stage > 9:
+    if menu_state >= len(menu_states) or registration_stage > 11:
         raise RuntimeError("Unknown native menu diagnostic state")
     menu_bits = (("prepared", 1), ("registered", 2), ("subscribed", 4),
                  ("page-installed", 8), ("fault", 16), ("gui-owner", 32),
                  ("expected-origin", 64), ("event-present", 128))
     menu_ready = ",".join(label for label, bit in menu_bits if menu_flags & bit) or "none"
     summary += f"\nnative-menu={menu_states[menu_state]} menu-steps={menu_ready}"
-    if registration_stage:
+    if registration_stage == 11:
+        summary += " hdr-icons=load-failed"
+    elif registration_stage == 10:
+        phases = ("idle", "allocate", "prepare", "preflight", "install", "ready", "live-view")
+        pages = ("Main", "QS Common", "QS STILL", "Live view")
+        waits = ("none", "cache-busy", "current-layout", "held-layout", "tree-range", "tree-referenced")
+        phase, page, wait = (menu_flags >> 16) & 15, (menu_flags >> 20) & 15, menu_flags >> 24
+        if phase >= len(phases) or page >= len(pages) or wait >= len(waits):
+            raise RuntimeError("Unknown HDR menu diagnostic state")
+        summary += f" hdr-page={pages[page]} phase={phases[phase]} wait={waits[wait]}"
+    elif registration_stage:
         stages = ("", "register", "lookup-after-register", "descriptor", "subscribe",
                   "initial-selection", "lookup", "color-resources", "color-files", "lut-card-recipe")
         summary += f" menu-registration={stages[registration_stage]} detail={menu_flags >> 16:#x}"

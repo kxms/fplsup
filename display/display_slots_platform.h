@@ -9,6 +9,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { FPL_EDITING_CUSTOM_UNSET = 0xFFFFu };
+
+static inline uint32_t fpl_display_editing_custom(uint32_t editing, uint32_t live)
+{
+    if (editing == FPL_EDITING_CUSTOM_UNSET || (editing == 0u && live < FPL_DISPLAY_SLOT_CUSTOMS))
+        return live < FPL_DISPLAY_SLOT_CUSTOMS ? live : FPL_DISPLAY_SLOT_NONE;
+    return editing < FPL_DISPLAY_SLOT_CUSTOMS ? editing : FPL_DISPLAY_SLOT_NONE;
+}
+
 struct fpl_display_slots_platform {
     struct fpl_display_slots slots;
     struct fpl_display_menu_bridge *bridge;
@@ -17,6 +26,10 @@ struct fpl_display_slots_platform {
     _Atomic bool task_active;
     _Atomic bool task_exited;
     bool task_started;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    atomic_uint hdr_preference;
+    unsigned hdr_saved, hdr_last_attempted, hdr_save_failures;
+#endif
 };
 
 bool fpl_display_slots_firmware_ok(void);

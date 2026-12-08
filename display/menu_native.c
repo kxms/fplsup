@@ -1,6 +1,7 @@
 #include "menu_native.h"
 
 #include "../hdr/capture_modes.h"
+#include "../hdr/capture_menu_pages.h"
 
 #include <stddef.h>
 
@@ -243,6 +244,8 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
         struct fpl_hdr_quality_ops ops;
         synced = quality_ops(state, &ops) &&
                  state->api.quality_sync(state->api.quality_context, &ops) == 0;
+        if (synced)
+            state->quality_pages_started = true;
     } else {
         synced = state->api.select(state->api.context, binding_control(slot), descriptor->value) != 0;
     }
@@ -255,15 +258,22 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
 
 static int start_quality_pages(struct fpl_display_menu_native *state)
 {
-    if (!state->api.quality_pages_start || state->quality_pages_installed)
+    if (!state->api.quality_pages_start || state->quality_pages_finished)
         return 0;
     /* The start step may have installed only some pages when the GUI defers. */
     state->quality_pages_started = true;
     const int result = state->api.quality_pages_start(state->api.quality_context, state->app,
                                                       state->api.pool(), state->api.pool_bytes());
-    if (result == 0)
+    if (result == FPL_HDR_PAGES_CORE_READY) {
         state->quality_pages_installed = true;
-    else if (result < 0)
+        return 1;
+    }
+    if (result == 0 || result == FPL_HDR_PAGES_VIEW_UNAVAILABLE) {
+        state->quality_pages_installed = true;
+        state->quality_pages_finished = true;
+        return 0;
+    }
+    if (result < 0)
         state->fault = 1;
     return result;
 }
@@ -306,7 +316,7 @@ int fpl_display_menu_native_start_step(struct fpl_display_menu_native *state)
             state->resource_api.owned_range, state->resource_api.read32,
             state->resource_api.read8, state->resource_api.write32,
             state->resource_api.publish, state->resource_api.unload_layout,
-            state->resource_api.release_cache,
+            state->resource_api.release_cache, NULL,
         };
         const uint32_t pool = state->api.pool();
         const uint32_t bytes = state->api.pool_bytes();
@@ -388,6 +398,7 @@ int fpl_display_menu_native_stop_step(struct fpl_display_menu_native *state)
             return result;
         state->quality_pages_started = false;
         state->quality_pages_installed = false;
+        state->quality_pages_finished = false;
     }
     if (state->installed || state->resources.installed) {
 #ifdef FPL_DISPLAY_COLOR_RESOURCES

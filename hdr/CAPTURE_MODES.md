@@ -5,7 +5,7 @@ Use the existing PR #2 gain calculation, JPEG muxer, and JPEG-based image indexi
 | Selection | Factory still capture format | Final files |
 | --- | --- | --- |
 | HDR | JPEG Fine with an in-memory sensor source | `SDIMxxxx.JPG` (Ultra HDR) |
-| HDR + DNG | DNG + JPEG Fine | `SDIMxxxx.JPG` (Ultra HDR), `SDIMxxxx.DNG` (factory RAW) |
+| DNG+H | DNG + JPEG Fine | `SDIMxxxx.JPG` (Ultra HDR), `SDIMxxxx.DNG` (factory RAW) |
 
 ## Cache and ownership
 
@@ -27,7 +27,7 @@ In HDR mode, the selected factory file plan must have no DNG encode or write job
 
 Use the proven JPEG Fine path for HDR and the existing DNG + JPEG path for HDR + DNG. Gate HDR per exposure so that selecting an ordinary factory JPEG format restores ordinary SDR capture. Verify the two file sets, normal playback and the menu switch back. A paired highlight chart still has value if RAW12 quality is in question; no further buffer lifetime probe is needed for basic routing.
 
-`capture_modes.c` implements the quality selection and readback. The two appended rows retain the order of the existing seven-choice UI resources: `HDR+DNG`, then `HDR`. The menu adapter supplies the verified factory IDs for JPEG Fine and DNG + JPEG. The normal factory rows resolve to SDR, even when one has the same factory ID as the current HDR selection. Menu publication and shot admission are separate: the image pipeline latches the route once for each exposure using its actual factory setting.
+`capture_modes.c` implements the quality selection and readback. `DNG+H` and `HDR` are the last two rows, in that order. The menu adapter supplies the verified factory IDs for JPEG Fine and DNG + JPEG. The normal factory rows resolve to SDR, even when one has the same factory ID as the current HDR selection. The image pipeline latches the route once for each exposure using its actual factory setting.
 
 The old seven-choice UI used a different runtime and set both HDR rows to DNG + JPEG. The opt-in `FPL_HDR_QUALITY_MODES` build now latches the menu route in the original HDR still callback. It keeps the factory save path when the shot's quality is unavailable or mismatched. Enabling this build requires a provider for the actual capture request quality.
 
@@ -35,9 +35,9 @@ The old seven-choice UI used a different runtime and set both HDR rows to DNG + 
 
 - The old serialized components and the current fp L UI schema have the same 18 component names and the same ordered field names and types. The corrected Main/QS layout is a usable donor; the early v0.17.1 build had seven visible rows but only five valid cursor positions.
 - The old 176,592-byte pool retains the 176,152-byte factory string prefix. Its first extension at offset 176,152 is `05`. The current Tools/LUT builder reserves that location for `LUT` when sharing the COLOR resources. The old pool cannot replace the current shared pool. Preserve the occupied prefix, append the HDR strings, and remap typed references across Main, QS Common, QS STILL and the STILL view banner.
-- Install and restore through the current GUI owner and resource lifecycle. The host-side quality selector is ready to bind; ownership, shared-pool coexistence with LUT/Tools, and actual Main/QS selection remain camera acceptance points.
+- The GUI owner installs and restores the four pages with the shared Tools and LUT string pool.
 
-`rebase_quality_pages.py` now performs the offline merge. Feed it the corrected seven-choice resource directory and an `ui-strings.resource` built for the selected Tools controls with its LUT reserve. It keeps the entire existing pool byte-for-byte, appends the HDR strings, and only rewrites schema-identified references. The optional local MAIN and page index inputs produce guarded edits for the current `color_page_edit` interface. Replay of the edits must reconstruct each replacement page byte for byte. Keep generated camera resources out of the source branch.
+`rebase_quality_pages.py` performs the offline merge. Feed it the seven-choice Main and live-view resource directory, the archived QS pages with one overlay per tile via `--qs-donor`, and the current Tools `ui-strings.resource` with its LUT reserve. Use a donor whose string pool is a prefix of the Main/live-view pool. It preserves the existing Tools pool and verifies the QS group, event, frame and image track for each tile. The optional local MAIN and page index inputs produce guarded edits for the current `color_page_edit` interface. The edits must reconstruct each replacement page byte for byte. Keep generated camera resources out of the source branch.
 
 The local all-Tools candidate keeps all 180,476 bytes of its existing pool and appends 396 bytes. The four rebuilt pages passed the existing semantic and seven-choice cursor checks. The current menu lifecycle accepts the extended pool and has a same-owner start/stop interface for the four pages. The page batch checks the resources before installation and restores them in reverse order before Tools releases the pool.
 
@@ -47,7 +47,7 @@ The menu installer has a shared Main/QS quality subscription for the private var
 
 The current menu owner now exposes a GUI-side adapter for `ST_ImageQuality`. It reuses the native app-variable publish and dispatch methods, honors the `EXCL_ImageQuality` control, and verifies the registered descriptor before publishing the shared Main/QS row. The three method signatures match the pinned fp L 3.02 image. The adapter reads the GUI setting on its owner thread.
 
-The optional display composition now allocates the four rebuilt pages from the same native allocator as the LUT pages. The 1,797,676-byte allocation stays live during UI deferrals. Stop detaches and drains the capture source, restores the four pages, then releases the allocation. The normal display build retains its existing startup path.
+The card candidate allocates one arena for Main, QS Common, QS STILL and the live-view banner through the resident's native allocator. The GUI owner checks the current and held layouts, the cache and tree references before using the native cache release and unload methods. Main and QS become usable as soon as their own pages are installed. The live-view label is attempted at the same GUI idle point and waits only if its page is still in use. The USB menu report identifies the page and phase when installation is deferred or fails. Stop clears the menu selection, restores the pages, then releases the allocation.
 
 The stock file pipeline copies the quality enum from its capture settings at `+0x30` into the save frame at `+0x0c`. The original still file creator uses the frame field to choose whether it builds the DNG and JPEG outputs. The original metadata translation table independently gives enum 0 as DNG + JPEG Fine (tag 0x12), enum 1 as DNG (0x10), and enum 2 as JPEG Fine (0x02). The optional display composition uses the verified enum values. Run `python3 hdr/audit_capture_quality.py MAIN DATA` on the pinned local images to check the evidence.
 
@@ -55,12 +55,19 @@ Five native still scopes pass both the frame's source descriptor at `+0x10` and 
 
 Five archived JPG saves match their registered main JPEG by the final scatter segment at encoded address +2 and length −2. The encoder module now requires this pair before adding the gain map. The addresses are reused across shots, so the segment comparison accompanies the frame and owner checks. Pass the archived decoded reports with `--camera-log` to verify this evidence alongside the static audit.
 
-The quality-enabled HDR component links with `hdr/build_hdr_plugin.py --quality-modes`. It needs the matching resident encoder callback and menu binding to participate in the integrated card build. Embedding the current Tools page, expanded pool and guarded quality-page deltas together would take 559,024 bytes before executable code, beyond the current 524,288-byte display module limit. The integrated build still needs separate placement for the menu data and a resident binding for the menu selection. The HDR component by itself is not a menu test package.
+The card build places `quality-pages.hqr` and the HDR image pack in a read-only section of the resident image. The display module retains the extended string pool and reads the guarded edits from that section. QS and live view reference the new labels through their native image tracks. The GUI owner loads the four images once, and their resident backing remains available if the display module is stopped. The resident also owns the atomic mode and factory quality value shared between the display and HDR components. The capture callback reads it against the verified save frame and latches it for that exposure.
 
-## First hardware acceptance
+Build the display component with `--hdr-menu-assets` and `--hdr-menu-main`, and build HDR with `hdr/build_hdr_plugin.py --quality-modes`. Build the four images with `hdr/build_quality_icons.py` using the pinned fpSup UI tools. Pass the modules, `--hdr-menu-asset` and `--hdr-menu-icons` to `usb/build_card.py`. The card manifest records the resources and both module hashes. The live-view label can wait for a native page refresh.
 
-Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS and the view banner agree, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select HDR+DNG from QS, check the Main and view labels, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. Exercise the neighboring factory Fine row and check that it saves an ordinary JPEG. Check that the existing Tools and COLOR menus still open and respond with LUT installed.
+The display settings worker saves a confirmed HDR or DNG+H choice in a small versioned
+SD record, `FPLHDR.CFG`. The ordinary quality choices save the stock value. At boot the
+GUI restores the saved HDR row only when the original camera setting has the corresponding
+file plan. The record is separate from the existing custom-display settings and LUT files.
+
+## Hardware verification
+
+Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS agrees, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select DNG+H from QS, check Main, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. With the same card, verify that COLOR opens and the selected LUT remains active.
 
 ## JPEG compatibility follow-up
 
-After first acceptance, check Normal and Basic through the original JPEG capture path with size held fixed. With quality held at Fine, check 6.2K and 4.8K and compare the image and embedded map dimensions. Check each file for a decodable gain map, matched highlight geometry and the expected file count. Keep normal camera size and compression controls intact. The 2384 × 1584 requirement applies to 61 MP; the original algorithm derives the grid from the actual image size in other modes.
+The current HDR capture mode is limited to 61 MP Fine. The remaining resolutions, JPEG quality levels and feature combinations need separate verification. Compare the image and embedded map dimensions at 6.2K and 4.8K before enabling them. Check each file for a decodable gain map, matched highlight geometry and the expected file count. Keep normal camera size and compression controls intact. The 2384 × 1584 requirement applies to 61 MP; the original algorithm derives the grid from the actual image size in other modes.

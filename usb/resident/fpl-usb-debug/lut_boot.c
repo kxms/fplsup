@@ -98,6 +98,11 @@ int fpl_lut_boot_pending(uint32_t core)
     return atomic_load_explicit(&boot_phase, memory_order_acquire) == BOOT_GUI_PENDING && core == owner_core;
 }
 
+int fpl_lut_boot_active(void)
+{
+    return atomic_load_explicit(&boot_phase, memory_order_acquire) == BOOT_ACTIVE;
+}
+
 int fpl_lut_boot_finished(void)
 {
     return fpl_lut_boot_mode == BOOT_DISABLED ||

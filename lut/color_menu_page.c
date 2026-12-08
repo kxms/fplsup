@@ -15,8 +15,24 @@ static bool matches(const uint8_t *left, const uint8_t *right, size_t bytes)
 
 static void copy_bytes(uint8_t *target, const uint8_t *source, size_t bytes)
 {
-    for (size_t i = 0; i < bytes; ++i)
-        target[i] = source[i];
+    while (bytes && ((uintptr_t)target & 3u)) {
+        *target++ = *source++;
+        --bytes;
+    }
+    if (!((uintptr_t)source & 3u)) {
+        while (bytes >= sizeof(uint32_t)) {
+            uint32_t word;
+            __builtin_memcpy(&word, __builtin_assume_aligned(source, 4), sizeof word);
+            __builtin_memcpy(__builtin_assume_aligned(target, 4), &word, sizeof word);
+            source += sizeof word;
+            target += sizeof word;
+            bytes -= sizeof word;
+        }
+    }
+    while (bytes) {
+        *target++ = *source++;
+        --bytes;
+    }
 }
 
 static bool separate_buffer(const uint8_t *target, size_t bytes)

@@ -11,7 +11,11 @@ enum fpl_hdr_capture_mode {
     FPL_HDR_CAPTURE_JPEG = 2,
 };
 
-enum { FPL_HDR_QUALITY_DIAG_TAG = 0x48510000u, FPL_HDR_QUALITY_UNKNOWN = 0xffu };
+enum {
+    FPL_HDR_QUALITY_DIAG_TAG = 0x48510000u,
+    FPL_HDR_QUALITY_UNKNOWN = 0xffu,
+    FPL_HDR_QUALITY_CFG_WORDS = 5u,
+};
 
 struct fpl_hdr_quality_row {
     const char *label;
@@ -30,12 +34,20 @@ struct fpl_hdr_quality_ops {
     int (*publish_row)(void *context, uint32_t row);
 };
 
+/* Resident-owned value. Neither plugin retains storage from the other. */
+struct fpl_hdr_shared_selection {
+    atomic_uint value;
+};
+
 struct fpl_hdr_quality {
     struct fpl_hdr_quality_ops ops;
     uint32_t factory_count;
     uint32_t jpeg_fine;
     uint32_t dng_jpeg;
     atomic_uint selection;
+    struct fpl_hdr_shared_selection *shared;
+    /* GUI publishes confirmed choices here for the SD settings worker. */
+    atomic_uint *preference;
 };
 
 /* Factory IDs come from a verified menu adapter. Init, select and sync are
@@ -44,6 +56,13 @@ int fpl_hdr_quality_init(struct fpl_hdr_quality *, const struct fpl_hdr_quality_
                          uint32_t factory_count, uint32_t jpeg_fine, uint32_t dng_jpeg);
 int fpl_hdr_quality_select(struct fpl_hdr_quality *, uint32_t row);
 int fpl_hdr_quality_sync(struct fpl_hdr_quality *);
+int fpl_hdr_quality_restore(struct fpl_hdr_quality *, atomic_uint *preference);
+void fpl_hdr_quality_cfg_encode(enum fpl_hdr_capture_mode, uint32_t words[FPL_HDR_QUALITY_CFG_WORDS]);
+bool fpl_hdr_quality_cfg_decode(const uint32_t words[FPL_HDR_QUALITY_CFG_WORDS],
+                                enum fpl_hdr_capture_mode *mode);
+void fpl_hdr_quality_share(struct fpl_hdr_quality *, struct fpl_hdr_shared_selection *);
+enum fpl_hdr_capture_mode fpl_hdr_shared_selection_get(const struct fpl_hdr_shared_selection *,
+                                                       uint32_t factory_quality);
 
 /* Main and QS both refer to fpl_hdr_quality_menu_key. The GUI owner registers
  * a resident copy of that name, then uses this callback for both pages. */
@@ -70,11 +89,5 @@ struct fpl_hdr_shot_quality {
 
 struct fpl_hdr_shot_quality fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *,
                                                     uintptr_t capture_request);
-
-/* Optional menu build: the composition owner supplies a stable source before
- * enabling menu capture. Keep it live until all HDR callbacks are quiescent. */
-#ifdef FPL_HDR_QUALITY_MODES
-void fpl_hdr_bind_quality_source(const struct fpl_hdr_quality_source *);
-#endif
 
 #endif

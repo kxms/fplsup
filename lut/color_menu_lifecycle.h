@@ -15,6 +15,8 @@ struct fpl_lut_color_resource_api {
     void (*publish)(void *context);
     int (*unload_layout)(void *context, uint32_t layout);
     int (*release_cache)(void *context);
+    /* Optional bulk comparison for validated, word-aligned pool ranges. */
+    bool (*pool_prefix_matches)(void *context, uint32_t pool, uint32_t stock, uint32_t bytes);
 };
 
 struct fpl_lut_color_resources {
@@ -23,8 +25,14 @@ struct fpl_lut_color_resources {
     uint32_t stock_offset, stock_pool, stock_pool_bytes;
     uint32_t replacement_page, replacement_pool, replacement_pool_bytes;
     uint32_t installed, fault;
-    bool shared_pool;
+    bool shared_pool, pool_prefix_verified;
+    uint8_t wait_reason;
     const struct fpl_lut_resource_page *resource;
+};
+
+enum fpl_lut_page_wait_reason {
+    FPL_LUT_PAGE_READY, FPL_LUT_PAGE_CACHE_BUSY, FPL_LUT_PAGE_CURRENT,
+    FPL_LUT_PAGE_HELD, FPL_LUT_PAGE_TREE_RANGE, FPL_LUT_PAGE_TREE_REFERENCED,
 };
 
 /* Exact byte count of the pool already owned and published by the Tools menu.
@@ -58,11 +66,14 @@ bool fpl_lut_resources_prepare_page(struct fpl_lut_color_resources *state,
                                     uint32_t pool_bytes,
                                     const struct fpl_lut_resource_page *resource);
 
+/* verified_pool may refer to an earlier successful prepare using the same
+ * immutable owner-published pool, with the same base, size and GUI app. */
 bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
                                               const struct fpl_lut_color_resource_api *api,
                                               uint32_t app, uint32_t page, uint32_t pool,
                                               const struct fpl_lut_shared_pool_profile *profile,
-                                              const struct fpl_lut_resource_page *resource);
+                                              const struct fpl_lut_resource_page *resource,
+                                              const struct fpl_lut_color_resources *verified_pool);
 
 /* Return 0 when ready/completed, 1 while the native UI still owns the page,
  * and -1 on an identity or cleanup failure. All calls require GUI ownership. */

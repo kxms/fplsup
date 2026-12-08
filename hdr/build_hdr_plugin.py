@@ -88,7 +88,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
     # 1. Soft-float hook & runtime sources
     plugin_flags = SOFT_FLAGS + (("-DFPL_HDR_PROBE_ONLY",) if probe_only else ())
     if quality_modes:
-        plugin_flags += ("-DFPL_HDR_QUALITY_MODES",)
+        plugin_flags += ("-DFPL_HDR_QUALITY_MODES", "-DFPL_RESIDENT_DISPLAY_HOOKS")
         for src in ("capture_modes.c", "capture_identity.c"):
             obj = obj_dir / (Path(src).stem + ".o")
             subprocess.run([compiler, *SOFT_FLAGS, "-c", str(hdr_dir / src),

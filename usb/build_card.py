@@ -291,7 +291,7 @@ def read_lut_boot_files(services, runtime, library, colshare, home_card, manager
 def build(firmware_path, output, compiler="clang", display_hooks=False, color_hooks=False, fpsup=None,
           icon_state=None, color_tile=None, *, lut_offline=None, lut_boot_preflight=False,
           lut_boot_trial=False, lut_boot_full_trial=False, instant_start=False, settings_fast_start=False,
-          release_profile=False, display_boot=None, hdr_boot=None):
+          release_profile=False, display_boot=None, hdr_boot=None, hdr_menu_asset=None, hdr_menu_icons=None):
     if sum((lut_boot_preflight, lut_boot_trial, lut_boot_full_trial)) > 1:
         raise ValueError("Choose only one LUT boot mode")
     lut_autostart = lut_boot_trial or lut_boot_full_trial
@@ -299,6 +299,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                        "settings-fast" if settings_fast_start else None)
     if (lut_boot_preflight or lut_autostart) and lut_offline is None:
         raise ValueError("LUT boot preflight and trial require the offline LUT resources")
+    if hdr_menu_asset and not (release_profile and display_hooks and display_boot and hdr_boot):
+        raise ValueError("HDR menu data requires the display and HDR boot components")
     if output.exists():
         raise ValueError("Choose a new output directory")
     firmware = firmware_path.read_bytes()
@@ -329,7 +331,9 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                   include_test_worker=not release_profile,
                                   display_boot_image=display_boot.read_bytes() if display_boot else None,
                                   hdr_boot_image=hdr_boot.read_bytes() if hdr_boot else None,
-                                  firmware=firmware)
+                                  firmware=firmware,
+                                  hdr_menu_asset=hdr_menu_asset.read_bytes() if hdr_menu_asset else None,
+                                  hdr_menu_icons=hdr_menu_icons.read_bytes() if hdr_menu_icons else None)
         owned = (stage / "resident-build/resident-owned.bin").read_bytes()
         files, recovery, layout = make_card(firmware, owned, shared, compiler, display_hooks, color_hooks,
                                            bool(fpsup), instant_start=instant_start,
@@ -374,6 +378,12 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                 "hdr/uhdr_jpeg_enc.c", "hdr/uhdr_jpeg_enc.h", "hdr/uhdr_math.h",
                 "hdr/uhdr_mux.c", "hdr/uhdr_mux.h", "hdr/vfp_trampoline.S",
                 "hdr/build_hdr_plugin.py")
+        if hdr_menu_asset:
+            source_paths += ("display/hdr_quality_profile.h", "display/menu_native.c",
+                             "hdr/capture_menu_asset.c", "hdr/capture_menu_asset.h",
+                             "hdr/capture_menu_pages.c", "hdr/capture_menu_pages.h",
+                             "hdr/capture_modes.c", "hdr/capture_modes.h", "hdr/rebase_quality_pages.py",
+                             "hdr/build_quality_icons.py")
         source_hashes = {name: sha256((source / name).read_bytes()).hexdigest()
                          for name in source_paths}
         # Include every resident input that came directly from this checkout,
@@ -399,6 +409,9 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             receipt["resident_image"]["display_boot_sha256"] = resident["display_boot_sha256"]
         if hdr_boot:
             receipt["resident_image"]["hdr_boot_sha256"] = resident["hdr_boot_sha256"]
+        if hdr_menu_asset:
+            receipt["resident_image"]["hdr_menu_asset_sha256"] = resident["hdr_menu_asset_sha256"]
+            receipt["resident_image"]["hdr_menu_icons_sha256"] = resident["hdr_menu_icons_sha256"]
         if lut_files:
             receipt["lut_boot"] = {**resident["lut_loader_services"], **lut_runtime}
         component = {"id": "usb-resident-source-offline", "version": resident["version"],
@@ -428,6 +441,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             metadata["color_file_view_source_sha256"] = resident["source_sha256"]["aux/fv_handler.S"]
         if lut_files:
             metadata["lut_boot"] = receipt["lut_boot"]
+        if hdr_menu_asset:
+            metadata["hdr_menu_asset_sha256"] = resident["hdr_menu_asset_sha256"]
         (stage / "card-build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         shutil.copytree(stage, output)
     return metadata
@@ -449,6 +464,10 @@ def main():
                         help="Embed a display module to load automatically at boot in the release profile")
     parser.add_argument("--hdr-boot", type=Path, metavar="FPM",
                         help="Embed an Ultra HDR module to load automatically at boot in the release profile")
+    parser.add_argument("--hdr-menu-asset", type=Path, metavar="HQR",
+                        help="Bundle the standalone HDR quality resource alongside the boot components")
+    parser.add_argument("--hdr-menu-icons", type=Path, metavar="NBR",
+                        help="Bundle the native HDR quality labels in resident storage")
     parser.add_argument("--color-hooks", action="store_true",
                         help="Record COLOR, YGAM and CKNEE originals for recovery; requires --display-hooks")
     parser.add_argument("--fpsup-file-views", type=Path, metavar="FPSUP",
@@ -474,7 +493,8 @@ def main():
                         lut_boot_trial=args.lut_boot_trial, lut_boot_full_trial=args.lut_boot_full_trial,
                         instant_start=args.instant_start, settings_fast_start=args.settings_fast_start,
                         release_profile=args.release_profile, display_boot=args.display_boot,
-                        hdr_boot=args.hdr_boot)
+                        hdr_boot=args.hdr_boot, hdr_menu_asset=args.hdr_menu_asset,
+                        hdr_menu_icons=args.hdr_menu_icons)
     except (OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB card: {exc}\n")
     print("Built standard.zip and fast.zip")

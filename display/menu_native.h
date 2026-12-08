@@ -50,7 +50,7 @@ struct fpl_display_menu_native {
     uint32_t foreign_subscriptions;
     uint32_t prepared, registered, subscribed, installed, stopping, fault;
     uint32_t registration_detail;
-    bool quality_pages_started, quality_pages_installed;
+    bool quality_pages_started, quality_pages_installed, quality_pages_finished;
 };
 
 void fpl_display_menu_native_init(struct fpl_display_menu_native *,

@@ -1,4 +1,7 @@
 #include "display_slots_platform.h"
+#ifdef FPL_DISPLAY_HDR_QUALITY
+#include "../hdr/capture_modes.h"
+#endif
 
 enum {
     FPL_SETTINGS_OBJECT_FN = 0xC0055120u,
@@ -26,6 +29,11 @@ enum {
 };
 
 static const char cfg_path[] = "\\FPLDISP.CFG";
+#ifdef FPL_DISPLAY_HDR_QUALITY
+static const char hdr_cfg_path[] = "\\FPLHDR.CFG";
+_Static_assert((unsigned)FPL_HDR_QUALITY_CFG_WORDS == (unsigned)FPL_DISPLAY_CFG_WORDS,
+               "HDR preferences must fit the shared SD settings I/O");
+#endif
 static _Alignas(8) uint32_t cfg_file_obj[64];
 static _Alignas(8) uint32_t cfg_io_buf[FPL_DISPLAY_CFG_WORDS];
 static uint32_t cfg_io_got;
@@ -84,11 +92,24 @@ static uint32_t platform_read_live_custom(void *context)
 
 static uint32_t platform_read_editing_custom(void *context)
 {
-    (void)context;
-    if (read_u32(FPL_EDITING_VTABLE_AT) != FPL_EDITING_VTABLE)
+    const struct fpl_display_slots_platform *platform = context;
+    if (!platform || !platform->native_menu)
         return FPL_DISPLAY_SLOT_NONE;
-    const uint32_t editing = read_u32(FPL_EDITING_CUSTOM_ADDR);
-    return editing < FPL_DISPLAY_SLOT_CUSTOMS ? editing : FPL_DISPLAY_SLOT_NONE;
+    const struct fpl_display_menu_native *menu = platform->native_menu;
+    /* The stock handler survives page exits. Only accept a selection while
+     * the installed Tools page owns the controls. */
+    if (!menu->installed || menu->stopping || menu->fault || !menu->app ||
+        !menu->resources.layout || read_u32(menu->app + 0x84cu) != menu->resources.layout)
+        return FPL_DISPLAY_SLOT_NONE;
+
+    const uint32_t editing = read_u32(FPL_EDITING_VTABLE_AT) == FPL_EDITING_VTABLE
+        ? read_u32(FPL_EDITING_CUSTOM_ADDR) : FPL_EDITING_CUSTOM_UNSET;
+    /* The shared Tools page can open before the handler fills its index.
+     * The handler initializes it to 0xffff. Zero also occurs on this page
+     * when the current DISP slot belongs to a different custom. */
+    const uint32_t live = editing == FPL_EDITING_CUSTOM_UNSET || editing == 0u
+        ? platform_read_live_custom(context) : FPL_DISPLAY_SLOT_NONE;
+    return fpl_display_editing_custom(editing, live);
 }
 
 static bool platform_is_recording(void *context)
@@ -174,7 +195,7 @@ static bool platform_publish_live(void *context, const struct fpl_display_menu_s
     return platform && platform->bridge && fpl_display_menu_bridge_publish(platform->bridge, settings);
 }
 
-static bool platform_cfg_io(uint32_t words[FPL_DISPLAY_CFG_WORDS], bool writing)
+static bool platform_cfg_io(const char *path, uint32_t words[FPL_DISPLAY_CFG_WORDS], bool writing)
 {
     const uintptr_t manager = ((uintptr_t (*)(void))(uintptr_t)FPL_FILE_MGR_FN)();
     if (!manager)
@@ -195,7 +216,7 @@ static bool platform_cfg_io(uint32_t words[FPL_DISPLAY_CFG_WORDS], bool writing)
     ((void (*)(void *, uintptr_t))(uintptr_t)FPL_FILE_CTOR_FN)(cfg_file_obj, volume);
     const uint32_t bytes = FPL_DISPLAY_CFG_WORDS * sizeof(uint32_t);
     uint32_t ok = ((uint32_t (*)(void *, const char *, uint32_t))(uintptr_t)FPL_FILE_OPEN_FN)(
-        cfg_file_obj, cfg_path, writing ? 7u : 1u);
+        cfg_file_obj, path, writing ? 7u : 1u);
     if (ok) {
         if (writing) {
             ok = ((uint32_t (*)(void *, const void *, uint32_t))(uintptr_t)FPL_FILE_WRITE_FN)(
@@ -217,7 +238,7 @@ static bool platform_cfg_io(uint32_t words[FPL_DISPLAY_CFG_WORDS], bool writing)
 static bool platform_read_config(void *context, uint32_t words[FPL_DISPLAY_CFG_WORDS])
 {
     (void)context;
-    return words && platform_cfg_io(words, false);
+    return words && platform_cfg_io(cfg_path, words, false);
 }
 
 static bool platform_write_config(void *context, const uint32_t words[FPL_DISPLAY_CFG_WORDS])
@@ -228,8 +249,47 @@ static bool platform_write_config(void *context, const uint32_t words[FPL_DISPLA
     uint32_t copy[FPL_DISPLAY_CFG_WORDS];
     for (unsigned i = 0; i < FPL_DISPLAY_CFG_WORDS; ++i)
         copy[i] = words[i];
-    return platform_cfg_io(copy, true);
+    return platform_cfg_io(cfg_path, copy, true);
 }
+
+#ifdef FPL_DISPLAY_HDR_QUALITY
+static void load_hdr_preference(struct fpl_display_slots_platform *platform)
+{
+    uint32_t words[FPL_HDR_QUALITY_CFG_WORDS];
+    enum fpl_hdr_capture_mode mode = FPL_HDR_CAPTURE_STOCK;
+    if (platform_cfg_io(hdr_cfg_path, words, false))
+        (void)fpl_hdr_quality_cfg_decode(words, &mode);
+    platform->hdr_saved = mode;
+    atomic_store_explicit(&platform->hdr_preference, mode, memory_order_release);
+}
+
+static void save_hdr_preference(struct fpl_display_slots_platform *platform)
+{
+    const unsigned wanted = atomic_load_explicit(&platform->hdr_preference, memory_order_acquire);
+    if (wanted > FPL_HDR_CAPTURE_JPEG || wanted == platform->hdr_saved)
+        return;
+    if (wanted != platform->hdr_last_attempted) {
+        platform->hdr_last_attempted = wanted;
+        platform->hdr_save_failures = 0u;
+    }
+    if (platform->hdr_save_failures >= FPL_DISPLAY_SAVE_MAX_FAILURES ||
+        platform_is_recording(platform))
+        return;
+
+    uint32_t words[FPL_HDR_QUALITY_CFG_WORDS];
+    enum fpl_hdr_capture_mode readback;
+    fpl_hdr_quality_cfg_encode((enum fpl_hdr_capture_mode)wanted, words);
+    if (platform_cfg_io(hdr_cfg_path, words, true) &&
+        platform_cfg_io(hdr_cfg_path, words, false) &&
+        fpl_hdr_quality_cfg_decode(words, &readback) && readback == wanted) {
+        platform->hdr_saved = wanted;
+        platform->hdr_save_failures = 0u;
+    } else {
+        platform->hdr_saved = FPL_HDR_QUALITY_UNKNOWN;
+        ++platform->hdr_save_failures;
+    }
+}
+#endif
 
 static void platform_request_relayout(void *context)
 {
@@ -256,6 +316,9 @@ void fpl_display_slots_platform_init(struct fpl_display_slots_platform *platform
     platform->stopping = stopping;
     atomic_init(&platform->task_active, false);
     atomic_init(&platform->task_exited, false);
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    atomic_init(&platform->hdr_preference, FPL_HDR_QUALITY_UNKNOWN);
+#endif
     const struct fpl_display_slots_ops ops = {
         .context = platform,
         .read_set = platform_read_set,
@@ -278,6 +341,9 @@ void fpl_display_slots_task_entry(void *context)
     struct fpl_display_slots_platform *platform = context;
     if (!platform || !platform->stopping || !fpl_display_slots_firmware_ok()) {
         if (platform) {
+#ifdef FPL_DISPLAY_HDR_QUALITY
+            atomic_store_explicit(&platform->hdr_preference, FPL_HDR_CAPTURE_STOCK, memory_order_release);
+#endif
             atomic_store_explicit(&platform->task_active, false, memory_order_release);
             atomic_store_explicit(&platform->task_exited, true, memory_order_release);
         }
@@ -285,11 +351,20 @@ void fpl_display_slots_task_entry(void *context)
         for (;;)
             ((int (*)(uint32_t))(uintptr_t)FPL_TASK_DELAY_FN)(100u);
     }
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    load_hdr_preference(platform);
+#endif
     (void)fpl_display_slots_load(&platform->slots);
     while (!atomic_load_explicit(platform->stopping, memory_order_acquire)) {
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        save_hdr_preference(platform);
+#endif
         fpl_display_slots_poll(&platform->slots);
         (void)((int (*)(uint32_t))(uintptr_t)FPL_TASK_DELAY_FN)(25u);
     }
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    save_hdr_preference(platform);
+#endif
     atomic_store_explicit(&platform->task_exited, true, memory_order_release);
     ((void (*)(void))(uintptr_t)FPL_TASK_EXIT_FN)();
     for (;;)
