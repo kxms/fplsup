@@ -182,7 +182,7 @@ static bool setup_native_menu(void *base, uint32_t size)
 {
 #ifdef FPL_DISPLAY_HDR_QUALITY
     const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
-    if (!profile->resident_name || !profile->pages || !profile->get_capture_quality ||
+    if (!profile->resident_name || !profile->pages ||
         !profile->bind_capture_source || !profile->page_bytes || profile->page_bytes > 0x300000u ||
         profile->pool.bytes != menu_pool_bytes() || quality_storage.address || quality_bound)
         return false;
@@ -192,8 +192,7 @@ static bool setup_native_menu(void *base, uint32_t size)
     quality_storage = (struct fpl_hdr_page_storage){
         .allocate = allocate_quality_pages, .release = release_quality_pages, .bytes = profile->page_bytes,
     };
-    quality_source = (struct fpl_hdr_quality_source){&quality_menu, profile->capture_context,
-                                                     profile->get_capture_quality};
+    quality_source = (struct fpl_hdr_quality_source){.menu = &quality_menu};
 #endif
     const struct fpl_display_menu_resource_api resource_api = {
         &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,

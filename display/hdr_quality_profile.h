@@ -15,7 +15,6 @@ struct fpl_display_hdr_quality_profile {
     struct fpl_lut_shared_pool_profile pool;
     uint32_t page_bytes;
     void *capture_context;
-    bool (*get_capture_quality)(void *, uintptr_t capture_request, uint32_t *);
     /* Zero means published, or detached and drained when source is null. */
     int (*bind_capture_source)(void *, const struct fpl_hdr_quality_source *);
 };

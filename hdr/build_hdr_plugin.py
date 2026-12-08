@@ -77,7 +77,8 @@ def check_no_aeabi_float_or_div(obj_path: Path, nm_bin: str) -> None:
         raise ValueError(f"{obj_path.name} has forbidden undefined helpers: {bad}")
 
 
-def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_bin: str) -> dict:
+def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_bin: str,
+                  quality_modes: bool = False) -> dict:
     hdr_dir = Path(__file__).resolve().parent
     obj_dir = out_dir / f"obj_{name}"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -86,6 +87,14 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
 
     # 1. Soft-float hook & runtime sources
     plugin_flags = SOFT_FLAGS + (("-DFPL_HDR_PROBE_ONLY",) if probe_only else ())
+    if quality_modes:
+        plugin_flags += ("-DFPL_HDR_QUALITY_MODES",)
+        for src in ("capture_modes.c", "capture_identity.c"):
+            obj = obj_dir / (Path(src).stem + ".o")
+            subprocess.run([compiler, *SOFT_FLAGS, "-c", str(hdr_dir / src),
+                            "-o", str(obj)], check=True)
+            check_no_aeabi_float_or_div(obj, nm_bin)
+            objects.append(obj)
     plugin_obj = obj_dir / "plugin_main.o"
     subprocess.run([compiler, *plugin_flags, "-c", str(hdr_dir / "plugin_main.c"),
                     "-o", str(plugin_obj)], check=True)
@@ -146,6 +155,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
         "entry": hex(entry),
         "diag": hex(diag),
         "sha256": sha256(payload).hexdigest(),
+        "quality_modes": quality_modes,
     }
 
 
@@ -154,11 +164,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "build")
     parser.add_argument("--compiler", default="clang")
     parser.add_argument("--nm", default="/opt/homebrew/opt/llvm/bin/llvm-nm")
+    parser.add_argument("--quality-modes", action="store_true",
+                        help="Build the full HDR module for a resident with the quality menu binding")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
     probe = build_variant("fpl_hdr_probe", args.out, True, args.compiler, args.nm)
-    full = build_variant("fpl_hdr", args.out, False, args.compiler, args.nm)
+    full = build_variant("fpl_hdr", args.out, False, args.compiler, args.nm, args.quality_modes)
     print(json.dumps({"probe": probe, "uhdr": full}, indent=2))
 
 

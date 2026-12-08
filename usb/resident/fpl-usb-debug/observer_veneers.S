@@ -167,6 +167,7 @@ fpl_resident_encoder_entry:
     mrs r5, apsr
     mov r1, r0
     mov r0, r4
+    add r2, sp, #32    @ Native encoder stack before saving the observer registers.
     mov r4,sp
     bic sp,sp,#7
     bl fpl_resident_encoder_callback

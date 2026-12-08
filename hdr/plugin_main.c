@@ -10,6 +10,7 @@
 #include "uhdr_math.h"
 #include "uhdr_mux.h"
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+#include "capture_identity.h"
 #include "capture_modes.h"
 #endif
 
@@ -163,6 +164,9 @@ static _Atomic uint32_t g_wait_admit;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
 static _Atomic(const struct fpl_hdr_quality_source *) g_quality_source;
 static _Atomic uint32_t g_shot_quality;
+static _Atomic uint32_t g_scope_frame, g_scope_task;
+static uint32_t g_shot_frame, g_shot_registry, g_shot_factory, g_expected_jpeg_bytes;
+enum { FRAME_QUALITY_WORD = 0x0c / 4, FRAME_RAW_WORD = 0x4c / 4, FRAME_REGISTRY_WORD = 0x138 / 4 };
 
 void fpl_hdr_bind_quality_source(const struct fpl_hdr_quality_source *source)
 {
@@ -336,6 +340,22 @@ static bool valid_ram_ptr(uint32_t addr, uint32_t min_bytes)
            addr - 0xc3000000u <= 0x05000000u - min_bytes;
 }
 
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+static uint32_t capture_task(void)
+{
+    return ((uint32_t (*)(void))(uintptr_t)0xc0016b0cu)();
+}
+
+static bool read_scoped_quality(void *context, uintptr_t frame, uint32_t *quality)
+{
+    (void)context;
+    if (!frame || frame != g_shot_frame)
+        return false;
+    *quality = ((const volatile uint32_t *)frame)[FRAME_QUALITY_WORD];
+    return true;
+}
+#endif
+
 #ifdef FPL_HDR_PROBE_ONLY
 static void probe_log(uint32_t tag, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
@@ -372,6 +392,7 @@ static void reset_shot_state(void)
 {
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
     atomic_store_explicit(&g_shot_quality, FPL_HDR_CAPTURE_STOCK, memory_order_release);
+    g_shot_frame = g_shot_registry = g_shot_factory = g_expected_jpeg_bytes = 0u;
 #endif
 #ifdef FPL_HDR_PROBE_ONLY
     g_pending_armed = 0u;
@@ -663,9 +684,9 @@ static void run_encoder_gainmap(uint32_t yuv_cpu, uint32_t total_w, uint32_t tot
 }
 #endif
 
-static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t unused)
+static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stack)
 {
-    (void)unused;
+    (void)native_stack;
     fpl_plugin_diag[9]++;
     if (g_stopping || r0_status != 0u || !valid_ram_ptr(r4_obj, 0x28u))
         return;
@@ -711,6 +732,22 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t unused)
 #else
     if (g_hdr_active && !g_hdr_ready && g_work_buf && g_gm_jpg_buf &&
         valid_dram_ptr(yuv_cpu, 64u) && total_w >= 160u && total_h >= 120u) {
+#ifdef FPL_HDR_QUALITY_MODES
+        if ((native_stack & 3u) || !valid_ram_ptr(native_stack, 84u))
+            return;
+        const volatile uint32_t *stack = (const volatile uint32_t *)(uintptr_t)native_stack;
+        const volatile uint32_t *registry = (const volatile uint32_t *)(uintptr_t)g_shot_registry;
+        const uint32_t encoded_bytes = stack[1];
+        const uint32_t manager = stack[15];
+        /* The stock manager calls the encoder from this one verified site.
+         * The caller's saved r4 and lr follow the 60-byte encoder stack. */
+        if (!registry || !g_hires_active || total_w != g_full_w || total_h != g_full_h ||
+            encoded_bytes <= 2u || !valid_dram_ptr(jpeg_buf, encoded_bytes) ||
+            stack[20] != 0xc0424af8u || !manager ||
+            (manager != registry[0] && manager != registry[1]))
+            return;
+        g_expected_jpeg_bytes = encoded_bytes;
+#endif
         if (g_hires_active && total_w == g_full_w && total_h == g_full_h) {
             g_expected_jpeg_buf = jpeg_buf;
             uint32_t hw_w = g_hires_w;
@@ -799,6 +836,14 @@ static int cb_scope(uint32_t a, uint32_t b, uint32_t lr, uint32_t sp_ptr)
     (void)a; (void)b; (void)lr; (void)sp_ptr;
     fpl_plugin_diag[3]++;
     probe_log(1u, a, b, lr, 0u);
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    uint32_t frame = fpl_hdr_frame_at_scope(lr, b);
+    if (!valid_ram_ptr(frame, 0x13cu) || (a & 3u) || !valid_ram_ptr(a, 8u) ||
+        ((const volatile uint32_t *)(uintptr_t)frame)[FRAME_REGISTRY_WORD] != a)
+        frame = 0;
+    atomic_store_explicit(&g_scope_task, frame ? capture_task() : 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_scope_frame, frame, memory_order_release);
+#endif
     atomic_store_explicit(&g_wait_admit, 1u, memory_order_release);
     return 1;
 }
@@ -810,9 +855,21 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
     probe_log(2u, a, b, lr, r4);
     reset_shot_state();
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
-    const struct fpl_hdr_quality_source *source =
+    const uint32_t frame = atomic_load_explicit(&g_scope_frame, memory_order_acquire);
+    const uint32_t task = atomic_load_explicit(&g_scope_task, memory_order_relaxed);
+    atomic_store_explicit(&g_scope_frame, 0u, memory_order_release);
+    const struct fpl_hdr_quality_source *bound =
         atomic_load_explicit(&g_quality_source, memory_order_acquire);
-    const struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(source, a);
+    if (frame && task && task == capture_task()) {
+        const uint32_t registry = ((const volatile uint32_t *)(uintptr_t)frame)[FRAME_REGISTRY_WORD];
+        if (!(registry & 3u) && valid_ram_ptr(registry, 8u)) {
+            g_shot_frame = frame;
+            g_shot_registry = registry;
+        }
+    }
+    const struct fpl_hdr_quality_source source = {bound ? bound->menu : NULL, NULL, read_scoped_quality};
+    const struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(&source, g_shot_frame);
+    g_shot_factory = shot.factory_quality;
     const uint32_t quality = shot.factory_known ? shot.factory_quality : FPL_HDR_QUALITY_UNKNOWN;
     fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | (quality << 8) | (uint32_t)shot.mode;
     atomic_store_explicit(&g_shot_quality, shot.mode, memory_order_release);
@@ -851,6 +908,14 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
 #endif
 
     uint32_t fname_addr = *(const volatile uint32_t *)(uintptr_t)save_obj;
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    const uint32_t frame = fpl_hdr_frame_at_jpeg_writer(caller, fname_addr);
+    if (!frame || frame != g_shot_frame || !g_hdr_ready)
+        return fpl_hdr_writer_original(save_obj, arg1);
+    const volatile uint32_t *saved = (const volatile uint32_t *)(uintptr_t)frame;
+    if (saved[FRAME_REGISTRY_WORD] != g_shot_registry || saved[FRAME_QUALITY_WORD] != g_shot_factory)
+        return fpl_hdr_writer_original(save_obj, arg1);
+#endif
     const char *fname = valid_ram_ptr(fname_addr, 4u) ? (const char *)(uintptr_t)fname_addr : NULL;
     struct sg_node *volatile *sg_head_ptr = (struct sg_node *volatile *)(uintptr_t)(save_obj + 0x8cu);
     struct sg_node *orig_head = *sg_head_ptr;
@@ -918,6 +983,11 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
         fpl_probe_capture[2] |= 0x10u;
     }
 #else
+#ifdef FPL_HDR_QUALITY_MODES
+    if (!node_cnt || !fpl_hdr_jpeg_segment_matches(g_expected_jpeg_buf, g_expected_jpeg_bytes,
+            (uint32_t)(uintptr_t)nodes_in[node_cnt - 1u]->data, nodes_in[node_cnt - 1u]->len))
+        return fpl_hdr_writer_original(save_obj, arg1);
+#endif
     if (g_hdr_ready && g_gm_jpg_len >= 64u && is_jpg_filename(fname) &&
         node_cnt >= 1u && node_cnt <= 8u && (head_magic & 0xffffu) == 0xd8ffu &&
         total_bytes > 1000000u) {
@@ -1032,7 +1102,7 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
     }
 #else
 #ifdef FPL_HDR_QUALITY_MODES
-    if (!captured_hdr_enabled())
+    if (!captured_hdr_enabled() || g_hdr_active || g_hdr_ready)
         return;
 #endif
     if (!g_stopping && g_gm_jpg_buf && valid_ram_ptr(req, 144u)) {
@@ -1043,6 +1113,13 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
         uint32_t raw_w = r[12] & 0xffffu;
         uint32_t raw_h = r[12] >> 16;
         uint32_t raw_fmt = r[33];
+#ifdef FPL_HDR_QUALITY_MODES
+        const volatile uint32_t *owner = (const volatile uint32_t *)(uintptr_t)g_shot_frame;
+        const uint32_t source = owner ? owner[FRAME_RAW_WORD] : 0u;
+        if (out_w != 9520u || out_h != 6328u || !valid_dram_ptr(raw_cpu, 1u) ||
+            (source != raw_cpu && source != raw_cpu + 0x80000000u))
+            return;
+#endif
         if (out_w >= 160u && out_h >= 120u && raw_w >= out_w && raw_h >= out_h && raw_fmt <= 2u) {
             uint32_t stride = (raw_fmt == 1u) ? ((raw_w * 7u) >> 2)
                             : (raw_fmt == 0u ? ((raw_w * 3u) >> 1) : (raw_w << 1));
@@ -1103,6 +1180,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                     }
                 }
 
+#ifdef FPL_HDR_QUALITY_MODES
+                return;
+#endif
                 uint32_t sc = (out_w >= 7000u) ? 32u : ((out_w >= 3000u) ? 16u : 8u);
                 size_t need = (uhdr_gm_workspace_bytes(out_w, out_h, sc) + 63u) & ~(size_t)63u;
                 for (unsigned i = 0u; i < 4u && !wb; ++i)
