@@ -2,6 +2,8 @@
 /dist/
 /local/
 /firmware/
+/hdr/build/
+/samples/
 __pycache__/
 *.pyc
 *.BIN

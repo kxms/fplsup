@@ -20,15 +20,26 @@ bool fpl_display_menu_bridge_select(struct fpl_display_menu_bridge *bridge,
         .squeeze_milli = atomic_load_explicit(&bridge->squeeze_milli, memory_order_relaxed),
         .flags = atomic_load_explicit(&bridge->flags, memory_order_relaxed),
     };
-    uint32_t sequence = atomic_load_explicit(&bridge->sequence, memory_order_seq_cst);
-    if ((sequence & 1u) || !fpl_display_menu_select(&settings, control, selection))
+    if (!fpl_display_menu_select(&settings, control, selection))
         return false;
 
     /* Native GUI callbacks are serialized on the DrawMgr thread, so there is
-     * one writer. Publish an odd sequence while fields are being replaced. */
+     * one writer. */
+    return fpl_display_menu_bridge_publish(bridge, &settings);
+}
+
+bool fpl_display_menu_bridge_publish(struct fpl_display_menu_bridge *bridge,
+                                     const struct fpl_display_menu_settings *settings)
+{
+    if (!bridge || !fpl_display_menu_valid(settings))
+        return false;
+    uint32_t sequence = atomic_load_explicit(&bridge->sequence, memory_order_seq_cst);
+    if (sequence & 1u)
+        return false;
+
     atomic_store_explicit(&bridge->sequence, sequence + 1u, memory_order_seq_cst);
-    atomic_store_explicit(&bridge->squeeze_milli, settings.squeeze_milli, memory_order_seq_cst);
-    atomic_store_explicit(&bridge->flags, settings.flags, memory_order_seq_cst);
+    atomic_store_explicit(&bridge->squeeze_milli, settings->squeeze_milli, memory_order_seq_cst);
+    atomic_store_explicit(&bridge->flags, settings->flags, memory_order_seq_cst);
     atomic_store_explicit(&bridge->sequence, sequence + 2u, memory_order_seq_cst);
     return true;
 }

@@ -64,6 +64,10 @@
             <input type="checkbox" name="flip">
             <span><strong data-text="flip">屏幕镜像／翻转</strong><small data-text="flipDesc">镜像、旋转 180°，或同时应用两种效果。</small></span>
           </label>
+          <label class="option" id="hdr-option" hidden>
+            <input type="checkbox" name="hdr" disabled>
+            <span><strong data-text="hdr">Ultra HDR JPEG</strong><small data-text="hdrDesc">拍摄 DNG+J 或机内 DNG 显影时，由 14 位高光自动生成并嵌入 ISO 21496-1 增益图。</small></span>
+          </label>
         </fieldset>
         <label class="option optional-tools panel">
           <input type="checkbox" name="developer">
@@ -89,6 +93,7 @@
         <li data-text="installThree">正常开机。LUT Manager 位于「系统」最后一页之后的 fpSup 页面。</li>
       </ol>
       <p id="display-help" class="note" hidden></p>
+      <p id="hdr-help" class="note" hidden></p>
       <p class="doc-links"><a id="readme" href="README.zh-CN.md" data-text="readme">完整说明</a></p>
     </section>
   </main>

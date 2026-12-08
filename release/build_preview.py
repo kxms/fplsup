@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -68,7 +69,24 @@ def display_module(work, firmware, upstream, features):
     return build / "display.fpm"
 
 
-def card_members(build, mode, lut, display_boot):
+def hdr_module(work):
+    build = work / "hdr-build"
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "hdr" / "build_hdr_plugin.py"), "--out", str(build)],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    info = json.loads(result.stdout)["uhdr"]
+    fpm = Path(info["fpm"])
+    binary = fpm.read_bytes()
+    if info["sha256"] != digest(binary):
+        raise ValueError("HDR module SHA-256 mismatch after build")
+    magic, version, base, length, fixups = struct.unpack_from("<5I", binary)
+    if (magic, version, base) != (0x314D5046, 1, 0x10000000) or length + 32 + fixups * 16 != len(binary):
+        raise ValueError("HDR download must contain a valid FPM1 module")
+    return fpm
+
+
+def card_members(build, mode, lut, display_boot, hdr_boot=None):
     path = build / "fast.zip"
     receipt = verify_package(path)
     if receipt["resident_image"].get("continuous_test_worker") is not False:
@@ -76,6 +94,9 @@ def card_members(build, mode, lut, display_boot):
     expected_display = digest(display_boot.read_bytes()) if display_boot else None
     if receipt["resident_image"].get("display_boot_sha256") != expected_display:
         raise ValueError("Card includes the wrong display boot module")
+    expected_hdr = digest(hdr_boot.read_bytes()) if hdr_boot else None
+    if receipt["resident_image"].get("hdr_boot_sha256") != expected_hdr:
+        raise ValueError("Card includes the wrong Ultra HDR boot module")
     expected = {"AutoRun.txt", CORE_FILES[mode]} | (LUT_FILES if lut else set())
     if set(receipt["files"]) != expected:
         raise ValueError(f"{mode} download has unexpected card files")
@@ -91,7 +112,7 @@ def card_members(build, mode, lut, display_boot):
     return files
 
 
-def instructions(mode, lut_profile, display, developer, language):
+def instructions(mode, lut_profile, display, developer, language, hdr=False):
     if language == "zh":
         text = [
             "# fpLSup",
@@ -105,6 +126,8 @@ def instructions(mode, lut_profile, display, developer, language):
             text.append("将 .cube 放入 fpSup/LUT/，通过「系统 → fpSup → LUT Manager」转换启用，再从 COLOR 选用。")
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
+        if hdr:
+            text.append("Ultra HDR JPEG 会随卡自动加载：在 DNG+J 拍摄或机内「回放 → DNG 显影」时，利用 14 位线性的未裁切高光自动生成 ISO 21496-1 / Ultra HDR 增益图并封装到 JPEG 中。")
         if developer:
             text.append("使用 USB 工具时，请在相机上选「相机操控」，并在电脑上安装 `pyusb` 和 `libusb-package`。")
         if display:
@@ -126,6 +149,8 @@ def instructions(mode, lut_profile, display, developer, language):
             text.append("Put .cube files in fpSup/LUT/, use SYSTEM → fpSup → LUT Manager to convert, then select a LUT in COLOR.")
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
+        if hdr:
+            text.append("Ultra HDR JPEG loads from the card at power-on: DNG+J captures and in-camera PLAY → DNG Development automatically embed an ISO 21496-1 / Ultra HDR gain map from the 14-bit Bayer highlights.")
         if developer:
             text.append("For USB tools, select Camera Control on the camera and install `pyusb` and `libusb-package` on the computer.")
         if display:
@@ -167,22 +192,25 @@ def lut_resources(args, profile):
     return resources
 
 
-def compile_card(args, work, mode, lut_profile, features, display_boot):
+def compile_card(args, work, mode, lut_profile, features, display_boot, hdr_boot=None):
     resources = lut_resources(args, lut_profile)
-    build_path = work / f"{mode}-{lut_profile}-{'-'.join(features) or 'none'}"
+    hdr_tag = "-uhdr" if hdr_boot else ""
+    build_path = work / f"{mode}-{lut_profile}-{'-'.join(features) or 'none'}{hdr_tag}"
     command = [sys.executable, str(ROOT / "usb/build_card.py"), str(args.firmware),
                str(build_path), "--release-profile", *MODES[mode]]
     if resources or display_boot:
         command += ["--display-hooks"]
     if display_boot:
         command += ["--display-boot", str(display_boot)]
+    if hdr_boot:
+        command += ["--hdr-boot", str(hdr_boot)]
     if resources:
         command += ["--lut-boot-full-trial", "--lut-offline", *map(str, resources)]
     subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
-    return card_members(build_path, mode, bool(resources), display_boot)
+    return card_members(build_path, mode, bool(resources), display_boot, hdr_boot=hdr_boot)
 
 
-def package_card(path, card, mode, lut_profile, features, developer):
+def package_card(path, card, mode, lut_profile, features, developer, hdr=False):
     files = dict(card)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         files[name] = (ROOT / name).read_bytes()
@@ -190,7 +218,7 @@ def package_card(path, card, mode, lut_profile, features, developer):
         for name in ("modules.py", "boot_timing.py"):
             files[f"Tools/{name}"] = (ROOT / "usb" / name).read_bytes()
     for suffix, language in (("zh-CN", "zh"), ("en", "en")):
-        files[f"README.{suffix}.md"] = instructions(mode, lut_profile, features, developer, language)
+        files[f"README.{suffix}.md"] = instructions(mode, lut_profile, features, developer, language, hdr=hdr)
     write_download(path, files)
 
 
@@ -202,14 +230,16 @@ def build_selection(args):
     features = selection.get("display")
     lut = selection.get("lut")
     adjustments = selection.get("lut_adjustments", False)
+    hdr = selection.get("hdr", False)
     developer = selection.get("developer")
     if (not isinstance(mode, str) or mode not in MODES or
             not isinstance(features, list) or
             any(not isinstance(name, str) or name not in DISPLAY_ROWS for name in features) or
             len(features) != len(set(features)) or
-            not isinstance(lut, bool) or not isinstance(developer, bool) or
+            not isinstance(lut, bool) or not isinstance(hdr, bool) or
+            not isinstance(developer, bool) or
             not isinstance(adjustments, bool) or (adjustments and not lut)):
-        raise ValueError("Invalid startup, display, LUT or developer tools selection")
+        raise ValueError("Invalid startup, display, LUT, Ultra HDR or developer tools selection")
     if features and not args.upstream:
         raise ValueError("The selected display tools require --upstream")
     lut_profile = "lut-adjustments" if adjustments else "lut" if lut else "none"
@@ -218,8 +248,9 @@ def build_selection(args):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         display = display_module(work, args.firmware, args.upstream, features) if features else None
-        card = compile_card(args, work, mode, lut_profile, features, display)
-        package_card(args.output, card, mode, lut_profile, features, developer)
+        hdr_fpm = hdr_module(work) if hdr else None
+        card = compile_card(args, work, mode, lut_profile, features, display, hdr_boot=hdr_fpm)
+        package_card(args.output, card, mode, lut_profile, features, developer, hdr=hdr)
 
 
 def build(args):
@@ -246,19 +277,25 @@ def build(args):
         for count in range(1, len(DISPLAY_ROWS) + 1):
             for features in itertools.combinations(DISPLAY_ROWS, count):
                 displays[features] = display_module(work, args.firmware, args.upstream, features)
-        profiles = list(itertools.product(MODES, lut_profiles, displays))
+        hdr_fpm = hdr_module(work)
+        profiles = list(itertools.product(MODES, lut_profiles, displays, (False, True)))
         with ThreadPoolExecutor(max_workers=4) as workers:
-            jobs = {profile: workers.submit(compile_card, args, work, *profile, displays[profile[2]])
+            jobs = {profile: workers.submit(compile_card, args, work, *profile[:3],
+                                            displays[profile[2]],
+                                            hdr_boot=(hdr_fpm if profile[3] else None))
                     for profile in profiles}
             card_files = {profile: job.result() for profile, job in jobs.items()}
-        for mode, lut_profile, features, developer in itertools.product(MODES, lut_profiles, displays, (False, True)):
+        for mode, lut_profile, features, hdr, developer in itertools.product(
+                MODES, lut_profiles, displays, (False, True), (False, True)):
             display_key = "-".join(features) or "none"
+            hdr_suffix = ("uhdr",) if hdr else ()
             developer_suffix = ("dev",) if developer else ()
-            key = "-".join((mode, lut_profile, display_key, *developer_suffix))
+            key = "-".join((mode, lut_profile, display_key, *hdr_suffix, *developer_suffix))
             lut_suffix = (lut_profile,) if lut_profile != "none" else ()
-            suffix = "".join(f"-{feature}" for feature in lut_suffix + features + developer_suffix)
+            suffix = "".join(f"-{feature}" for feature in lut_suffix + features + hdr_suffix + developer_suffix)
             package = downloads / f"fplsup-302-{mode}{suffix}.zip"
-            package_card(package, card_files[mode, lut_profile, features], mode, lut_profile, features, developer)
+            package_card(package, card_files[mode, lut_profile, features, hdr],
+                         mode, lut_profile, features, developer, hdr=hdr)
             manifest[key] = {"file": package.name, "bytes": package.stat().st_size, "sha256": digest(package.read_bytes())}
         (site / "packages.js").write_text(f"window.FPL_PACKAGES = {json.dumps(manifest, indent=2)};\n", encoding="ascii")
         shutil.copytree(site, output)
