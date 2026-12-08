@@ -32,7 +32,7 @@ MENU_FEATURES = {"FPL_ScreenFlip": 1, "FPL_DisplayTools": 2, "FPL_TapZoom": 4}
 def build(output, compiler="clang", observe_only=False, menu_candidate=None, color_resources=None,
           lut_window_probe=False, upstream_lut=None, lut_from_card=False, icon_state_probe=None,
           bind_icon_variable=False, load_icon_images=False, page_buffer_probe=0, live_pages=None,
-          install_live_pages=False, limit_to_menu=False):
+          install_live_pages=False, limit_to_menu=False, hdr_menu_assets=None, hdr_menu_main=None):
     output = output.resolve()
     if output.exists():
         raise ValueError("Choose a new output directory")
@@ -72,11 +72,23 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
         raise ValueError("Card recipe loading requires the upstream LUT runtime")
     if upstream_lut and len(upstream_lut) != (3 if lut_from_card else 4):
         raise ValueError("The LUT build requires upstream, MAIN, DATA and an embedded recipe when selected")
+    if hdr_menu_assets and (not hdr_menu_main or not menu_candidate or observe_only or color_resources):
+        raise ValueError("HDR menu data needs a verified MAIN and a regular shared-pool Tools candidate")
     sources = CORE + (("menu_resources.c", "menu_native.c") if menu_candidate else ()) + (
         ("display_slots.c", "display_slots_platform.c")
         if menu_candidate and not observe_only else ()
     ) + ("module.c",)
     color_headers = ()
+    hdr_menu = None
+    if hdr_menu_assets:
+        hdr_menu = json.loads((hdr_menu_assets / "manifest.json").read_text())
+        sidecar = (hdr_menu_assets / "quality-pages.hqr").read_bytes()
+        if (len(sidecar) != hdr_menu["sidecar"]["bytes"] or
+                sha256(sidecar).hexdigest() != hdr_menu["sidecar"]["sha256"] or
+                not 1 <= hdr_menu["sidecar"]["edit_count"] <= 4096):
+            raise ValueError("HDR menu sidecar does not match its manifest")
+        sources += ("../lut/color_menu_page.c", "../lut/color_menu_lifecycle.c",
+                    "../hdr/capture_menu_pages.c", "../hdr/capture_menu_asset.c", "../hdr/capture_modes.c")
     if color_resources:
         color_resources = Path(color_resources).resolve()
         color_headers = (color_resources / "color_page_payload.h",)
@@ -124,6 +136,19 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
         objects = []
+        hdr_flags = ()
+        if hdr_menu:
+            sys.path.insert(0, str(root.parent / "lut"))
+            from build_color_menu import FIRMWARE_SHA256, page_payload
+            firmware = hdr_menu_main.read_bytes()
+            if sha256(firmware).hexdigest() != FIRMWARE_SHA256:
+                raise ValueError("HDR menu requires the pinned fp L 3.02 MAIN")
+            (stage / "color_page_payload.h").write_text(page_payload(firmware), encoding="ascii")
+            hdr_flags = ("-I", str(stage))
+            profile = stage / "hdr_quality_profile.o"
+            subprocess.run([compiler, *FLAGS, "-I", str(root), "-c",
+                            str(hdr_menu_assets / "quality-profile.c"), "-o", str(profile)], check=True)
+            objects.append(profile)
         for name in sources:
             obj = stage / (Path(name).stem + ".o")
             extra = MEMORY_FLAGS if name in MEMORY or name in lut_sources else ()
@@ -135,6 +160,10 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             menu_mode = ("-DFPL_DISPLAY_MENU_NATIVE",) if menu_candidate and name == "module.c" else ()
             if name == "module.c":
                 menu_mode += menu_flags
+                if hdr_menu:
+                    menu_mode += (f"-DFPL_HDR_QUALITY_EDIT_CAPACITY={hdr_menu['sidecar']['edit_count']}",)
+            if hdr_menu and name in {"module.c", "display_slots_platform.c"}:
+                menu_mode += ("-DFPL_DISPLAY_HDR_QUALITY",)
             if limit_to_menu and name == "menu_resources.c":
                 menu_mode += (f"-DFPL_SELECTED_TOOLS_PAGE_BYTES={page_bytes}u",)
             if pool_reserve and name == "menu_resources.c":
@@ -159,7 +188,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 if lut_from_card:
                     menu_mode += ("-DFPL_LUT_FROM_CARD",)
             subprocess.run([compiler, *FLAGS, *extra, *mode, "-DFPL_RESIDENT_DISPLAY_HOOKS",
-                            *menu_mode,
+                            *menu_mode, *hdr_flags,
                             *(("-DFPL_DISPLAY_COLOR_RESOURCES", "-I", str(color_resources))
                               if color_resources else ()),
                             "-c", str(root / name), "-o", str(obj)], check=True)
@@ -185,6 +214,16 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                     raise ValueError(f"Menu candidate {name} does not match its manifest")
             if pool_reserve and pool.read_bytes()[176152:176152 + pool_reserve] != bytes(pool_reserve):
                 raise ValueError("Menu candidate shared string reserve must be empty")
+            if hdr_menu:
+                original_pool = pool.read_bytes()
+                pool = hdr_menu_assets / "ui-strings.resource"
+                extended_pool = pool.read_bytes()
+                if (pool_reserve != 4096 or len(original_pool) != hdr_menu["existing_pool_bytes"] or
+                        sha256(original_pool).hexdigest() != hdr_menu["existing_pool_sha256"] or
+                        len(extended_pool) != hdr_menu["pool_bytes"] or
+                        sha256(extended_pool).hexdigest() != hdr_menu["pool_sha256"] or
+                        not extended_pool.startswith(original_pool)):
+                    raise ValueError("HDR menu pool does not preserve the selected Tools/LUT pool")
             menu_assets = {
                 "page_bytes": page.stat().st_size,
                 "page_sha256": sha256(page.read_bytes()).hexdigest(),
@@ -271,6 +310,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     entry = metadata["exports"].get("fpl_plugin_init")
     restart = metadata["exports"].get("fpl_plugin_restart")
     diag = metadata["exports"].get("fpl_plugin_diag")
+    if hdr_menu and b"\\FPLHDR.CFG\0" not in image:
+        raise ValueError("HDR display module does not include its SD settings worker")
     if (not image or len(image) % 4 or len(image) > MAX_IMAGE_BYTES or entry is None or
             restart is None or diag is None or entry % 4 or restart % 4 or diag % 4 or
             diag > len(image) - 128):
@@ -296,6 +337,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                                      if live_pages else None),
         "icon_probe_assets": icon_probe_assets,
         "color_page_diagnostic": bool(color_resources),
+        "hdr_menu_asset_sha256": hdr_menu["sidecar"]["sha256"] if hdr_menu else None,
         "color_selection_and_lut_application": "EXPERIMENTAL" if upstream_lut else "NOT_CONNECTED",
         "lut_assets": lut_assets,
         "color_header_sha256": {path.name: sha256(path.read_bytes()).hexdigest()
@@ -318,7 +360,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                                        *(("menu_resources.h", "menu_native.h", "menu_selected.S")
                                          if menu_candidate else ()),
                                        *(("display_slots.h", "display_slots_platform.h")
-                                         if menu_candidate and not observe_only else ()))},
+                                         if menu_candidate and not observe_only else ()),
+                                       *(("../hdr/capture_modes.h",) if hdr_menu else ()))},
         "camera_acceptance": "pending",
         "scope": "Experimental screen flip, desqueeze and tap zoom module; requires optional display resident build",
     }
@@ -352,6 +395,8 @@ def main():
                         help="Rebuild generated live pages in the diagnostic buffer before releasing it")
     parser.add_argument("--install-live-pages", action="store_true",
                         help="Install generated live pages until stopped; requires native LUT images already loaded")
+    parser.add_argument("--hdr-menu-assets", type=Path)
+    parser.add_argument("--hdr-menu-main", type=Path)
     recipes = parser.add_mutually_exclusive_group()
     recipes.add_argument("--upstream-lut", nargs=4, type=Path, metavar=("FPSUP", "MAIN", "DATA", "JFT"),
                          help="Build the fpSup LUT runtime with a validated embedded recipe")
@@ -364,7 +409,7 @@ def main():
                         args.upstream_lut or args.upstream_lut_card, bool(args.upstream_lut_card),
                         args.icon_state_probe, args.bind_icon_variable, args.load_icon_images,
                         args.page_buffer_probe, args.live_pages, args.install_live_pages,
-                        args.limit_to_menu)
+                        args.limit_to_menu, args.hdr_menu_assets, args.hdr_menu_main)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build display module: {exc}\n")
     print("Built display.fpm, SHA-256", receipt["payload_sha256"])

@@ -66,7 +66,19 @@ static uint32_t gui_diagnostic_snapshot[FPL_GUI_PAGE_REPORT_WORDS];
 #ifndef FPL_USB_EMBEDDED
 static uint32_t native_raw_snapshot[40];
 static uint32_t event_log[132]={0x31474c55u,1,0,0};
-static uint32_t event_snapshot[164];
+#ifdef FPL_RESIDENT_HDR_MENU
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+#include "hdr_geometry_report.h"
+static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS +
+                               4u + FPL_HDR_GEOMETRY_REPORT_WORDS];
+_Static_assert(FPL_HDR_GEOMETRY_WINDOW_OFFSET == (132 + 32 + FPL_HDR_MENU_TIMING_WORDS) * 4u,
+               "Unexpected USB geometry window offset");
+#else
+static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS];
+#endif
+#else
+static uint32_t event_snapshot[132 + 32];
+#endif
 static unsigned last_link=2,last_faults;
 static void event(unsigned code,uint32_t detail){uint32_t seq=event_log[2]+1;event_log[2]=seq;unsigned at=4+4*((seq-1)&31);event_log[at]=seq;event_log[at+1]=((uint32_t(*)(void))0xc0029320u)()/1000u;event_log[at+2]=code;event_log[at+3]=detail;}
 #else
@@ -78,7 +90,74 @@ static struct fpl_plugin_manager hdr_plugins;
 static const FplLoaderApi *hdr_observer_owner;
 #endif
 static struct fpl_plugin_manager plugins;
+#ifdef FPL_RESIDENT_HDR_MENU
+#include "capture_modes.h"
+extern const uint8_t fpl_card_hdr_menu_asset[], fpl_card_hdr_menu_asset_end[];
+extern const uint8_t fpl_card_hdr_icons[], fpl_card_hdr_icons_end[];
+static const char hdr_menu_name[] = "MV_fpL_HDRQuality";
+static struct fpl_hdr_shared_selection hdr_menu_selection;
+static uint32_t hdr_page_descriptor[4], hdr_page_address;
+static uint32_t hdr_allocate_pages(uint32_t bytes);
+static int hdr_release_pages(uint32_t address);
+static int hdr_register_icons(uint32_t app);
+static FplHdrMenuData hdr_menu_data = {
+ .selection=&hdr_menu_selection,.asset=fpl_card_hdr_menu_asset,.menu_name=hdr_menu_name,
+ .allocate_pages=hdr_allocate_pages,.release_pages=hdr_release_pages,
+ .register_icons=hdr_register_icons,
+};
+#endif
 static void*plugin_alloc(void*c,uint32_t bytes,uint32_t desc[4]){(void)c;((void*(*)(void*,uint32_t,uint32_t,uint32_t))0xc001d740u)(desc,0,bytes,0);return (void*)(uintptr_t)((uint32_t(*)(void*))0xc001d7f0u)(desc);}
+#ifdef FPL_RESIDENT_HDR_MENU
+static int hdr_register_icons(uint32_t app)
+{
+    static bool attempted, ready;
+    if (attempted)
+        return ready;
+    const uint32_t bytes = (uintptr_t)fpl_card_hdr_icons_end - (uintptr_t)fpl_card_hdr_icons;
+    uintptr_t pack = (uintptr_t)fpl_card_hdr_icons;
+    if (pack >= 0x44000000u && pack < 0x48000000u)
+        pack += 0x80000000u;
+    if ((pack & 3u) || pack < 0xc4000000u || !bytes || bytes > 32768u ||
+        pack > 0xc8000000u - bytes || (app & 3u) || app < 0xc3000000u || app >= 0xc8000000u ||
+        *(volatile const uint32_t *)(uintptr_t)0xc37b6b10u != app ||
+        *(volatile const uint32_t *)(uintptr_t)0xc05e46b8u != 0xb086b500u)
+        return 0;
+
+    /* Use the same native image loader as fpSup. Its references remain in
+       resident storage even if the display module is reclaimed. */
+    attempted = true;
+    ready = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))
+             (uintptr_t)0xc05e46b9u)(app, (uint32_t)pack, bytes, 0) == 0;
+    return ready;
+}
+
+static void hdr_free_page_descriptor(void)
+{
+ if(hdr_page_descriptor[0])
+  ((void(*)(uint32_t*,uint32_t))0xc001d7a0u)(hdr_page_descriptor,2);
+ for(unsigned i=0;i<4;++i)hdr_page_descriptor[i]=0;
+}
+
+static uint32_t hdr_allocate_pages(uint32_t bytes)
+{
+ if(hdr_page_address||!bytes||bytes>0x300000u)return 0;
+ const uintptr_t address=(uintptr_t)plugin_alloc(0,bytes,hdr_page_descriptor);
+ if((address&3u)||address<0x44000000u||address>0x48000000u-bytes){
+  hdr_free_page_descriptor();
+  return 0;
+ }
+ hdr_page_address=(uint32_t)address+0x80000000u;
+ return hdr_page_address;
+}
+
+static int hdr_release_pages(uint32_t address)
+{
+ if(!address||address!=hdr_page_address)return 0;
+ hdr_free_page_descriptor();
+ hdr_page_address=0;
+ return 1;
+}
+#endif
 static uint32_t plugin_address(void*c,void*p){(void)c;return (uint32_t)(uintptr_t)p;}
 static void publish(void);
 static void plugin_publish(void*c){(void)c;publish();}
@@ -371,6 +450,10 @@ static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,ui
  (void)c;
  struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
+#ifdef FPL_RESIDENT_HDR_MENU
+ a->vtable=FPL_OWNED_TASK_HDR_MENU_MAGIC;
+ slot->owned_task_api.hdr_menu=&hdr_menu_data;
+#endif
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)plugin_register_observers;
  slot->owned_task_api.detach_observers=(uint32_t)(uintptr_t)plugin_detach_observers;
  slot->owned_task_api.start_owned_task=(uint32_t)(uintptr_t)plugin_start_owned;
@@ -510,18 +593,33 @@ static int plugin_retire(void *context,uint32_t base,uint32_t generation,uint32_
 static int plugin_read(void*c,uint32_t at,uint8_t*out,unsigned n){(void)c;if(!plugins.used||!n||n>996)return -1;struct fpl_plugin_slot*s=&plugins.slots[plugins.used-1];if(s->state!=4||n>s->bytes||at>s->bytes-n)return -1;const volatile uint8_t*p=(const volatile uint8_t*)s->image+at;for(unsigned i=0;i<n;i++)out[i]=p[i];return 0;}
 #ifdef FPL_RESIDENT_HDR_BOOT
 extern const uint8_t fpl_card_hdr_image[], fpl_card_hdr_image_end[];
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+extern struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_GEOMETRY_OBSERVERS];
+extern void fpl_resident_geometry_begin_entry(void), fpl_resident_geometry_a_entry(void),
+            fpl_resident_geometry_b_entry(void);
+#endif
 
 static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
                                   const uint32_t *callbacks, uint32_t *entries)
 {
- if(abi!=5u||hdr_observer_owner||(observer_owner
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ if(abi!=FPL_HDR_GEOMETRY_ABI)return 0;
+#else
+ if(abi!=5u)return 0;
+#endif
+ if(hdr_observer_owner||(observer_owner
 #ifdef FPL_RESIDENT_AUX_GATES
     &&fpl_resident_observer_abi<=5u
 #endif
     )||!hdr_plugins.used)return 0;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
- const unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+1u;
- const unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+1u;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ const unsigned extra=FPL_HDR_GEOMETRY_OBSERVERS;
+#else
+ const unsigned extra=0;
+#endif
+ const unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+1u+extra;
+ const unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+1u+extra;
  if(api!=&slot->api||slot->state!=1||
     !plugin_span(slot,(uintptr_t)callbacks,callback_count*4u)||
     !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
@@ -556,6 +654,16 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
  fpl_resident_observer_open(&fpl_resident_bayer_submit,
    (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
  entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ void (*const geometry_entries[FPL_HDR_GEOMETRY_OBSERVERS])(void)={
+  fpl_resident_geometry_begin_entry,fpl_resident_geometry_a_entry,fpl_resident_geometry_b_entry
+ };
+ for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++){
+  fpl_resident_observer_open(&fpl_resident_geometry[i],
+   (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS+1u+i]);
+  entries[FPL_RESIDENT_OBSERVER_ENTRIES+1u+i]=(uint32_t)(uintptr_t)geometry_entries[i];
+ }
+#endif
  return 1;
 }
 
@@ -570,6 +678,10 @@ static int hdr_detach_observers(const FplLoaderApi *api)
  for(unsigned i=0;i<12;i++)
   if(!fpl_resident_observer_detach(observer_state[i]))drained=false;
  if(!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+  if(!fpl_resident_observer_detach(&fpl_resident_geometry[i]))drained=false;
+#endif
  if(drained){
   atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
   fpl_resident_wait_admission=0;
@@ -589,6 +701,10 @@ static int hdr_plugin_init(void *c, uint32_t entry, FplLoaderApi *a,
  (void)c;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
+#ifdef FPL_RESIDENT_HDR_MENU
+ a->vtable=FPL_OWNED_TASK_HDR_MENU_MAGIC;
+ slot->owned_task_api.hdr_menu=&hdr_menu_data;
+#endif
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)hdr_register_observers;
  slot->owned_task_api.detach_observers=(uint32_t)(uintptr_t)hdr_detach_observers;
  slot->owned_task_api.start_owned_task=0;
@@ -626,6 +742,10 @@ static void stop_card_hdr(void)
   for(unsigned i=0;i<12;i++)
    (void)atomic_load_explicit(&observer_state[i]->lifetime.state,memory_order_acquire);
   (void)atomic_load_explicit(&fpl_resident_bayer_submit.lifetime.state,memory_order_acquire);
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+  for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+   (void)atomic_load_explicit(&fpl_resident_geometry[i].lifetime.state,memory_order_acquire);
+#endif
   slot->observer_stop_readback=1;
  }else{
   (void)hdr_detach_observers(&slot->api);
@@ -689,8 +809,49 @@ pending_usb[16]=timing_flags;
  native_raw_snapshot[0]=0x31574152u;native_raw_snapshot[1]=1;native_raw_snapshot[2]=word(0xc35cec68u);native_raw_snapshot[3]=word(0xc35cedf8u);
  for(unsigned i=0;i<18;i++){native_raw_snapshot[4+i]=word(0xc35cec70u+4*i);native_raw_snapshot[22+i]=word(0xc35cecbcu+4*i);}
  for(unsigned i=0;i<132;i++)event_snapshot[i]=event_log[i];
- for(unsigned i=132;i<164;i++)event_snapshot[i]=0;
- if(plugins.used){struct fpl_plugin_slot*slot=&plugins.slots[plugins.used-1];if(slot->state==2||slot->state==3||slot->state==4)for(unsigned i=0;i<32;i++)event_snapshot[132+i]=word(slot->diag+4*i);}
+ for(unsigned i=132;i<sizeof event_snapshot/sizeof event_snapshot[0];i++)event_snapshot[i]=0;
+ if(plugins.used){
+  struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
+  if(slot->state==2||slot->state==3||slot->state==4){
+   for(unsigned i=0;i<32;i++)event_snapshot[132+i]=word(slot->diag+4*i);
+#ifdef FPL_RESIDENT_HDR_MENU
+   const uint32_t report_bytes=(32u+FPL_HDR_MENU_TIMING_WORDS)*4u;
+   if(slot->diag>=slot->base && slot->bytes>=report_bytes &&
+      slot->diag-slot->base<=slot->bytes-report_bytes && word(slot->diag+128u)==FPL_HDR_MENU_TIMING_MAGIC)
+    for(unsigned i=0;i<FPL_HDR_MENU_TIMING_WORDS;i++)
+     event_snapshot[164+i]=word(slot->diag+128u+4*i);
+#endif
+  }
+ }
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ if(hdr_plugins.used){
+  const struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+  uint32_t *out=event_snapshot+FPL_HDR_GEOMETRY_WINDOW_OFFSET/4u;
+  const unsigned words=32u+FPL_HDR_GEOMETRY_REPORT_WORDS;
+  if((slot->state==2||slot->state==3||slot->state==4)&&plugin_span(slot,slot->diag,words*4u)){
+   const volatile uint32_t *diag=(const volatile uint32_t *)(uintptr_t)slot->diag;
+   for(unsigned i=0;i<4u;i++)out[i]=diag[i];
+   const _Atomic uint32_t *phase=(const _Atomic uint32_t *)(uintptr_t)(slot->diag+34u*4u);
+   const _Atomic uint32_t *publication=(const _Atomic uint32_t *)(uintptr_t)
+    (slot->diag+(32u+FPL_HDR_GEOMETRY_REPORT_WORDS-1u)*4u);
+   uint32_t begin=atomic_load_explicit(publication,memory_order_acquire);
+   uint32_t published=atomic_load_explicit(phase,memory_order_relaxed);
+   out[4]=diag[32];
+   out[5]=diag[33];
+   out[6]=published;
+   if(!(begin&1u)&&published==FPL_GEOMETRY_SAVED){
+    for(unsigned i=3;i<FPL_HDR_GEOMETRY_REPORT_WORDS-1u;i++)out[4+i]=diag[32+i];
+    atomic_thread_fence(memory_order_acquire);
+    if(atomic_load_explicit(publication,memory_order_relaxed)==begin)
+     out[4+FPL_HDR_GEOMETRY_REPORT_WORDS-1u]=begin;
+    else
+     out[6]=FPL_GEOMETRY_READY;
+   }else if(begin&1u){
+    out[6]=FPL_GEOMETRY_READY;
+   }
+  }
+ }
+#endif
 #endif
  for(unsigned i=0;i<FPL_GUI_PAGE_REPORT_WORDS;i++)gui_diagnostic_snapshot[i]=pending_gui[i];
  for(unsigned i=0;i<32;i++){diagnostic_snapshot[i]=pending_usb[i];
@@ -747,7 +908,14 @@ static void start_card_display(void)
 #endif
  uint32_t gui[32];
  fpl_gui_snapshot(debug_word,debug_byte,0,gui);
- if(gui[2] || !gui[9] || !gui[21])return;
+ if(gui[2] || !gui[21])return;
+#if defined(FPL_RESIDENT_HDR_MENU) && defined(FPL_RESIDENT_LUT_BOOT)
+ /* A published LUT and a valid stock fallback layout let the display module
+    prepare before the first current page. The GUI owner still installs pages. */
+ if(!gui[9] && (gui[10] || gui[18] || !fpl_lut_boot_active()))return;
+#else
+ if(!gui[9])return;
+#endif
 
  /* Run on the same worker as USB module loads and try once per boot. */
  attempted=true;
@@ -859,6 +1027,10 @@ int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
 #endif
  plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};
  plugins.shutdown_journal=api->journal;
+#ifdef FPL_RESIDENT_HDR_MENU
+ hdr_menu_data.asset_bytes=(uintptr_t)fpl_card_hdr_menu_asset_end-(uintptr_t)fpl_card_hdr_menu_asset;
+ atomic_init(&hdr_menu_selection.value,0);
+#endif
 #ifdef FPL_RESIDENT_HDR_BOOT
  hdr_plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,hdr_plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};
  hdr_plugins.shutdown_journal=api->journal;

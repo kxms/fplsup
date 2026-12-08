@@ -8,6 +8,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "capture_modes.h"
+
 enum {
     CMD_PING        = 0,
     CMD_READ_WINDOW = 7,
@@ -382,7 +384,17 @@ static int cmd_diag(libusb_device_handle *h, const char *path)
         return -1;
     }
 
-    printf("diag: status=%u err=%u\n", d[1], d[2]);
+    if ((d[2] & 0xffff0000u) == FPL_HDR_QUALITY_DIAG_TAG) {
+        printf("diag: status=%u\n", d[1]);
+        const uint32_t factory_quality = (d[2] >> 8) & 0xffu;
+        if (factory_quality == FPL_HDR_QUALITY_UNKNOWN)
+            printf("capture: sequence=%u factory_quality=unknown hdr_mode=%u\n", d[4], d[2] & 0xffu);
+        else
+            printf("capture: sequence=%u factory_quality=%u hdr_mode=%u\n",
+                   d[4], factory_quality, d[2] & 0xffu);
+    } else {
+        printf("diag: status=%u err=%u\n", d[1], d[2]);
+    }
     printf("hooks: scope=%u still=%u bayer=%u stage2=%u producer=%u wait=%u encoder=%u writer=%u uhdr_muxed=%u\n",
            d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11]);
     printf("producer: cpu=0x%08x w=%u h=%u pitch=%u fmt=%u d3=0x%08x\n",

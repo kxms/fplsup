@@ -161,3 +161,27 @@ uint64_t fpl_resident_writer_callback(uint32_t a,uint32_t b,uint32_t caller)
     fpl_observer_leave(&fpl_resident_writer.lifetime);
     return result;
 }
+
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+#include "hdr_geometry_report.h"
+struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_GEOMETRY_OBSERVERS] = {
+    {{FPL_OBSERVER_CLOSED}, 0},
+    {{FPL_OBSERVER_CLOSED}, 0},
+    {{FPL_OBSERVER_CLOSED}, 0},
+};
+
+void fpl_resident_geometry_begin_callback(uint32_t frame, uint32_t context, uint32_t caller)
+{
+    fpl_resident_observer_dispatch(&fpl_resident_geometry[0], frame, context, caller);
+}
+
+void fpl_resident_geometry_a_callback(uint32_t data, uint32_t bank, uint32_t request)
+{
+    fpl_resident_observer_dispatch(&fpl_resident_geometry[1], data, bank, request);
+}
+
+void fpl_resident_geometry_b_callback(uint32_t data, uint32_t bank, uint32_t request)
+{
+    fpl_resident_observer_dispatch(&fpl_resident_geometry[2], data, bank, request);
+}
+#endif

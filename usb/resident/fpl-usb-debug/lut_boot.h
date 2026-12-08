@@ -9,6 +9,7 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core);
 void fpl_lut_boot_task_failed(void);
 int fpl_lut_boot_pending(uint32_t core);
 int fpl_lut_boot_finished(void);
+int fpl_lut_boot_active(void);
 uint32_t fpl_lut_boot_gui(void *context);
 void fpl_lut_boot_report(uint32_t out[12]);
 

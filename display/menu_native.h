@@ -8,8 +8,9 @@
 #endif
 
 struct fpl_display_menu_native;
+struct fpl_hdr_quality_ops;
 
-enum { FPL_DISPLAY_MENU_BINDINGS = 3 };
+enum { FPL_DISPLAY_MENU_QUALITY_SLOT = 3, FPL_DISPLAY_MENU_BINDINGS = 4 };
 
 struct fpl_display_menu_native_api {
     struct fpl_display_menu_resource_api resource_api;
@@ -25,6 +26,15 @@ struct fpl_display_menu_native_api {
     int (*set_color_files)(void *, uint32_t);
 #endif
     int (*select)(void *, uint32_t, uint32_t);
+    /* Optional same-owner quality page client. Start runs only after the
+     * shared pool is active; stop restores its pages before Tools. The
+     * variable name has the same resident lifetime as the Tools names. */
+    void *quality_context;
+    int (*quality_pages_start)(void *, uint32_t app, uint32_t pool, uint32_t pool_bytes);
+    int (*quality_pages_stop)(void *);
+    const char *stable_quality_name;
+    int (*quality_select)(void *, uint32_t row);
+    int (*quality_sync)(void *, const struct fpl_hdr_quality_ops *);
 };
 
 struct fpl_display_menu_native {
@@ -40,6 +50,7 @@ struct fpl_display_menu_native {
     uint32_t foreign_subscriptions;
     uint32_t prepared, registered, subscribed, installed, stopping, fault;
     uint32_t registration_detail;
+    bool quality_pages_started, quality_pages_installed, quality_pages_finished;
 };
 
 void fpl_display_menu_native_init(struct fpl_display_menu_native *,

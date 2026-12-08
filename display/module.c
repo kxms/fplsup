@@ -16,7 +16,19 @@ int fpl_plugin_display_menu_select(void *, uint32_t, uint32_t);
 #include "live_lut_page_payload.h"
 #endif
 
+#ifdef FPL_DISPLAY_HDR_QUALITY
+enum hdr_menu_timing {
+    HDR_TIMING_MAGIC = 32, HDR_MODULE_TICK, HDR_FIRST_IDLE_TICK,
+    HDR_CORE_READY_TICK, HDR_UI_READY_TICK, HDR_GUI_WORK_US, HDR_TIMING_END,
+};
+_Static_assert(HDR_TIMING_END == 32 + FPL_HDR_MENU_TIMING_WORDS,
+               "HDR menu timing must match the resident snapshot");
+volatile uint32_t fpl_plugin_diag[HDR_TIMING_END] = {
+    0x444d4846u, [HDR_TIMING_MAGIC] = FPL_HDR_MENU_TIMING_MAGIC,
+};
+#else
 volatile uint32_t fpl_plugin_diag[32] = {0x444d4846u};
+#endif
 static struct fpl_display_runtime runtime;
 static FplOwnedTaskApi *resident;
 static _Atomic bool stopping;
@@ -27,6 +39,28 @@ static struct fpl_display_menu_bridge menu_bridge;
 static uint32_t applied_menu_sequence;
 #ifdef FPL_DISPLAY_MENU_NATIVE
 static struct fpl_display_menu_native native_menu;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+#include "hdr_quality_profile.h"
+#include "../hdr/capture_menu_asset.h"
+static struct fpl_hdr_menu_pages quality_pages;
+static struct fpl_hdr_page_storage quality_storage;
+static struct fpl_hdr_quality quality_menu;
+static struct fpl_lut_resource_page quality_asset_pages[FPL_HDR_QUALITY_PAGES];
+static struct color_page_edit quality_asset_edits[FPL_HDR_QUALITY_EDIT_CAPACITY];
+static bool quality_menu_ready;
+
+static uint32_t hdr_menu_tick(void)
+{
+    return ((uint32_t (*)(void))(uintptr_t)0xc0029320u)();
+}
+
+static void begin_hdr_menu_timing(void)
+{
+    fpl_plugin_diag[HDR_MODULE_TICK] = hdr_menu_tick();
+    for (unsigned i = HDR_FIRST_IDLE_TICK; i < HDR_TIMING_END; ++i)
+        fpl_plugin_diag[i] = 0;
+}
+#endif
 #ifndef FPL_DISPLAY_OBSERVE_ONLY
 #include "display_slots_platform.h"
 static struct fpl_display_slots_platform slots_platform;
@@ -90,6 +124,11 @@ static bool native_gui_owner(void *context)
 }
 static bool native_owned_range(void *context, uint32_t address, uint32_t bytes)
 {
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    if (quality_storage.address && address >= quality_storage.address && bytes &&
+        bytes <= quality_storage.bytes && address - quality_storage.address <= quality_storage.bytes - bytes)
+        return true;
+#endif
 #ifdef FPL_INSTALL_LIVE_PAGES
     if (live_buffer_address && address >= live_buffer_address &&
         bytes <= FPL_PAGE_BUFFER_PROBE && address - live_buffer_address <= FPL_PAGE_BUFFER_PROBE - bytes)
@@ -104,8 +143,98 @@ static uint32_t menu_page(void) { return (uint32_t)(uintptr_t)fpl_display_menu_p
 static uint32_t menu_page_bytes(void) { return (uint32_t)(fpl_display_menu_page_end - fpl_display_menu_page); }
 static uint32_t menu_pool(void) { return (uint32_t)(uintptr_t)fpl_display_menu_pool; }
 static uint32_t menu_pool_bytes(void) { return (uint32_t)(fpl_display_menu_pool_end - fpl_display_menu_pool); }
-static void setup_native_menu(void *base, uint32_t size)
+#ifdef FPL_DISPLAY_HDR_QUALITY
+static bool native_pool_prefix_matches(void *context, uint32_t pool, uint32_t stock, uint32_t bytes)
 {
+    (void)context;
+    const volatile uint32_t *left = (const volatile uint32_t *)(uintptr_t)pool;
+    const volatile uint32_t *right = (const volatile uint32_t *)(uintptr_t)stock;
+    for (uint32_t i = 0; i < bytes / sizeof(uint32_t); ++i)
+        if (left[i] != right[i])
+            return false;
+    return true;
+}
+
+static uint32_t allocate_quality_pages(void *context, uint32_t bytes)
+{
+    (void)context;
+    return resident->hdr_menu->allocate_pages(bytes);
+}
+
+static bool release_quality_pages(void *context, uint32_t address)
+{
+    (void)context;
+    return address == quality_storage.address && resident->hdr_menu->release_pages(address);
+}
+
+static int sync_quality_menu(void *context, const struct fpl_hdr_quality_ops *ops)
+{
+    struct fpl_hdr_quality *menu = context;
+    if (fpl_hdr_quality_init(menu, ops, 5u, FPL_302_JPEG_FINE, FPL_302_DNG_JPEG_FINE) != 0)
+        return -1;
+    fpl_hdr_quality_share(menu, resident->hdr_menu->selection);
+    if (fpl_hdr_quality_restore(menu, &slots_platform.hdr_preference) != 0 &&
+        fpl_hdr_quality_sync(menu) != 0)
+        return -1;
+    quality_menu_ready = true;
+    return 0;
+}
+
+static int start_quality_menu(void *context, uint32_t app, uint32_t pool, uint32_t bytes)
+{
+    (void)context;
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    const struct fpl_lut_color_resource_api resources = {
+        &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,
+        native_write32, native_publish, native_unload, native_release_cache,
+        native_pool_prefix_matches,
+    };
+    if (!quality_menu_ready || bytes != profile->pool.bytes)
+        return -1;
+    if (!resident->hdr_menu->register_icons(app)) {
+        native_menu.registration_detail = 11u;
+        return -1;
+    }
+    const int result = fpl_hdr_menu_pages_start(&quality_pages, &quality_storage, &resources,
+                                               app, pool, &profile->pool, quality_asset_pages);
+    native_menu.registration_detail = result == 0 ? 0u :
+        10u | (quality_pages.phase << 8) | (quality_pages.page << 12) |
+        ((uint32_t)quality_pages.pages[quality_pages.page].wait_reason << 16);
+    return result;
+}
+
+static int stop_quality_menu(void *context)
+{
+    if (quality_menu_ready) {
+        fpl_hdr_quality_share(context, NULL);
+        quality_menu_ready = false;
+    }
+    return fpl_hdr_menu_pages_stop(&quality_pages, &quality_storage);
+}
+#endif
+
+static bool setup_native_menu(void *base, uint32_t size)
+{
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
+    const FplHdrMenuData *asset = resident->hdr_menu;
+    if (!asset || !asset->menu_name || !asset->selection || !asset->allocate_pages || !asset->release_pages ||
+        !asset->register_icons ||
+        !profile->pages ||
+        !profile->page_bytes || profile->page_bytes > 0x300000u ||
+        profile->pool.bytes != menu_pool_bytes() || asset->asset_bytes != profile->asset_bytes ||
+        quality_storage.address || quality_menu_ready)
+        return false;
+    for (unsigned i = 0; i < sizeof "MV_fpL_HDRQuality"; ++i)
+        if (asset->menu_name[i] != fpl_hdr_quality_menu_key[i])
+            return false;
+    if (!fpl_hdr_menu_asset_read(asset->asset, asset->asset_bytes, profile->pool.bytes,
+            profile->pages, quality_asset_pages, quality_asset_edits, FPL_HDR_QUALITY_EDIT_CAPACITY))
+        return false;
+    quality_storage = (struct fpl_hdr_page_storage){
+        .allocate = allocate_quality_pages, .release = release_quality_pages, .bytes = profile->page_bytes,
+    };
+#endif
     const struct fpl_display_menu_resource_api resource_api = {
         &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,
         native_write32, native_publish, native_unload, native_release_cache,
@@ -130,8 +259,15 @@ static void setup_native_menu(void *base, uint32_t size)
         .set_color_files = set_color_files,
 #endif
         .select = fpl_plugin_display_menu_select,
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        .quality_context = &quality_menu,
+        .quality_pages_start = start_quality_menu, .quality_pages_stop = stop_quality_menu,
+        .stable_quality_name = asset->menu_name,
+        .quality_select = fpl_hdr_quality_menu_selected, .quality_sync = sync_quality_menu,
+#endif
     };
     fpl_display_menu_native_init(&native_menu, &api);
+    return true;
 }
 
 #endif
@@ -493,7 +629,7 @@ static int live_pages_step(void)
         return menu;
     const struct fpl_lut_color_resource_api api = {
         &native_menu, native_gui_owner, native_owned_range, native_read32, native_read8,
-        native_write32, native_publish, native_unload, native_release_cache,
+        native_write32, native_publish, native_unload, native_release_cache, NULL,
     };
     uint32_t offset = 0;
     for (unsigned i = 0; i < 6; ++i) {
@@ -659,6 +795,13 @@ static uint32_t on_gui(const struct aux_resident_call *call)
         return result == 1;
     }
 #ifndef FPL_DISPLAY_OBSERVE_ONLY
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    if (atomic_load_explicit(&slots_platform.hdr_preference, memory_order_acquire) ==
+        FPL_HDR_QUALITY_UNKNOWN) {
+        fpl_plugin_diag[DISPLAY_MENU_INSTALL_STATE] = DISPLAY_MENU_DEFERRED;
+        return 1;
+    }
+#endif
     {
         int result = 1;
 #ifdef FPL_LUT_RUNTIME
@@ -670,13 +813,37 @@ static uint32_t on_gui(const struct aux_resident_call *call)
 #endif
         if (lut_start())
 #endif
+        {
+#ifdef FPL_DISPLAY_HDR_QUALITY
+            const bool pending = !native_menu.quality_pages_finished && !native_menu.fault;
+            const uint32_t started = pending ? hdr_menu_tick() : 0;
+            if (pending && !fpl_plugin_diag[HDR_FIRST_IDLE_TICK])
+                fpl_plugin_diag[HDR_FIRST_IDLE_TICK] = started;
+#endif
             result = fpl_display_menu_native_start_step(&native_menu);
+#ifdef FPL_DISPLAY_HDR_QUALITY
+            if (pending) {
+                const uint32_t ended = hdr_menu_tick();
+                fpl_plugin_diag[HDR_GUI_WORK_US] += ended - started;
+                if (native_menu.quality_pages_installed && !fpl_plugin_diag[HDR_CORE_READY_TICK])
+                    fpl_plugin_diag[HDR_CORE_READY_TICK] = ended;
+                if (quality_pages.prepared == FPL_HDR_QUALITY_PAGES &&
+                    quality_pages.pages[FPL_HDR_QUALITY_CORE_PAGES].installed &&
+                    native_menu.quality_pages_finished && !native_menu.registration_detail)
+                    fpl_plugin_diag[HDR_UI_READY_TICK] = ended;
+            }
+#endif
+        }
         fpl_plugin_diag[DISPLAY_MENU_INSTALL_STATE] = result == 0 ? DISPLAY_MENU_INSTALLED :
             result == 1 ? DISPLAY_MENU_DEFERRED : DISPLAY_MENU_FAILED;
+        uint32_t expected_subscriptions = tap_menu_name ? 7u : flip_menu_name ? 3u : 1u;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        expected_subscriptions |= 1u << FPL_DISPLAY_MENU_QUALITY_SLOT;
+#endif
         fpl_plugin_diag[DISPLAY_MENU_INSTALL_FLAGS] =
             (native_menu.prepared ? 1u : 0u) |
             (native_menu.registered ? 2u : 0u) |
-            (native_menu.subscribed == (tap_menu_name ? 7u : flip_menu_name ? 3u : 1u) ? 4u : 0u) |
+            (native_menu.subscribed == expected_subscriptions ? 4u : 0u) |
             (native_menu.installed || native_menu.resources.installed ? 8u : 0u) |
             (native_menu.fault || native_menu.resources.fault ? 16u : 0u) |
             (native_menu.resource_api.gui_owner(native_menu.resource_api.context) ? 32u : 0u) |
@@ -787,8 +954,11 @@ static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
         !register_entries())
         return 0;
 #ifdef FPL_DISPLAY_MENU_NATIVE
-    setup_native_menu((void *)(uintptr_t)native_menu.api.module_base,
-                      native_menu.api.module_bytes);
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    begin_hdr_menu_timing();
+#endif
+    if (!setup_native_menu((void *)(uintptr_t)native_menu.api.module_base, native_menu.api.module_bytes))
+        return 0;
 #endif
 #ifdef FPL_PAGE_BUFFER_PROBE
     page_buffer_sampled = false;
@@ -819,8 +989,15 @@ static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
 int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descriptor[4])
 {
     (void)descriptor;
-    if (!api || api->vtable != FPL_OWNED_TASK_API_MAGIC || api->stop_fn || api->quiesce_fn)
+    if (!api || api->stop_fn || api->quiesce_fn)
         return 0;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC)
+        return 0;
+#else
+    if (api->vtable != FPL_OWNED_TASK_API_MAGIC)
+        return 0;
+#endif
     resident = (FplOwnedTaskApi *)api;
     if (!resident->register_display || !resident->detach_display)
         return 0;
@@ -871,7 +1048,11 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         return 0;
     lut_runtime = (struct fpl_upstream_lut_runtime *)(((uintptr_t)lut_buffer + 63u) & ~63u);
 #endif
-    setup_native_menu(base, size);
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    begin_hdr_menu_timing();
+#endif
+    if (!setup_native_menu(base, size))
+        return 0;
 #ifdef FPL_ICON_STATE_PROBE
     resident_icon_bytes = 0;
     resident_icon_query[0] = FPL_RESIDENT_DISPLAY_LUT_ICONS;
@@ -896,16 +1077,6 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     fpl_display_menu_bridge_init(&menu_bridge, &config);
     applied_menu_sequence = 2u;
     begin_report(config);
-    struct fpl_display_settings settings = {.options = {1.0, false, false}};
-    if (!fpl_display_runtime_dispatch(&runtime, FPL_DISPLAY_SETTINGS, &settings) ||
-        !register_entries())
-        return 0;
-    api->stop_ctx = (uint32_t)(uintptr_t)fpl_plugin_diag;
-    api->stop_fn = (uint32_t)(uintptr_t)stop;
-    api->quiesce_fn = (uint32_t)(uintptr_t)quiesce;
-#ifdef FPL_LUT_FROM_CARD
-    lut_load_recipe();
-#endif
 #if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
     {
         const uint32_t feature_mask =
@@ -918,6 +1089,20 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
 #endif
         fpl_display_slots_platform_init(&slots_platform, &menu_bridge, &native_menu,
                                         &stopping, feature_mask);
+    }
+#endif
+    struct fpl_display_settings settings = {.options = {1.0, false, false}};
+    if (!fpl_display_runtime_dispatch(&runtime, FPL_DISPLAY_SETTINGS, &settings) ||
+        !register_entries())
+        return 0;
+    api->stop_ctx = (uint32_t)(uintptr_t)fpl_plugin_diag;
+    api->stop_fn = (uint32_t)(uintptr_t)stop;
+    api->quiesce_fn = (uint32_t)(uintptr_t)quiesce;
+#ifdef FPL_LUT_FROM_CARD
+    lut_load_recipe();
+#endif
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    {
         if (fpl_display_slots_firmware_ok() && resident->start_owned_task) {
             int (*start_owned)(const FplLoaderApi *, uint32_t, uint32_t) =
                 (int (*)(const FplLoaderApi *, uint32_t, uint32_t))(uintptr_t)
@@ -931,6 +1116,11 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
             else
                 atomic_store_explicit(&slots_platform.task_active, false, memory_order_release);
         }
+#ifdef FPL_DISPLAY_HDR_QUALITY
+        if (!slots_platform.task_started)
+            atomic_store_explicit(&slots_platform.hdr_preference, FPL_HDR_CAPTURE_STOCK,
+                                  memory_order_release);
+#endif
     }
 #endif
     fpl_plugin_diag[1] = 1;

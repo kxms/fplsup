@@ -1,4 +1,5 @@
 #include "display_slots.h"
+#include "display_slots_platform.h"
 #include "menu_bridge.h"
 
 #include <assert.h>
@@ -334,6 +335,38 @@ static void test_per_custom_independence_and_switching(void)
     assert(slot0_flip == 0u);
 }
 
+static void test_unset_editor_saves_to_active_custom(void)
+{
+    assert(fpl_display_editing_custom(0u, 1u) == 1u);
+    assert(fpl_display_editing_custom(0u, FPL_DISPLAY_SLOT_NONE) == 0u);
+    assert(fpl_display_editing_custom(2u, 1u) == 2u);
+    assert(fpl_display_editing_custom(4u, 1u) == FPL_DISPLAY_SLOT_NONE);
+    assert(fpl_display_editing_custom(FPL_EDITING_CUSTOM_UNSET, FPL_DISPLAY_SLOT_NONE) == FPL_DISPLAY_SLOT_NONE);
+
+    struct mock_env env;
+    init_env(&env, 1u << FPL_DISPLAY_MENU_DESQUEEZE);
+    env.live_custom = 1u;
+    env.editing_custom = fpl_display_editing_custom(FPL_EDITING_CUSTOM_UNSET, env.live_custom);
+    fpl_display_slots_poll(&env.slots);
+    assert(fpl_display_slots_on_select(&env.slots, FPL_DISPLAY_MENU_DESQUEEZE, 1u));
+    fpl_display_slots_poll(&env.slots);
+    assert(env.slots.slots[0].squeeze_milli == 1000u);
+    assert(env.slots.slots[1].squeeze_milli == 1333u);
+    assert(env.slots.slots[FPL_DISPLAY_SLOT_CUSTOMS + 1u].squeeze_milli == 1000u);
+
+    env.editing_custom = FPL_DISPLAY_SLOT_NONE;
+    for (unsigned i = 0; i < FPL_DISPLAY_SAVE_STABLE_TICKS; ++i)
+        fpl_display_slots_poll(&env.slots);
+    assert(env.write_cfg_calls == 1u);
+    struct mock_env restarted;
+    init_env(&restarted, 1u << FPL_DISPLAY_MENU_DESQUEEZE);
+    memcpy(restarted.cfg_words, env.cfg_words, sizeof restarted.cfg_words);
+    restarted.has_cfg = true;
+    assert(fpl_display_slots_load(&restarted.slots));
+    assert(restarted.slots.slots[0].squeeze_milli == 1000u);
+    assert(restarted.slots.slots[1].squeeze_milli == 1333u);
+}
+
 static void test_push_echo_and_lcd_off(void)
 {
     struct mock_env env;
@@ -533,6 +566,7 @@ int main(void)
     test_bridge_publish_and_read();
     test_encode_decode();
     test_per_custom_independence_and_switching();
+    test_unset_editor_saves_to_active_custom();
     test_push_echo_and_lcd_off();
     test_persistence_debounce_revert_recording_retry_and_reload();
     test_relayout_transitions();

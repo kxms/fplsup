@@ -1,0 +1,12 @@
+#ifndef FPL_HDR_CAPTURE_IDENTITY_H
+#define FPL_HDR_CAPTURE_IDENTITY_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* These fp L 3.02 callers hand the existing observer frame-owned objects. */
+uint32_t fpl_hdr_frame_at_scope(uint32_t return_site, uint32_t source_descriptor);
+uint32_t fpl_hdr_frame_at_jpeg_writer(uint32_t return_site, uint32_t filename);
+bool fpl_hdr_jpeg_segment_matches(uint32_t jpeg, uint32_t bytes, uint32_t segment, uint32_t length);
+
+#endif

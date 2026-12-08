@@ -165,7 +165,8 @@ def owned_payload(image, metadata, stage, compiler, *, boot_record=None):
 def build(output, compiler="clang", display_hooks=False, color_hooks=False, file_views=None,
           icon_state=None, color_tile=None, *, lut_loader_services=None, lut_boot_handoff=False,
           lut_boot_preflight=False, lut_boot_trial=False, boot_record=None, include_test_worker=True,
-          display_boot_image=None, hdr_boot_image=None, firmware=None):
+          display_boot_image=None, hdr_boot_image=None, firmware=None, hdr_menu_asset=None,
+          hdr_menu_icons=None):
     if lut_boot_preflight and lut_boot_trial:
         raise ValueError("Choose either the LUT preflight or the photo trial")
     lut_boot_mode = 2 if lut_boot_trial else int(lut_boot_preflight)
@@ -178,12 +179,36 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         magic, version, base, length, fixups = struct.unpack_from("<5I", display_boot_image)
         if (magic, version, base) != (0x314d5046, 2, 0x10000000) or length + 32 + fixups * 16 != len(display_boot_image):
             raise ValueError("Card display boot requires a complete FPM2 module")
+    hdr_geometry = False
     if hdr_boot_image is not None:
         if include_test_worker or not 32 <= len(hdr_boot_image) <= 32 + 524288 + 16 * 4096:
             raise ValueError("Card HDR boot requires a valid FPM1 module in the release resident")
         magic, version, base, length, fixups = struct.unpack_from("<5I", hdr_boot_image)
         if (magic, version, base) != (0x314d5046, 1, 0x10000000) or length + 32 + fixups * 16 != len(hdr_boot_image):
             raise ValueError("Card HDR boot requires a complete FPM1 module")
+        diag, = struct.unpack_from("<I", hdr_boot_image, 24)
+        hdr_geometry = (diag <= length - 136 and
+                        hdr_boot_image[32 + diag + 128:32 + diag + 136] == b"GEO1\x02\0\0\0")
+        if hdr_geometry:
+            if diag > length - (32 + 57) * 4 or firmware is None or hdr_menu_asset is None:
+                raise ValueError("HDR geometry diagnostics require the fp L MAIN image and quality menu")
+            for address, words in (
+                (0xC039B170, (0xE92D44F0, 0xE1A07000, 0xE1A04001)),
+                (0xC068FC84, (0xE285C004, 0xE08C0203, 0xFAEA37D7)),
+                (0xC068FD30, (0xE08C3203, 0xE283002C, 0xFAEA3812)),
+            ):
+                if struct.unpack_from("<3I", firmware, address - 0xC0000000) != words:
+                    raise ValueError(f"HDR geometry factory signature mismatch at {address:#x}")
+    if hdr_menu_asset is not None:
+        if not display_boot_image or not hdr_boot_image or not 16 <= len(hdr_menu_asset) <= 262144:
+            raise ValueError("HDR menu resources require both release modules")
+        if struct.unpack_from("<4s2I", hdr_menu_asset) != (b"HQR1", len(hdr_menu_asset), 4):
+            raise ValueError("Invalid HDR menu data header")
+    if (hdr_menu_asset is None) != (hdr_menu_icons is None):
+        raise ValueError("Supply the HDR quality pages and image pack together")
+    if hdr_menu_icons is not None and (not 20 <= len(hdr_menu_icons) <= 32768 or
+                                      not hdr_menu_icons.startswith(b"NBR\0\x01\x05")):
+        raise ValueError("Invalid HDR image pack")
     _, profile_journal = restore_profile(display_hooks, color_hooks, bool(file_views))
     output = output.resolve()
     if output.exists():
@@ -224,6 +249,17 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             b'.section .rodata.fpl_hdr_boot,"a",%progbits\n.balign 4\n'
             b'.global fpl_card_hdr_image\nfpl_card_hdr_image:\n.incbin "hdr-boot.fpm"\n'
             b'.global fpl_card_hdr_image_end\nfpl_card_hdr_image_end:\n'
+        )
+    if hdr_menu_asset is not None:
+        inputs["hdr-menu.hqr"] = hdr_menu_asset
+        inputs["hdr-icons.nbr"] = hdr_menu_icons
+        inputs["fpl-usb-debug/capture_modes.h"] = (source.parents[1] / "hdr/capture_modes.h").read_bytes()
+        inputs["hdr-menu.S"] = (
+            b'.section .rodata.fpl_hdr_menu,"a",%progbits\n.balign 4\n'
+            b'.global fpl_card_hdr_menu_asset\nfpl_card_hdr_menu_asset:\n.incbin "hdr-menu.hqr"\n'
+            b'.global fpl_card_hdr_menu_asset_end\nfpl_card_hdr_menu_asset_end:\n'
+            b'.balign 4\n.global fpl_card_hdr_icons\nfpl_card_hdr_icons:\n.incbin "hdr-icons.nbr"\n'
+            b'.global fpl_card_hdr_icons_end\nfpl_card_hdr_icons_end:\n'
         )
     if icon_state is not None:
         if not display_hooks or not 68 <= len(icon_state) <= 4096:
@@ -298,6 +334,11 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         if hdr_boot_image is not None:
             flags += ("-DFPL_RESIDENT_HDR_BOOT",)
             sources += ("hdr-boot.S",)
+        if hdr_geometry:
+            flags += ("-DFPL_RESIDENT_HDR_GEOMETRY",)
+        if hdr_menu_asset is not None:
+            flags += ("-DFPL_RESIDENT_HDR_MENU",)
+            sources += ("hdr-menu.S",)
         if icon_state is not None:
             flags += ("-DFPL_RESIDENT_LUT_ICONS",)
         sources += DISPLAY_SOURCES if display_hooks else ()
@@ -312,7 +353,7 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         for name in sources:
             obj = stage / (Path(name).stem + ".o")
             subprocess.run([compiler, *flags, *includes, "-c", str(stage / name),
-                            "-o", str(obj)], cwd=stage if name in ("display-boot.S", "hdr-boot.S") else None, check=True)
+                            "-o", str(obj)], cwd=stage if name in ("display-boot.S", "hdr-boot.S", "hdr-menu.S") else None, check=True)
             objects.append(obj)
         if lut_service_object is not None:
             service = stage / "lut-loader-services.o"
@@ -342,6 +383,15 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             end = metadata["exports"]["fpl_card_hdr_image_end"]
             if start % 4 or image[start:end] != hdr_boot_image:
                 raise ValueError("The resident lost the embedded HDR boot module")
+        if hdr_menu_asset is not None:
+            start = metadata["exports"]["fpl_card_hdr_menu_asset"]
+            end = metadata["exports"]["fpl_card_hdr_menu_asset_end"]
+            if start % 4 or image[start:end] != hdr_menu_asset:
+                raise ValueError("The resident lost the separate HDR menu data")
+            start = metadata["exports"]["fpl_card_hdr_icons"]
+            end = metadata["exports"]["fpl_card_hdr_icons_end"]
+            if start % 4 or image[start:end] != hdr_menu_icons:
+                raise ValueError("The resident lost the HDR image pack")
         owned = owned_payload(image, metadata, stage, compiler, boot_record=boot_record)
         symbols = (json.dumps(metadata, indent=2) + "\n").encode("ascii")
         digest = sha256(image).hexdigest()
@@ -366,8 +416,13 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         }
         if display_boot_image is not None:
             receipt["display_boot_sha256"] = sha256(display_boot_image).hexdigest()
+        if hdr_geometry:
+            receipt["hdr_geometry_diagnostic"] = True
         if hdr_boot_image is not None:
             receipt["hdr_boot_sha256"] = sha256(hdr_boot_image).hexdigest()
+        if hdr_menu_asset is not None:
+            receipt["hdr_menu_asset_sha256"] = sha256(hdr_menu_asset).hexdigest()
+            receipt["hdr_menu_icons_sha256"] = sha256(hdr_menu_icons).hexdigest()
         if color_hooks:
             receipt["color_hooks"] = True
         if file_views:
