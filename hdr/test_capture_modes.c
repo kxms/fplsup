@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { FACTORY_ROWS = 5, JPEG_FINE = 2, DNG_JPEG = 0 };
+enum { FACTORY_ROWS = 5, JPEG_FINE = 2, JPEG_NORMAL = 3, JPEG_BASIC = 4, DNG_JPEG = 0 };
 
 struct fake_menu {
     uint32_t factory;
@@ -83,6 +83,12 @@ int main(void)
     fake.capture_factory = DNG_JPEG;
     struct fpl_hdr_shot_quality shot = fpl_hdr_quality_for_shot(&source);
     assert(shot.factory_known && shot.factory_quality == DNG_JPEG && shot.mode == FPL_HDR_CAPTURE_STOCK);
+    fake.capture_factory = JPEG_NORMAL;
+    shot = fpl_hdr_quality_for_shot(&source);
+    assert(shot.factory_known && shot.factory_quality == JPEG_NORMAL && shot.mode == FPL_HDR_CAPTURE_STOCK);
+    fake.capture_factory = JPEG_BASIC;
+    shot = fpl_hdr_quality_for_shot(&source);
+    assert(shot.factory_known && shot.factory_quality == JPEG_BASIC && shot.mode == FPL_HDR_CAPTURE_STOCK);
     fake.capture_factory = JPEG_FINE;
     shot = fpl_hdr_quality_for_shot(&source);
     assert(shot.factory_known && shot.factory_quality == JPEG_FINE && shot.mode == FPL_HDR_CAPTURE_JPEG);

@@ -41,10 +41,16 @@ The old seven-choice UI used a different runtime and set both HDR rows to DNG + 
 
 The local all-Tools candidate keeps all 180,476 bytes of its existing pool and appends 396 bytes. The four rebuilt pages passed the existing semantic and seven-choice cursor checks. The current menu lifecycle accepts the extended pool and has a same-owner start/stop interface for the four pages. The page batch checks the resources before installation and restores them in reverse order before Tools releases the pool.
 
+The host resource checks also passed with a fixture that filled the entire existing LUT reserve. Both HDR labels resolve on Main, QS Common, QS STILL and the STILL view banner. Main has seven independent selection paths, and the private QS cursor has seven positions. The original five-position cursor used elsewhere is byte-identical.
+
 The menu installer has a shared Main/QS quality subscription for the private variable `MV_fpL_HDRQuality`. It syncs the initial row before the pages are opened and restores the pages before removing that subscription. A refused selection restores the canonical row. The HDR callback records the actual factory quality and resolved HDR mode for each shot. If quality is missing, mismatched, or the menu selection changes during the read, the exposure follows the factory path. Read the quality diagnostic after each shot has finished saving.
 
-The display package still needs to supply the quality page client and the factory setting adapter. The original still callback carries no documented factory quality field. Bind a verified capture-request quality source, then verify the actual JPEG/DNG file sets on camera.
+The display package still needs to supply the quality page client and the factory setting adapter. The four rebuilt pages require 1,797,676 bytes of aligned runtime buffers, separate from the module image. The original still callback carries no documented factory quality field. Bind a verified capture-request quality source, then verify the actual JPEG/DNG file sets on camera.
+
+## First hardware acceptance
+
+Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS and the view banner agree, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select HDR+DNG from QS, check the Main and view labels, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. Exercise the neighboring factory Fine row and check that it saves an ordinary JPEG. Check that the existing Tools and COLOR menus still open and respond with LUT installed.
 
 ## JPEG compatibility follow-up
 
-Start at 9.5K, 3:2, with JPEG Fine. With size held fixed, check Normal and Basic through the original JPEG capture path to establish whether the writer and HDR mux accept them. With quality held at Fine, check 6.2K and 4.8K and compare the image and embedded map dimensions. Check each file for a decodable gain map, matched highlight geometry and the expected file count. Keep normal camera size and compression controls intact. The 2384 × 1584 requirement applies to 61 MP; the original algorithm derives the grid from the actual image size in other modes.
+After first acceptance, check Normal and Basic through the original JPEG capture path with size held fixed. With quality held at Fine, check 6.2K and 4.8K and compare the image and embedded map dimensions. Check each file for a decodable gain map, matched highlight geometry and the expected file count. Keep normal camera size and compression controls intact. The 2384 × 1584 requirement applies to 61 MP; the original algorithm derives the grid from the actual image size in other modes.

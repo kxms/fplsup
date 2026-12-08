@@ -22,6 +22,7 @@ SOURCE_PAGES = (
     "ui_QS_STILL_extended.page", "ui_LV_STILL_MEDIUM_extended.page",
 )
 FACTORY_PAGE_NAMES = ("B2_2", "QS_Common", "QS_STILL", "LV_STILL_MEDIUM")
+HDR_LABELS = ("HDR+DNG", "HDR")
 PROPERTY_MASK_AT = {0x10004: 28, 0x10005: 28, 0x10006: 32, 0x10009: 32, 0x1000E: 28}
 PROPERTY_BYTES = (4, 4, 4, 4, 16, 16, 8, 12, 16, 4, 4, 5, 4, 4, 4)
 SCHEMA = Path(__file__).resolve().parents[1] / "display" / "ui_component_schema.json"
@@ -157,7 +158,19 @@ def rebase_page(page, old_pool, new_pool, mapping, schema):
             variable_bindings += text == "MV_fpL_HDRQuality"
     if not rewritten or not variable_bindings:
         raise ValueError("Page does not carry the retained quality control bindings")
-    return bytes(out), {"string_refs": rewritten, "quality_bindings": variable_bindings}
+    mode_labels = dict.fromkeys(HDR_LABELS, 0)
+    for _, tag, record in records(out):
+        for field in string_fields(tag, record, new_pool, schema):
+            reference = word(record, field)
+            if reference == 0xffffffff:
+                continue
+            text = resolve(new_pool, reference)
+            if text in mode_labels:
+                mode_labels[text] += 1
+    if not all(mode_labels.values()):
+        raise ValueError("Page does not carry both HDR labels")
+    return bytes(out), {"string_refs": rewritten, "quality_bindings": variable_bindings,
+                        "mode_labels": mode_labels}
 
 
 def trim_edit(start, before, after):
@@ -261,6 +274,7 @@ def build(source_dir, existing_pool, output, main=None, page_index=None):
     (output / "manifest.json").write_text(json.dumps({
         "camera_install_ready": False,
         "existing_pool_bytes": len(shared_pool), "existing_pool_sha256": digest(shared_pool),
+        "page_buffer_bytes": sum((len(page) + 3) & ~3 for page in pages.values()),
         "pool_bytes": len(pool), "pool_sha256": digest(pool), "pages": manifest,
     }, indent=2) + "\n")
     print(f"Merged {len(pages)} quality pages; preserved {len(shared_pool)} bytes of the Tools/LUT pool")
