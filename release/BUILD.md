@@ -31,4 +31,10 @@ neither and defaults to the original version.
 
 The output contains the composer and its ZIP downloads. Serve only the output directory to preview it. Keep the local firmware, camera data, and intermediate builds outside the site. Offline checks verify the downloads.
 
+To add Ultra HDR, also pass `--hdr-menu-inputs DONOR QS_DONOR INDEX ICONS`.
+Use the local seven-choice quality resources, the single-overlay QS donor, the
+fp L 3.02 page index and the NBR from `hdr/build_quality_icons.py`.
+The builder rebases the HDR pages into the shared string pool for each display
+selection. Use `--hdr-only` to build the HDR additions for an existing composer.
+
 Some feature combinations still need camera testing.

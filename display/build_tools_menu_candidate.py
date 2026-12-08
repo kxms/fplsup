@@ -201,7 +201,8 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
           reserve_color_label: bool = False, with_tap: bool = False,
           with_desqueeze: bool = True, *,
           shared_pool: bool = False) -> tuple[bytes, bytes, dict]:
-    if not (with_desqueeze or with_flip or with_tap):
+    has_rows = with_desqueeze or with_flip or with_tap
+    if not has_rows and not shared_pool:
         raise ValueError("Select at least one Tools row")
     if shared_pool and reserve_color_label:
         raise ValueError("Shared pool mode preserves the existing COLOR strings")
@@ -215,6 +216,14 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
     for data, digest, label in expected:
         if sha256(data).hexdigest() != digest:
             raise ValueError(f"pinned {label} hash mismatch")
+    if not has_rows:
+        pool = pool_data + bytes(SHARED_POOL_RESERVE_BYTES)
+        return page, pool, {
+            "status": "OFFLINE_MENU_PAGE_CANDIDATE_NOT_DEPLOYABLE",
+            "candidate": {"page_sha256": PAGE_SHA256, "string_pool_sha256": sha256(pool).hexdigest(),
+                          "shared_pool_reserve_bytes": SHARED_POOL_RESERVE_BYTES, "rows": {}},
+            "remaining_gates": ["camera menu rendering and selection test"],
+        }
 
     remapper_module, remapper_path = load_fpsup_builder(fpsup_root, with_tap)
     pool = remapper_module.PrivatePool(pool_data)

@@ -43,8 +43,10 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def display_module(work, firmware, upstream, features):
-    name = "-".join(features)
+def display_module(work, firmware, upstream, features, hdr_menu_inputs=None):
+    name = "-".join(features) or "none"
+    if hdr_menu_inputs:
+        name += "-uhdr"
     menu = work / f"menu-{name}"
     build = work / f"display-{name}"
     flags = [flag for enabled, flag in (
@@ -52,12 +54,21 @@ def display_module(work, firmware, upstream, features):
         ("zoom" in features, "--with-tap"),
         ("flip" in features, "--with-flip"),
     ) if enabled]
-    for script, arguments in (
-        ("build_tools_menu_candidate.py", [firmware, upstream, menu, "--shared-pool", *flags]),
-        ("build_module.py", [build, "--menu-candidate", menu, "--limit-to-menu"]),
-    ):
-        subprocess.run([sys.executable, str(ROOT / "display" / script), *map(str, arguments)],
-                       cwd=ROOT, check=True, capture_output=True)
+    subprocess.run([sys.executable, str(ROOT / "display/build_tools_menu_candidate.py"),
+                    *map(str, (firmware, upstream, menu)), "--shared-pool", *flags],
+                   cwd=ROOT, check=True, capture_output=True)
+    quality = None
+    command = [sys.executable, str(ROOT / "display/build_module.py"), str(build),
+               "--menu-candidate", str(menu), "--limit-to-menu"]
+    if hdr_menu_inputs:
+        donor, qs_donor, page_index, _icons = hdr_menu_inputs
+        quality = work / f"quality-{name}"
+        subprocess.run([sys.executable, str(ROOT / "hdr/rebase_quality_pages.py"),
+                        *map(str, (donor, menu / "ui-strings.resource", quality)),
+                        "--stock-main", str(firmware), "--page-index", str(page_index),
+                        "--qs-donor", str(qs_donor)], cwd=ROOT, check=True, capture_output=True)
+        command += ["--hdr-menu-assets", str(quality), "--hdr-menu-main", str(firmware)]
+    subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
     receipt = json.loads((build / "build.json").read_text())
     binary = (build / "display.fpm").read_bytes()
     if receipt["payload_sha256"] != digest(binary) or not receipt.get("menu_assets"):
@@ -66,19 +77,20 @@ def display_module(work, firmware, upstream, features):
         raise ValueError("Display module menu does not match the selected controls")
     if any(receipt.get(key) for key in ("observe_only", "upstream_lut", "lut_window_probe", "icon_state_probe")):
         raise ValueError("Display download must contain a regular display module")
-    return build / "display.fpm"
+    return build / "display.fpm", quality
 
 
 def hdr_module(work):
     build = work / "hdr-build"
     result = subprocess.run(
-        [sys.executable, str(ROOT / "hdr" / "build_hdr_plugin.py"), "--out", str(build)],
+        [sys.executable, str(ROOT / "hdr" / "build_hdr_plugin.py"), "--out", str(build),
+         "--quality-modes", "--geometry-diagnostic"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     )
     info = json.loads(result.stdout)["uhdr"]
     fpm = Path(info["fpm"])
     binary = fpm.read_bytes()
-    if info["sha256"] != digest(binary):
+    if info["sha256"] != digest(binary) or not info.get("geometry_diagnostic"):
         raise ValueError("HDR module SHA-256 mismatch after build")
     magic, version, base, length, fixups = struct.unpack_from("<5I", binary)
     if (magic, version, base) != (0x314D5046, 1, 0x10000000) or length + 32 + fixups * 16 != len(binary):
@@ -86,7 +98,7 @@ def hdr_module(work):
     return fpm
 
 
-def card_members(build, mode, lut, display_boot, hdr_boot=None):
+def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, icons=None):
     path = build / "fast.zip"
     receipt = verify_package(path)
     if receipt["resident_image"].get("continuous_test_worker") is not False:
@@ -97,6 +109,12 @@ def card_members(build, mode, lut, display_boot, hdr_boot=None):
     expected_hdr = digest(hdr_boot.read_bytes()) if hdr_boot else None
     if receipt["resident_image"].get("hdr_boot_sha256") != expected_hdr:
         raise ValueError("Card includes the wrong Ultra HDR boot module")
+    if hdr_boot and not (
+        receipt["resident_image"].get("hdr_geometry_diagnostic") is True and
+        receipt["resident_image"].get("hdr_menu_asset_sha256") == digest((quality / "quality-pages.hqr").read_bytes()) and
+        receipt["resident_image"].get("hdr_menu_icons_sha256") == digest(icons.read_bytes())
+    ):
+        raise ValueError("Expected the aligned HDR module and its native quality menu and labels")
     expected = {"AutoRun.txt", CORE_FILES[mode]} | (LUT_FILES if lut else set())
     if set(receipt["files"]) != expected:
         raise ValueError(f"{mode} download has unexpected card files")
@@ -127,7 +145,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False):
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
         if hdr:
-            text.append("Ultra HDR JPEG 会随卡自动加载：在 DNG+J 拍摄或机内「回放 → DNG 显影」时，利用 14 位线性的未裁切高光自动生成 ISO 21496-1 / Ultra HDR 增益图并封装到 JPEG 中。")
+            text.append("在 STILL 使用 61 MP（9.5K、3:2），从画质菜单选 HDR（只写 JPG）或 DNG+H（另存 DNG）。两种模式都采用原厂畸变对齐。")
         if developer:
             text.append("使用 USB 工具时，请在相机上选「相机操控」，并在电脑上安装 `pyusb` 和 `libusb-package`。")
         if display:
@@ -150,7 +168,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False):
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
         if hdr:
-            text.append("Ultra HDR JPEG loads from the card at power-on: DNG+J captures and in-camera PLAY → DNG Development automatically embed an ISO 21496-1 / Ultra HDR gain map from the 14-bit Bayer highlights.")
+            text.append("In STILL, use 61 MP (9.5K, 3:2) and choose HDR for an Ultra HDR JPEG or DNG+H for the JPEG plus a DNG. Both modes follow the camera’s lens correction.")
         if developer:
             text.append("For USB tools, select Camera Control on the camera and install `pyusb` and `libusb-package` on the computer.")
         if display:
@@ -192,8 +210,10 @@ def lut_resources(args, profile):
     return resources
 
 
-def compile_card(args, work, mode, lut_profile, features, display_boot, hdr_boot=None):
+def compile_card(args, work, mode, lut_profile, features, display, hdr_boot=None):
     resources = lut_resources(args, lut_profile)
+    display_boot, quality = display
+    icons = args.hdr_menu_inputs[-1] if hdr_boot else None
     hdr_tag = "-uhdr" if hdr_boot else ""
     build_path = work / f"{mode}-{lut_profile}-{'-'.join(features) or 'none'}{hdr_tag}"
     command = [sys.executable, str(ROOT / "usb/build_card.py"), str(args.firmware),
@@ -203,11 +223,12 @@ def compile_card(args, work, mode, lut_profile, features, display_boot, hdr_boot
     if display_boot:
         command += ["--display-boot", str(display_boot)]
     if hdr_boot:
-        command += ["--hdr-boot", str(hdr_boot)]
+        command += ["--hdr-boot", str(hdr_boot), "--hdr-menu-asset", str(quality / "quality-pages.hqr"),
+                    "--hdr-menu-icons", str(icons)]
     if resources:
         command += ["--lut-boot-full-trial", "--lut-offline", *map(str, resources)]
     subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
-    return card_members(build_path, mode, bool(resources), display_boot, hdr_boot=hdr_boot)
+    return card_members(build_path, mode, bool(resources), display_boot, hdr_boot, quality, icons)
 
 
 def package_card(path, card, mode, lut_profile, features, developer, hdr=False):
@@ -240,14 +261,17 @@ def build_selection(args):
             not isinstance(developer, bool) or
             not isinstance(adjustments, bool) or (adjustments and not lut)):
         raise ValueError("Invalid startup, display, LUT, Ultra HDR or developer tools selection")
-    if features and not args.upstream:
-        raise ValueError("The selected display tools require --upstream")
+    if (features or hdr) and not args.upstream:
+        raise ValueError("The selected display tools and HDR require --upstream")
+    if hdr and not args.hdr_menu_inputs:
+        raise ValueError("The HDR selection requires --hdr-menu-inputs")
     lut_profile = "lut-adjustments" if adjustments else "lut" if lut else "none"
     lut_resources(args, lut_profile)
     features = tuple(name for name in DISPLAY_ROWS if name in features)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        display = display_module(work, args.firmware, args.upstream, features) if features else None
+        display = display_module(work, args.firmware, args.upstream, features,
+                                 args.hdr_menu_inputs if hdr else None) if features or hdr else (None, None)
         hdr_fpm = hdr_module(work) if hdr else None
         card = compile_card(args, work, mode, lut_profile, features, display, hdr_boot=hdr_fpm)
         package_card(args.output, card, mode, lut_profile, features, developer, hdr=hdr)
@@ -273,20 +297,24 @@ def build(args):
             shutil.copyfile(RELEASE / name, site / name)
         (site / ".nojekyll").touch()
         manifest = {}
-        displays = {(): None}
-        for count in range(1, len(DISPLAY_ROWS) + 1):
-            for features in itertools.combinations(DISPLAY_ROWS, count):
-                displays[features] = display_module(work, args.firmware, args.upstream, features)
-        hdr_fpm = hdr_module(work)
-        profiles = list(itertools.product(MODES, lut_profiles, displays, (False, True)))
+        feature_sets = [features for count in range(len(DISPLAY_ROWS) + 1)
+                        for features in itertools.combinations(DISPLAY_ROWS, count)]
+        hdr_choices = (True,) if args.hdr_only else (False, True) if args.hdr_menu_inputs else (False,)
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            jobs = {(features, hdr): workers.submit(display_module, work, args.firmware, args.upstream,
+                    features, args.hdr_menu_inputs if hdr else None)
+                    for features, hdr in itertools.product(feature_sets, hdr_choices) if features or hdr}
+            displays = {key: job.result() for key, job in jobs.items()}
+        hdr_fpm = hdr_module(work) if True in hdr_choices else None
+        profiles = list(itertools.product(MODES, lut_profiles, feature_sets, hdr_choices))
         with ThreadPoolExecutor(max_workers=4) as workers:
             jobs = {profile: workers.submit(compile_card, args, work, *profile[:3],
-                                            displays[profile[2]],
+                                            displays.get((profile[2], profile[3]), (None, None)),
                                             hdr_boot=(hdr_fpm if profile[3] else None))
                     for profile in profiles}
             card_files = {profile: job.result() for profile, job in jobs.items()}
         for mode, lut_profile, features, hdr, developer in itertools.product(
-                MODES, lut_profiles, displays, (False, True), (False, True)):
+                MODES, lut_profiles, feature_sets, hdr_choices, (False, True)):
             display_key = "-".join(features) or "none"
             hdr_suffix = ("uhdr",) if hdr else ()
             developer_suffix = ("dev",) if developer else ()
@@ -308,12 +336,17 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--selection", type=Path, help="Build one card ZIP from the composer's JSON selection")
     parser.add_argument("--upstream", type=Path, help="Local fpSup checkout with the pinned menu remapper")
+    parser.add_argument("--hdr-menu-inputs", type=Path, nargs=4, metavar=("DONOR", "QS_DONOR", "INDEX", "ICONS"),
+                        help="Add aligned 61 MP HDR packages built with the native quality menu")
+    parser.add_argument("--hdr-only", action="store_true", help="Build only the packages with HDR enabled")
     parser.add_argument("--lut-offline", type=Path, nargs=6,
                         metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"))
     parser.add_argument("--lut-adjustments-offline", type=Path, nargs=6,
                         metavar=("SERVICES", "RUNTIME", "EMPTY_LIBRARY", "COLSHARE", "HOME_CARD", "MANAGER"),
                         help="Add downloads with per-LUT contrast, sharpness and saturation")
     args = parser.parse_args()
+    if args.hdr_only and (args.selection or not args.hdr_menu_inputs):
+        parser.error("--hdr-only requires --hdr-menu-inputs and a full build")
     try:
         if args.selection:
             build_selection(args)

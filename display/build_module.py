@@ -128,7 +128,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
         if not menu_candidate:
             raise ValueError("Limiting controls requires a native menu candidate")
         rows = candidate_manifest["candidate"]["rows"]
-        if not rows or not rows.keys() <= MENU_FEATURES.keys():
+        if (not rows and not hdr_menu) or not rows.keys() <= MENU_FEATURES.keys():
             raise ValueError("Unexpected Tools rows in selected menu")
         menu_flags = (f"-DFPL_DISPLAY_MENU_FEATURES={sum(MENU_FEATURES[row] for row in rows)}u",)
         page_bytes = (menu_candidate / "tools-page.resource").stat().st_size

@@ -12,6 +12,10 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.
 3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
 
+## Ultra HDR Photos
+
+Select Ultra HDR Photos in the card composer. In STILL, use 61 MP (9.5K, 3:2) and choose HDR for a JPEG or DNG+H for a JPEG plus a DNG. Both modes follow the camera’s lens correction.
+
 ## New LUT
 
 Select New LUT in the card composer. Choose Original LUT to download the previous version, or clear both boxes for a package without LUT.
