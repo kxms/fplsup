@@ -7,6 +7,8 @@
 #define NBU 0xc18d01a0u
 #define STOCK_POOL 0xc18d01b4u
 #define STOCK_POOL_BYTES 176152u
+#define COLOR_POOL_RESERVE 4096u
+#define TOOLS_POOL_APPEND_BUDGET 4096u
 #define STOCK_PAGE 0xc1d6e7e6u
 #define UI_CACHE 0xc37b6d1cu
 #define UI_PAGE_COUNT 221u
@@ -129,9 +131,17 @@ static bool prepare(struct fpl_lut_color_resources *state,
                     const struct fpl_lut_color_resource_api *api,
                     uint32_t app, uint32_t page, uint32_t pool,
                     uint32_t pool_bytes, bool shared,
-                    const struct fpl_lut_resource_page *resource)
+                    const struct fpl_lut_resource_page *resource,
+                    const struct fpl_lut_shared_pool_profile *profile)
 {
     const size_t page_bytes = resource ? resource->page_bytes : FPL_COLOR_PAGE_BYTES;
+    const uint32_t pool_limit = STOCK_POOL_BYTES + COLOR_POOL_RESERVE +
+                               (profile ? TOOLS_POOL_APPEND_BUDGET : 0u);
+    const bool check_label = shared && (!profile || profile->color_label_present);
+    if (profile && (!shared || (!resource && !profile->color_label_present) ||
+                    pool_bytes != profile->bytes ||
+                    pool_bytes < STOCK_POOL_BYTES + COLOR_POOL_RESERVE || ((pool | pool_bytes) & 3u)))
+        return false;
     if (resource && (!resource->name || !resource->stock_bytes || !page_bytes ||
         resource->stock_address < MAIN_BASE || resource->stock_address >= MAIN_END ||
         resource->stock_bytes > MAIN_END - resource->stock_address ||
@@ -140,7 +150,7 @@ static bool prepare(struct fpl_lut_color_resources *state,
     if (!state || !api || !api->gui_owner || !api->owned_range || !api->read32 ||
         !api->read8 || !api->write32 || !api->publish || !api->unload_layout ||
         !api->release_cache || !api->gui_owner(api->context) || !ram(app, 0x900) ||
-        pool_bytes < FPL_COLOR_POOL_BYTES || pool_bytes > STOCK_POOL_BYTES + 4096u ||
+        pool_bytes < FPL_COLOR_POOL_BYTES || pool_bytes > pool_limit ||
         page_bytes > UINT32_MAX || page > UINT32_MAX - page_bytes || pool > UINT32_MAX - pool_bytes ||
         !api->owned_range(api->context, page, page_bytes) ||
         !api->owned_range(api->context, pool, pool_bytes) ||
@@ -171,7 +181,17 @@ static bool prepare(struct fpl_lut_color_resources *state,
     state->fault = 0;
     state->shared_pool = shared;
     state->resource = resource;
-    if (shared) {
+    if (profile) {
+        /* Verify the stock prefix before preparing any extended page. Tools
+         * retains the existing LUT suffix, so its offsets are never rewritten. */
+        for (uint32_t at = 0; at < STOCK_POOL_BYTES; at += 4u) {
+            if (api->read32(api->context, pool + at) != api->read32(api->context, STOCK_POOL + at)) {
+                state->fault = 1;
+                return false;
+            }
+        }
+    }
+    if (check_label) {
         static const char label[] = "LUT";
         for (unsigned i = 0; i < sizeof label; ++i)
             if (api->read8(api->context, pool + STOCK_POOL_BYTES + i) != (uint8_t)label[i]) {
@@ -197,7 +217,7 @@ bool fpl_lut_color_resources_prepare(struct fpl_lut_color_resources *state,
                                      const struct fpl_lut_color_resource_api *api,
                                      uint32_t app, uint32_t page, uint32_t pool)
 {
-    return prepare(state, api, app, page, pool, FPL_COLOR_POOL_BYTES, false, 0);
+    return prepare(state, api, app, page, pool, FPL_COLOR_POOL_BYTES, false, 0, 0);
 }
 
 bool fpl_lut_color_resources_prepare_shared(struct fpl_lut_color_resources *state,
@@ -205,7 +225,15 @@ bool fpl_lut_color_resources_prepare_shared(struct fpl_lut_color_resources *stat
                                             uint32_t app, uint32_t page, uint32_t pool,
                                             uint32_t pool_bytes)
 {
-    return prepare(state, api, app, page, pool, pool_bytes, true, 0);
+    return prepare(state, api, app, page, pool, pool_bytes, true, 0, 0);
+}
+
+bool fpl_lut_color_resources_prepare_shared_profile(struct fpl_lut_color_resources *state,
+                                                    const struct fpl_lut_color_resource_api *api,
+                                                    uint32_t app, uint32_t page, uint32_t pool,
+                                                    const struct fpl_lut_shared_pool_profile *profile)
+{
+    return profile && prepare(state, api, app, page, pool, profile->bytes, true, 0, profile);
 }
 
 bool fpl_lut_resources_prepare_page(struct fpl_lut_color_resources *state,
@@ -214,7 +242,17 @@ bool fpl_lut_resources_prepare_page(struct fpl_lut_color_resources *state,
                                     uint32_t pool_bytes,
                                     const struct fpl_lut_resource_page *resource)
 {
-    return resource && prepare(state, api, app, page, pool, pool_bytes, true, resource);
+    return resource && prepare(state, api, app, page, pool, pool_bytes, true, resource, 0);
+}
+
+bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
+                                              const struct fpl_lut_color_resource_api *api,
+                                              uint32_t app, uint32_t page, uint32_t pool,
+                                              const struct fpl_lut_shared_pool_profile *profile,
+                                              const struct fpl_lut_resource_page *resource)
+{
+    return profile && resource &&
+           prepare(state, api, app, page, pool, profile->bytes, true, resource, profile);
 }
 
 int fpl_lut_color_resources_preflight(struct fpl_lut_color_resources *state)

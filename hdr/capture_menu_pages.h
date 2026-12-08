@@ -1,0 +1,27 @@
+#ifndef FPL_HDR_CAPTURE_MENU_PAGES_H
+#define FPL_HDR_CAPTURE_MENU_PAGES_H
+
+#include "../lut/color_menu_lifecycle.h"
+
+enum { FPL_HDR_QUALITY_PAGES = 4 };
+
+struct fpl_hdr_menu_pages {
+    struct fpl_lut_color_resources pages[FPL_HDR_QUALITY_PAGES];
+    unsigned prepared;
+    bool install_failed;
+};
+
+/* Call on the current GUI owner, with its already-published shared pool and
+ * four nonoverlapping, module-owned page buffers. */
+bool fpl_hdr_menu_pages_prepare(struct fpl_hdr_menu_pages *,
+                               const struct fpl_lut_color_resource_api *, uint32_t app,
+                               const uint32_t page_buffers[FPL_HDR_QUALITY_PAGES], uint32_t pool,
+                               const struct fpl_lut_shared_pool_profile *,
+                               const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES]);
+
+/* The owner keeps page buffers, pool and selection callback alive until
+ * restore returns zero. A positive result means retry at the next safe GUI point. */
+int fpl_hdr_menu_pages_install(struct fpl_hdr_menu_pages *);
+int fpl_hdr_menu_pages_restore(struct fpl_hdr_menu_pages *);
+
+#endif

@@ -59,6 +59,15 @@ enum fpl_hdr_capture_mode fpl_hdr_quality_capture(const struct fpl_hdr_quality *
     return mode;
 }
 
+enum fpl_hdr_capture_mode fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *source)
+{
+    uint32_t factory_quality;
+    if (!source || !source->menu || !source->get_capture_quality ||
+        !source->get_capture_quality(source->context, &factory_quality))
+        return FPL_HDR_CAPTURE_STOCK;
+    return fpl_hdr_quality_capture(source->menu, factory_quality);
+}
+
 int fpl_hdr_quality_sync(struct fpl_hdr_quality *menu)
 {
     uint32_t factory;

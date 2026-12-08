@@ -1,0 +1,91 @@
+#include "capture_menu_pages.h"
+
+#include <assert.h>
+#include <stdio.h>
+
+static unsigned next_entry, installs, restore_count;
+static unsigned busy_preflight, busy_install, busy_restore;
+static unsigned failed_install;
+static unsigned restore_order[FPL_HDR_QUALITY_PAGES];
+
+bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
+                                             const struct fpl_lut_color_resource_api *api,
+                                             uint32_t app, uint32_t page, uint32_t pool,
+                                             const struct fpl_lut_shared_pool_profile *profile,
+                                             const struct fpl_lut_resource_page *resource)
+{
+    (void)api;
+    (void)app;
+    assert(page && pool && profile->bytes && resource->page_bytes);
+    state->reader = 1;
+    state->index = 2;
+    state->entry = ++next_entry;
+    return true;
+}
+
+int fpl_lut_color_resources_preflight(struct fpl_lut_color_resources *state)
+{
+    return state->entry == busy_preflight ? 1 : 0;
+}
+
+int fpl_lut_color_resources_install(struct fpl_lut_color_resources *state)
+{
+    if (state->entry == busy_install)
+        return 1;
+    assert(!state->installed);
+    state->installed = 1;
+    ++installs;
+    return state->entry == failed_install ? -1 : 0;
+}
+
+int fpl_lut_color_resources_restore(struct fpl_lut_color_resources *state)
+{
+    if (state->entry == busy_restore)
+        return 1;
+    assert(state->installed);
+    restore_order[restore_count++] = state->entry;
+    state->installed = 0;
+    return 0;
+}
+
+int main(void)
+{
+    struct fpl_hdr_menu_pages state = {0};
+    struct fpl_lut_color_resource_api api = {0};
+    struct fpl_lut_shared_pool_profile profile = {180872, false};
+    struct fpl_lut_resource_page pages[FPL_HDR_QUALITY_PAGES] = {
+        {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32},
+    };
+    const uint32_t overlap[] = {64, 80, 128, 160};
+    const uint32_t buffers[] = {64, 96, 128, 160};
+    assert(!fpl_hdr_menu_pages_prepare(&state, &api, 1, overlap, 1024, &profile, pages));
+    assert(next_entry == 0);
+    assert(fpl_hdr_menu_pages_prepare(&state, &api, 1, buffers, 1024, &profile, pages));
+
+    busy_preflight = 3;
+    assert(fpl_hdr_menu_pages_install(&state) == 1 && installs == 0);
+    busy_preflight = 0;
+    busy_install = 3;
+    assert(fpl_hdr_menu_pages_install(&state) == 1 && installs == 2);
+    busy_install = 0;
+    assert(fpl_hdr_menu_pages_install(&state) == 0 && installs == 4);
+
+    busy_restore = 3;
+    assert(fpl_hdr_menu_pages_restore(&state) == 1);
+    assert(state.prepared == FPL_HDR_QUALITY_PAGES && restore_count == 1);
+    busy_restore = 0;
+    assert(fpl_hdr_menu_pages_restore(&state) == 0 && state.prepared == 0);
+    assert(restore_count == 4);
+    for (unsigned i = 0; i < restore_count; ++i)
+        assert(restore_order[i] == 4u - i);
+
+    next_entry = installs = restore_count = 0;
+    failed_install = 2;
+    assert(fpl_hdr_menu_pages_prepare(&state, &api, 1, buffers, 1024, &profile, pages));
+    assert(fpl_hdr_menu_pages_install(&state) == -1 && installs == 2);
+    assert(fpl_hdr_menu_pages_install(&state) == -1 && installs == 2);
+    assert(fpl_hdr_menu_pages_restore(&state) == 0);
+    assert(restore_count == 2 && restore_order[0] == 2 && restore_order[1] == 1);
+    puts("HDR quality pages: overlap, deferral, failure and reverse restore passed");
+    return 0;
+}

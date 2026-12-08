@@ -47,6 +47,8 @@ void fpl_display_menu_native_init(struct fpl_display_menu_native *state,
     state->api.set_color_files = api->set_color_files;
 #endif
     state->api.select = api->select;
+    state->api.quality_pages_start = api->quality_pages_start;
+    state->api.quality_pages_stop = api->quality_pages_stop;
     state->resource_api.context = api->resource_api.context;
     state->resource_api.gui_owner = api->resource_api.gui_owner;
     state->resource_api.owned_range = api->resource_api.owned_range;
@@ -136,13 +138,30 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
     return 0;
 }
 
+static int start_quality_pages(struct fpl_display_menu_native *state)
+{
+    if (!state->api.quality_pages_start || state->quality_pages_installed)
+        return 0;
+    /* The start step may have installed only some pages when the GUI defers. */
+    state->quality_pages_started = true;
+    const int result = state->api.quality_pages_start(state->api.context, state->app,
+                                                      state->api.pool(), state->api.pool_bytes());
+    if (result == 0)
+        state->quality_pages_installed = true;
+    else if (result < 0)
+        state->fault = 1;
+    return result;
+}
+
 int fpl_display_menu_native_start_step(struct fpl_display_menu_native *state)
 {
     if (!state || state->fault || state->stopping || !state->resource_api.gui_owner ||
         !state->resource_api.gui_owner(state->resource_api.context))
         return -1;
+    if (!!state->api.quality_pages_start != !!state->api.quality_pages_stop)
+        return -1;
     if (state->installed)
-        return 0;
+        return start_quality_pages(state);
     if (!state->prepared) {
         state->app = *(volatile const uint32_t *)(uintptr_t)0xc37b6b10u;
         if (!fpl_display_menu_resources_prepare(&state->resources, &state->resource_api,
@@ -170,8 +189,15 @@ int fpl_display_menu_native_start_step(struct fpl_display_menu_native *state)
             state->resource_api.publish, state->resource_api.unload_layout,
             state->resource_api.release_cache,
         };
-        if (!fpl_lut_color_resources_prepare_shared(&state->color_resources, &color_api,
-                state->app, state->api.color_page, state->api.pool(), state->api.pool_bytes())) {
+        const uint32_t pool = state->api.pool();
+        const uint32_t bytes = state->api.pool_bytes();
+        const struct fpl_lut_shared_pool_profile profile = {bytes, true};
+        const bool color_prepared = state->api.quality_pages_start ?
+            fpl_lut_color_resources_prepare_shared_profile(&state->color_resources, &color_api,
+                state->app, state->api.color_page, pool, &profile) :
+            fpl_lut_color_resources_prepare_shared(&state->color_resources, &color_api,
+                state->app, state->api.color_page, pool, bytes);
+        if (!color_prepared) {
             state->registration_detail = 7u | (state->color_resources.fault << 8);
             state->fault = 1;
             return -1;
@@ -200,8 +226,10 @@ int fpl_display_menu_native_start_step(struct fpl_display_menu_native *state)
         state->fault = 1;
         return -1;
     }
-    if (!result)
+    if (!result) {
         state->installed = 1;
+        return start_quality_pages(state);
+    }
     return result;
 }
 
@@ -231,6 +259,13 @@ int fpl_display_menu_native_stop_step(struct fpl_display_menu_native *state)
         return 1;
     if (state->foreign_subscriptions)
         return -1;
+    if (state->quality_pages_started) {
+        const int result = state->api.quality_pages_stop(state->api.context);
+        if (result)
+            return result;
+        state->quality_pages_started = false;
+        state->quality_pages_installed = false;
+    }
     if (state->installed || state->resources.installed) {
 #ifdef FPL_DISPLAY_COLOR_RESOURCES
         const int32_t result = state->color_prepared ?
@@ -277,5 +312,5 @@ int fpl_display_menu_native_quiesced(const struct fpl_display_menu_native *state
         return 0;
 #endif
     return state && state->stopping && !state->installed && !state->resources.installed &&
-           !state->subscribed && !state->foreign_subscriptions;
+           !state->quality_pages_started && !state->subscribed && !state->foreign_subscriptions;
 }

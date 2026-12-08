@@ -25,6 +25,10 @@ struct fpl_display_menu_native_api {
     int (*set_color_files)(void *, uint32_t);
 #endif
     int (*select)(void *, uint32_t, uint32_t);
+    /* Optional same-owner quality page client. Start runs only after the
+     * shared pool is active; stop must restore its pages before Tools do. */
+    int (*quality_pages_start)(void *, uint32_t app, uint32_t pool, uint32_t pool_bytes);
+    int (*quality_pages_stop)(void *);
 };
 
 struct fpl_display_menu_native {
@@ -40,6 +44,7 @@ struct fpl_display_menu_native {
     uint32_t foreign_subscriptions;
     uint32_t prepared, registered, subscribed, installed, stopping, fault;
     uint32_t registration_detail;
+    bool quality_pages_started, quality_pages_installed;
 };
 
 void fpl_display_menu_native_init(struct fpl_display_menu_native *,

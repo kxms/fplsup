@@ -9,6 +9,9 @@
 #include "uhdr_jpeg_enc.h"
 #include "uhdr_math.h"
 #include "uhdr_mux.h"
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+#include "capture_modes.h"
+#endif
 
 extern uint32_t fpl_hdr_call_preserving_vfp(uint32_t (*fn)(void *), void *ctx);
 extern uint64_t fpl_hdr_writer_original(uint32_t save_obj, uint32_t arg1);
@@ -157,6 +160,20 @@ static uint32_t g_work_bytes;
 
 /* Per-shot state */
 static _Atomic uint32_t g_wait_admit;
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+static _Atomic(const struct fpl_hdr_quality_source *) g_quality_source;
+static _Atomic uint32_t g_shot_quality;
+
+void fpl_hdr_bind_quality_source(const struct fpl_hdr_quality_source *source)
+{
+    atomic_store_explicit(&g_quality_source, source, memory_order_release);
+}
+
+static bool captured_hdr_enabled(void)
+{
+    return atomic_load_explicit(&g_shot_quality, memory_order_acquire) != FPL_HDR_CAPTURE_STOCK;
+}
+#endif
 static uint32_t g_full_w;
 static uint32_t g_full_h;
 #ifdef FPL_HDR_PROBE_ONLY
@@ -353,6 +370,9 @@ static void probe_copy_bytes_to_words(volatile uint32_t *dst_words, uint32_t add
 
 static void reset_shot_state(void)
 {
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    atomic_store_explicit(&g_shot_quality, FPL_HDR_CAPTURE_STOCK, memory_order_release);
+#endif
 #ifdef FPL_HDR_PROBE_ONLY
     g_pending_armed = 0u;
 #else
@@ -789,6 +809,12 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
     fpl_plugin_diag[4]++;
     probe_log(2u, a, b, lr, r4);
     reset_shot_state();
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    const struct fpl_hdr_quality_source *source =
+        atomic_load_explicit(&g_quality_source, memory_order_acquire);
+    const enum fpl_hdr_capture_mode mode = fpl_hdr_quality_for_shot(source);
+    atomic_store_explicit(&g_shot_quality, mode, memory_order_release);
+#endif
 }
 
 static void cb_still_result(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -817,6 +843,10 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
     fpl_plugin_diag[10]++;
     if (g_stopping || !valid_ram_ptr(save_obj, 0x90u))
         return fpl_hdr_writer_original(save_obj, arg1);
+#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+    if (!captured_hdr_enabled())
+        return fpl_hdr_writer_original(save_obj, arg1);
+#endif
 
     uint32_t fname_addr = *(const volatile uint32_t *)(uintptr_t)save_obj;
     const char *fname = valid_ram_ptr(fname_addr, 4u) ? (const char *)(uintptr_t)fname_addr : NULL;
@@ -999,6 +1029,10 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
         fpl_probe_capture[2] |= 4u;
     }
 #else
+#ifdef FPL_HDR_QUALITY_MODES
+    if (!captured_hdr_enabled())
+        return;
+#endif
     if (!g_stopping && g_gm_jpg_buf && valid_ram_ptr(req, 144u)) {
         const volatile uint32_t *r = (const volatile uint32_t *)(uintptr_t)req;
         uint32_t raw_cpu = 0x40000000u + ((r[0] & 0x3fffffffu) << 2);

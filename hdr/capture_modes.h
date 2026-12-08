@@ -47,4 +47,20 @@ int fpl_hdr_quality_sync(struct fpl_hdr_quality *);
 enum fpl_hdr_capture_mode fpl_hdr_quality_capture(const struct fpl_hdr_quality *,
                                                   uint32_t factory_quality);
 
+struct fpl_hdr_quality_source {
+    const struct fpl_hdr_quality *menu;
+    void *context;
+    /* Returns the factory quality of this capture request. Must be safe in
+     * the still callback; a live GUI getter is not a capture request reader. */
+    bool (*get_capture_quality)(void *context, uint32_t *factory_quality);
+};
+
+enum fpl_hdr_capture_mode fpl_hdr_quality_for_shot(const struct fpl_hdr_quality_source *);
+
+/* Optional menu build: the composition owner supplies a stable source before
+ * enabling menu capture. Keep it live until all HDR callbacks are quiescent. */
+#ifdef FPL_HDR_QUALITY_MODES
+void fpl_hdr_bind_quality_source(const struct fpl_hdr_quality_source *);
+#endif
+
 #endif

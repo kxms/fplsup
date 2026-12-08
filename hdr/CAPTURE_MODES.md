@@ -29,7 +29,7 @@ Use the proven JPEG Fine path for HDR and the existing DNG + JPEG path for HDR +
 
 `capture_modes.c` implements the quality selection and readback. The two appended rows retain the order of the existing seven-choice UI resources: `HDR+DNG`, then `HDR`. The menu adapter supplies the verified factory IDs for JPEG Fine and DNG + JPEG. The normal factory rows resolve to SDR, even when one has the same factory ID as the current HDR selection. Menu publication and shot admission are separate: the image pipeline latches the route once for each exposure using its actual factory setting.
 
-Integration still needs a quality-page adapter for this resident build. The old seven-choice UI used a different runtime and set both HDR rows to DNG + JPEG. The current PR HDR module has no Image Quality registration or shot-selection binding. The host selection test is not evidence of installed camera menu behavior.
+The old seven-choice UI used a different runtime and set both HDR rows to DNG + JPEG. The opt-in `FPL_HDR_QUALITY_MODES` build now latches the menu route in the original HDR still callback. It keeps the factory save path when the shot's quality is unavailable or mismatched. Enabling this build requires a provider for the actual capture request quality.
 
 ### Compatibility of the earlier menu resources
 
@@ -39,7 +39,9 @@ Integration still needs a quality-page adapter for this resident build. The old 
 
 `rebase_quality_pages.py` now performs the offline merge. Feed it the corrected seven-choice resource directory and an `ui-strings.resource` built for the selected Tools controls with its LUT reserve. It keeps the entire existing pool byte-for-byte, appends the HDR strings, and only rewrites schema-identified references. The optional local MAIN and page index inputs produce guarded edits for the current `color_page_edit` interface. Replay of the edits must reconstruct each replacement page byte for byte. Keep generated camera resources out of the source branch.
 
-The local all-Tools candidate keeps all 180,476 bytes of its existing pool and appends 396 bytes. The four rebuilt pages passed the existing semantic and seven-choice cursor checks. A camera package is not ready: the old general COLOR page helper rejects pools beyond the LUT reserve, and the current HDR module has no per-shot link to the GUI-owned quality selection. Use the shared pool owner for the four pages and retain both the pool and page buffers until all four have been restored.
+The local all-Tools candidate keeps all 180,476 bytes of its existing pool and appends 396 bytes. The four rebuilt pages passed the existing semantic and seven-choice cursor checks. The current menu lifecycle accepts the extended pool and has a same-owner start/stop interface for the four pages. The page batch checks the resources before installation and restores them in reverse order before Tools releases the pool.
+
+The camera package still needs the display composition to register the quality page client and route Main and QS selections to `capture_modes.c`. The resident also needs a verified source for the actual factory quality of each capture request. Keep the existing build configuration until those bindings are available and verify the resulting menu and file sets on camera.
 
 ## JPEG compatibility follow-up
 

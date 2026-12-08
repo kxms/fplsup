@@ -27,6 +27,13 @@ struct fpl_lut_color_resources {
     const struct fpl_lut_resource_page *resource;
 };
 
+/* Exact byte count of the pool already owned and published by the Tools menu.
+ * A profile is supplied by the same build as the appended page resources. */
+struct fpl_lut_shared_pool_profile {
+    uint32_t bytes;
+    bool color_label_present;
+};
+
 /* Buffers are module-owned and must remain live until restore succeeds. */
 bool fpl_lut_color_resources_prepare(struct fpl_lut_color_resources *state,
                                      const struct fpl_lut_color_resource_api *api,
@@ -38,6 +45,11 @@ bool fpl_lut_color_resources_prepare_shared(struct fpl_lut_color_resources *stat
                                             uint32_t app, uint32_t page, uint32_t pool,
                                             uint32_t pool_bytes);
 
+bool fpl_lut_color_resources_prepare_shared_profile(struct fpl_lut_color_resources *,
+                                                    const struct fpl_lut_color_resource_api *,
+                                                    uint32_t app, uint32_t page, uint32_t pool,
+                                                    const struct fpl_lut_shared_pool_profile *);
+
 /* Reuse the same GUI-owner lifecycle for an additional native page.
  * The descriptor, edit bytes and shared pool stay alive through restoration. */
 bool fpl_lut_resources_prepare_page(struct fpl_lut_color_resources *state,
@@ -45,6 +57,12 @@ bool fpl_lut_resources_prepare_page(struct fpl_lut_color_resources *state,
                                     uint32_t app, uint32_t page, uint32_t pool,
                                     uint32_t pool_bytes,
                                     const struct fpl_lut_resource_page *resource);
+
+bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
+                                              const struct fpl_lut_color_resource_api *api,
+                                              uint32_t app, uint32_t page, uint32_t pool,
+                                              const struct fpl_lut_shared_pool_profile *profile,
+                                              const struct fpl_lut_resource_page *resource);
 
 /* Return 0 when ready/completed, 1 while the native UI still owns the page,
  * and -1 on an identity or cleanup failure. All calls require GUI ownership. */
