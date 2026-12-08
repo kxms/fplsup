@@ -19,6 +19,13 @@ bool fpl_hdr_menu_pages_prepare(struct fpl_hdr_menu_pages *,
                                const struct fpl_lut_shared_pool_profile *,
                                const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES]);
 
+/* Use one owned allocation for the four aligned page buffers. */
+bool fpl_hdr_menu_pages_prepare_in_arena(
+    struct fpl_hdr_menu_pages *, const struct fpl_lut_color_resource_api *, uint32_t app,
+    uint32_t arena, uint32_t arena_bytes, uint32_t pool,
+    const struct fpl_lut_shared_pool_profile *,
+    const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES]);
+
 /* The owner keeps page buffers, pool and selection callback alive until
  * restore returns zero. A positive result means retry at the next safe GUI point. */
 int fpl_hdr_menu_pages_install(struct fpl_hdr_menu_pages *);

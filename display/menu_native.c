@@ -1,5 +1,7 @@
 #include "menu_native.h"
 
+#include "../hdr/capture_modes.h"
+
 #include <stddef.h>
 
 struct fpl_ui_descriptor {
@@ -15,6 +17,11 @@ struct fpl_ui_pair { int32_t (*callback)(struct fpl_ui_descriptor *, void *); vo
 enum { UI_LOOKUP = 0xc05d8c69u, UI_REGISTER = 0xc05d74e9u,
        UI_SUBSCRIBE = 0xc05d8cf9u, UI_UNSUBSCRIBE = 0xc05d8d11u };
 
+/* fp L 3.02 app-variable methods also used by the earlier quality menu. */
+enum { UI_PUBLISH = 0xc05d8959u, UI_DISPATCH = 0xc05d6171u, FACTORY_QUALITY_ROWS = 5u };
+static const char factory_quality_name[] = "ST_ImageQuality";
+static const char factory_quality_exclusion[] = "EXCL_ImageQuality";
+
 extern int32_t fpl_display_menu_selected_veneer(struct fpl_ui_descriptor *, void *);
 
 static uint32_t lookup(uint32_t app, const char *name, struct fpl_ui_descriptor **out)
@@ -22,6 +29,100 @@ static uint32_t lookup(uint32_t app, const char *name, struct fpl_ui_descriptor 
     *out = 0;
     return ((uint32_t (*)(uint32_t, const char *, struct fpl_ui_descriptor **))
             (uintptr_t)UI_LOOKUP)(app, name, out);
+}
+
+static struct fpl_ui_descriptor *quality_variable(struct fpl_display_menu_native *state,
+                                                   const char *name)
+{
+    struct fpl_ui_descriptor *descriptor = NULL;
+    if (!state || !name || !state->app || !state->resource_api.gui_owner ||
+        !state->resource_api.gui_owner(state->resource_api.context) ||
+        lookup(state->app, name, &descriptor) || !descriptor || descriptor->type)
+        return NULL;
+    return descriptor;
+}
+
+static bool quality_editable(void *context)
+{
+    struct fpl_display_menu_native *state = context;
+    if (!state || state->fault || state->stopping)
+        return false;
+    const struct fpl_ui_descriptor *exclusion =
+        quality_variable(state, factory_quality_exclusion);
+    return exclusion && exclusion->value == 0;
+}
+
+static int read_factory_quality(void *context, uint32_t *value)
+{
+    const struct fpl_ui_descriptor *descriptor = quality_variable(context, factory_quality_name);
+    if (!value || !descriptor || descriptor->value >= FACTORY_QUALITY_ROWS)
+        return -1;
+    *value = descriptor->value;
+    return 0;
+}
+
+static int publish_quality_variable(struct fpl_display_menu_native *state, const char *name,
+                                     uint32_t value, struct fpl_ui_descriptor *descriptor)
+{
+    const struct fpl_ui_definition item = {0, name, value};
+    void *const subscription = descriptor->subscription;
+    const uint32_t status =
+        ((uint32_t (*)(uint32_t, uint32_t, uint32_t, const struct fpl_ui_definition *))
+         (uintptr_t)UI_PUBLISH)(state->app, 0, 1, &item);
+    if (status || quality_variable(state, name) != descriptor ||
+        descriptor->value != value || descriptor->subscription != subscription)
+        return -1;
+    return 0;
+}
+
+static int set_factory_quality(void *context, uint32_t value)
+{
+    struct fpl_display_menu_native *state = context;
+    if (value >= FACTORY_QUALITY_ROWS || !quality_editable(state))
+        return -1;
+    struct fpl_ui_descriptor *descriptor = quality_variable(state, factory_quality_name);
+    if (!descriptor || publish_quality_variable(state, factory_quality_name, value, descriptor))
+        return -1;
+    /* The original app dispatch also handles a setting with no local subscriber. */
+    return ((uint32_t (*)(uint32_t, struct fpl_ui_descriptor *))
+            (uintptr_t)UI_DISPATCH)(state->app, descriptor) ? -1 : 0;
+}
+
+static int publish_quality_row(void *context, uint32_t row)
+{
+    struct fpl_display_menu_native *state = context;
+    if (!state || row >= FACTORY_QUALITY_ROWS + 2u)
+        return -1;
+    const char *name = state->api.stable_quality_name;
+    struct fpl_ui_descriptor *descriptor = quality_variable(state, name);
+    if (!descriptor ||
+        (uintptr_t)descriptor != state->bindings[FPL_DISPLAY_MENU_QUALITY_SLOT].descriptor)
+        return -1;
+    /* Publish the canonical row without dispatching our own selection callback. */
+    return publish_quality_variable(state, name, row, descriptor);
+}
+
+/* GUI-side settings access only. The exposure callback has its own source. */
+static bool quality_ops(struct fpl_display_menu_native *state, struct fpl_hdr_quality_ops *ops)
+{
+    if (!state || !ops || !state->api.stable_quality_name || !state->resource_api.read32)
+        return false;
+    /* Match the fp L 3.02 menu methods before using the quality adapter. */
+    void *const context = state->resource_api.context;
+    uint32_t (*const read32)(void *, uint32_t) = state->resource_api.read32;
+    if (read32(context, UI_LOOKUP & ~1u) != 0xb908b530u ||
+        read32(context, (UI_LOOKUP & ~1u) + 4u) != 0xbd302006u ||
+        read32(context, UI_PUBLISH & ~1u) != 0x0004b5f0u ||
+        read32(context, (UI_PUBLISH & ~1u) + 4u) != 0xbf08b081u ||
+        read32(context, UI_DISPATCH & ~1u) != 0x460db570u ||
+        read32(context, (UI_DISPATCH & ~1u) + 4u) != 0x24006989u ||
+        !quality_variable(state, factory_quality_name) ||
+        !quality_variable(state, factory_quality_exclusion))
+        return false;
+    *ops = (struct fpl_hdr_quality_ops){
+        state, quality_editable, read_factory_quality, set_factory_quality, publish_quality_row,
+    };
+    return true;
 }
 
 void fpl_display_menu_native_init(struct fpl_display_menu_native *state,
@@ -137,9 +238,14 @@ static int register_private(struct fpl_display_menu_native *state, unsigned slot
         state->registration_detail = 4u | ((result & 0xffffu) << 8);
         return -1;
     }
-    const bool synced = quality ? state->api.quality_sync(state->api.quality_context) == 0 :
-                                  state->api.select(state->api.context, binding_control(slot),
-                                                    descriptor->value) != 0;
+    bool synced;
+    if (quality) {
+        struct fpl_hdr_quality_ops ops;
+        synced = quality_ops(state, &ops) &&
+                 state->api.quality_sync(state->api.quality_context, &ops) == 0;
+    } else {
+        synced = state->api.select(state->api.context, binding_control(slot), descriptor->value) != 0;
+    }
     if (!synced) {
         state->registration_detail = 5u;
         return -1;

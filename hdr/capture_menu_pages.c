@@ -36,6 +36,30 @@ bool fpl_hdr_menu_pages_prepare(struct fpl_hdr_menu_pages *state,
     return true;
 }
 
+bool fpl_hdr_menu_pages_prepare_in_arena(
+    struct fpl_hdr_menu_pages *state, const struct fpl_lut_color_resource_api *api, uint32_t app,
+    uint32_t arena, uint32_t arena_bytes, uint32_t pool, const struct fpl_lut_shared_pool_profile *profile,
+    const struct fpl_lut_resource_page resources[FPL_HDR_QUALITY_PAGES])
+{
+    if (!api || !api->owned_range || !resources || !arena || (arena & 3u) ||
+        !arena_bytes || arena_bytes > UINT32_MAX - arena ||
+        !api->owned_range(api->context, arena, arena_bytes))
+        return false;
+
+    uint32_t page_buffers[FPL_HDR_QUALITY_PAGES];
+    uint64_t offset = 0;
+    for (unsigned i = 0; i < FPL_HDR_QUALITY_PAGES; ++i) {
+        const uint64_t page_bytes = resources[i].page_bytes;
+        if (!page_bytes || page_bytes > arena_bytes - offset)
+            return false;
+        page_buffers[i] = arena + (uint32_t)offset;
+        offset += (page_bytes + 3u) & ~UINT64_C(3);
+        if (offset > arena_bytes)
+            return false;
+    }
+    return fpl_hdr_menu_pages_prepare(state, api, app, page_buffers, pool, profile, resources);
+}
+
 int fpl_hdr_menu_pages_install(struct fpl_hdr_menu_pages *state)
 {
     if (!state || state->prepared != FPL_HDR_QUALITY_PAGES || state->install_failed)

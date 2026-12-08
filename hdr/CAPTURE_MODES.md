@@ -45,7 +45,9 @@ The host resource checks also passed with a fixture that filled the entire exist
 
 The menu installer has a shared Main/QS quality subscription for the private variable `MV_fpL_HDRQuality`. It syncs the initial row before the pages are opened and restores the pages before removing that subscription. A refused selection restores the canonical row. The HDR callback records the actual factory quality and resolved HDR mode for each shot. If quality is missing, mismatched, or the menu selection changes during the read, the exposure follows the factory path. Read the quality diagnostic after each shot has finished saving.
 
-The display package still needs to supply the quality page client and the factory setting adapter. The four rebuilt pages require 1,797,676 bytes of aligned runtime buffers, separate from the module image. The original still callback carries no documented factory quality field. Bind a verified capture-request quality source, then verify the actual JPEG/DNG file sets on camera.
+The current menu owner now exposes a GUI-side adapter for `ST_ImageQuality`. It reuses the native app-variable publish and dispatch methods, honors the `EXCL_ImageQuality` control, and verifies the registered descriptor before publishing the shared Main/QS row. The three method signatures match the pinned fp L 3.02 image. The adapter reads the GUI setting on its owner thread.
+
+The four rebuilt pages require 1,797,676 bytes of aligned runtime buffers, separate from the module image. The page helper can partition a single owned allocation and rejects a short or unowned range before preparing any page. The display build still needs to provision that allocation and supply the menu client at runtime. The existing still callback precedes construction of the Bayer request, and the available Bayer fields describe geometry and RAW packing. A verified source for the actual Fine/file plan of the exposure is still required before enabling HDR menu capture in a camera build.
 
 ## First hardware acceptance
 

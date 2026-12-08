@@ -7,6 +7,13 @@ static unsigned next_entry, installs, restore_count;
 static unsigned busy_preflight, busy_install, busy_restore;
 static unsigned failed_install;
 static unsigned restore_order[FPL_HDR_QUALITY_PAGES];
+static uint32_t page_addresses[FPL_HDR_QUALITY_PAGES];
+
+static bool owns_arena(void *context, uint32_t address, uint32_t bytes)
+{
+    (void)context;
+    return address == 64 && bytes <= 128;
+}
 
 bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *state,
                                              const struct fpl_lut_color_resource_api *api,
@@ -17,6 +24,7 @@ bool fpl_lut_resources_prepare_extended_page(struct fpl_lut_color_resources *sta
     (void)api;
     (void)app;
     assert(page && pool && profile->bytes && resource->page_bytes);
+    page_addresses[next_entry] = page;
     state->reader = 1;
     state->index = 2;
     state->entry = ++next_entry;
@@ -51,7 +59,7 @@ int fpl_lut_color_resources_restore(struct fpl_lut_color_resources *state)
 int main(void)
 {
     struct fpl_hdr_menu_pages state = {0};
-    struct fpl_lut_color_resource_api api = {0};
+    struct fpl_lut_color_resource_api api = {.owned_range = owns_arena};
     struct fpl_lut_shared_pool_profile profile = {180872, false};
     struct fpl_lut_resource_page pages[FPL_HDR_QUALITY_PAGES] = {
         {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32}, {.page_bytes = 32},
@@ -86,6 +94,17 @@ int main(void)
     assert(fpl_hdr_menu_pages_install(&state) == -1 && installs == 2);
     assert(fpl_hdr_menu_pages_restore(&state) == 0);
     assert(restore_count == 2 && restore_order[0] == 2 && restore_order[1] == 1);
-    puts("HDR quality pages: overlap, deferral, failure and reverse restore passed");
+
+    next_entry = 0;
+    pages[1].page_bytes = 29;
+    assert(!fpl_hdr_menu_pages_prepare_in_arena(&state, &api, 1, 64, 127, 1024, &profile, pages));
+    assert(!fpl_hdr_menu_pages_prepare_in_arena(&state, &api, 1, 66, 128, 1024, &profile, pages));
+    assert(!fpl_hdr_menu_pages_prepare_in_arena(&state, &api, 1, 68, 128, 1024, &profile, pages));
+    assert(next_entry == 0);
+    assert(fpl_hdr_menu_pages_prepare_in_arena(&state, &api, 1, 64, 128, 1024, &profile, pages));
+    for (unsigned i = 0; i < FPL_HDR_QUALITY_PAGES; ++i)
+        assert(page_addresses[i] == buffers[i]);
+    assert(fpl_hdr_menu_pages_restore(&state) == 0);
+    puts("HDR quality pages: owned storage, alignment, overlap, deferral and restore passed");
     return 0;
 }

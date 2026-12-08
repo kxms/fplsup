@@ -8,6 +8,7 @@
 #endif
 
 struct fpl_display_menu_native;
+struct fpl_hdr_quality_ops;
 
 enum { FPL_DISPLAY_MENU_QUALITY_SLOT = 3, FPL_DISPLAY_MENU_BINDINGS = 4 };
 
@@ -33,7 +34,7 @@ struct fpl_display_menu_native_api {
     int (*quality_pages_stop)(void *);
     const char *stable_quality_name;
     int (*quality_select)(void *, uint32_t row);
-    int (*quality_sync)(void *);
+    int (*quality_sync)(void *, const struct fpl_hdr_quality_ops *);
 };
 
 struct fpl_display_menu_native {
