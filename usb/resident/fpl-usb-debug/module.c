@@ -67,7 +67,15 @@ static uint32_t gui_diagnostic_snapshot[FPL_GUI_PAGE_REPORT_WORDS];
 static uint32_t native_raw_snapshot[40];
 static uint32_t event_log[132]={0x31474c55u,1,0,0};
 #ifdef FPL_RESIDENT_HDR_MENU
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+#include "hdr_geometry_report.h"
+static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS +
+                               4u + FPL_HDR_GEOMETRY_REPORT_WORDS];
+_Static_assert(FPL_HDR_GEOMETRY_WINDOW_OFFSET == (132 + 32 + FPL_HDR_MENU_TIMING_WORDS) * 4u,
+               "Unexpected USB geometry window offset");
+#else
 static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS];
+#endif
 #else
 static uint32_t event_snapshot[132 + 32];
 #endif
@@ -585,18 +593,33 @@ static int plugin_retire(void *context,uint32_t base,uint32_t generation,uint32_
 static int plugin_read(void*c,uint32_t at,uint8_t*out,unsigned n){(void)c;if(!plugins.used||!n||n>996)return -1;struct fpl_plugin_slot*s=&plugins.slots[plugins.used-1];if(s->state!=4||n>s->bytes||at>s->bytes-n)return -1;const volatile uint8_t*p=(const volatile uint8_t*)s->image+at;for(unsigned i=0;i<n;i++)out[i]=p[i];return 0;}
 #ifdef FPL_RESIDENT_HDR_BOOT
 extern const uint8_t fpl_card_hdr_image[], fpl_card_hdr_image_end[];
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+extern struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_GEOMETRY_OBSERVERS];
+extern void fpl_resident_geometry_begin_entry(void), fpl_resident_geometry_a_entry(void),
+            fpl_resident_geometry_b_entry(void);
+#endif
 
 static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
                                   const uint32_t *callbacks, uint32_t *entries)
 {
- if(abi!=5u||hdr_observer_owner||(observer_owner
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ if(abi!=FPL_HDR_GEOMETRY_ABI)return 0;
+#else
+ if(abi!=5u)return 0;
+#endif
+ if(hdr_observer_owner||(observer_owner
 #ifdef FPL_RESIDENT_AUX_GATES
     &&fpl_resident_observer_abi<=5u
 #endif
     )||!hdr_plugins.used)return 0;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
- const unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+1u;
- const unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+1u;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ const unsigned extra=FPL_HDR_GEOMETRY_OBSERVERS;
+#else
+ const unsigned extra=0;
+#endif
+ const unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+1u+extra;
+ const unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+1u+extra;
  if(api!=&slot->api||slot->state!=1||
     !plugin_span(slot,(uintptr_t)callbacks,callback_count*4u)||
     !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
@@ -631,6 +654,16 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
  fpl_resident_observer_open(&fpl_resident_bayer_submit,
    (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
  entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ void (*const geometry_entries[FPL_HDR_GEOMETRY_OBSERVERS])(void)={
+  fpl_resident_geometry_begin_entry,fpl_resident_geometry_a_entry,fpl_resident_geometry_b_entry
+ };
+ for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++){
+  fpl_resident_observer_open(&fpl_resident_geometry[i],
+   (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS+1u+i]);
+  entries[FPL_RESIDENT_OBSERVER_ENTRIES+1u+i]=(uint32_t)(uintptr_t)geometry_entries[i];
+ }
+#endif
  return 1;
 }
 
@@ -645,6 +678,10 @@ static int hdr_detach_observers(const FplLoaderApi *api)
  for(unsigned i=0;i<12;i++)
   if(!fpl_resident_observer_detach(observer_state[i]))drained=false;
  if(!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+  if(!fpl_resident_observer_detach(&fpl_resident_geometry[i]))drained=false;
+#endif
  if(drained){
   atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
   fpl_resident_wait_admission=0;
@@ -705,6 +742,10 @@ static void stop_card_hdr(void)
   for(unsigned i=0;i<12;i++)
    (void)atomic_load_explicit(&observer_state[i]->lifetime.state,memory_order_acquire);
   (void)atomic_load_explicit(&fpl_resident_bayer_submit.lifetime.state,memory_order_acquire);
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+  for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+   (void)atomic_load_explicit(&fpl_resident_geometry[i].lifetime.state,memory_order_acquire);
+#endif
   slot->observer_stop_readback=1;
  }else{
   (void)hdr_detach_observers(&slot->api);
@@ -782,6 +823,35 @@ pending_usb[16]=timing_flags;
 #endif
   }
  }
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+ if(hdr_plugins.used){
+  const struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+  uint32_t *out=event_snapshot+FPL_HDR_GEOMETRY_WINDOW_OFFSET/4u;
+  const unsigned words=32u+FPL_HDR_GEOMETRY_REPORT_WORDS;
+  if((slot->state==2||slot->state==3||slot->state==4)&&plugin_span(slot,slot->diag,words*4u)){
+   const volatile uint32_t *diag=(const volatile uint32_t *)(uintptr_t)slot->diag;
+   for(unsigned i=0;i<4u;i++)out[i]=diag[i];
+   const _Atomic uint32_t *phase=(const _Atomic uint32_t *)(uintptr_t)(slot->diag+34u*4u);
+   const _Atomic uint32_t *publication=(const _Atomic uint32_t *)(uintptr_t)
+    (slot->diag+(32u+FPL_HDR_GEOMETRY_REPORT_WORDS-1u)*4u);
+   uint32_t begin=atomic_load_explicit(publication,memory_order_acquire);
+   uint32_t published=atomic_load_explicit(phase,memory_order_relaxed);
+   out[4]=diag[32];
+   out[5]=diag[33];
+   out[6]=published;
+   if(!(begin&1u)&&published==FPL_GEOMETRY_SAVED){
+    for(unsigned i=3;i<FPL_HDR_GEOMETRY_REPORT_WORDS-1u;i++)out[4+i]=diag[32+i];
+    atomic_thread_fence(memory_order_acquire);
+    if(atomic_load_explicit(publication,memory_order_relaxed)==begin)
+     out[4+FPL_HDR_GEOMETRY_REPORT_WORDS-1u]=begin;
+    else
+     out[6]=FPL_GEOMETRY_READY;
+   }else if(begin&1u){
+    out[6]=FPL_GEOMETRY_READY;
+   }
+  }
+ }
+#endif
 #endif
  for(unsigned i=0;i<FPL_GUI_PAGE_REPORT_WORDS;i++)gui_diagnostic_snapshot[i]=pending_gui[i];
  for(unsigned i=0;i<32;i++){diagnostic_snapshot[i]=pending_usb[i];

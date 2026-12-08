@@ -64,6 +64,14 @@ SD record, `FPLHDR.CFG`. The ordinary quality choices save the stock value. At b
 GUI restores the saved HDR row only when the original camera setting has the corresponding
 file plan. The record is separate from the existing custom-display settings and LUT files.
 
+## Lens distortion alignment
+
+Add `--geometry-diagnostic` to the HDR quality-mode build to align the Bayer
+grid before gain calculation. The module consumes the two lens correction tables
+from the original JPEG pipeline for that exposure. This option supports both
+61 MP Fine modes and keeps their existing file plans. Read the completed
+exposure report with `python3 usb/modules.py --hdr-geometry`.
+
 ## Hardware verification
 
 Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS agrees, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select DNG+H from QS, check Main, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. With the same card, verify that COLOR opens and the selected LUT remains active.

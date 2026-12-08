@@ -78,7 +78,7 @@ def check_no_aeabi_float_or_div(obj_path: Path, nm_bin: str) -> None:
 
 
 def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_bin: str,
-                  quality_modes: bool = False) -> dict:
+                  quality_modes: bool = False, geometry_diagnostic: bool = False) -> dict:
     hdr_dir = Path(__file__).resolve().parent
     obj_dir = out_dir / f"obj_{name}"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +95,15 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
                             "-o", str(obj)], check=True)
             check_no_aeabi_float_or_div(obj, nm_bin)
             objects.append(obj)
+    if geometry_diagnostic:
+        if not quality_modes or probe_only:
+            raise ValueError("Geometry diagnostics require the full HDR quality-mode module")
+        plugin_flags += ("-DFPL_HDR_GEOMETRY_DIAG",)
+        geometry_obj = obj_dir / "geometry_alignment.o"
+        subprocess.run([compiler, *NEON_FLAGS, "-fno-math-errno", "-c",
+                        str(hdr_dir / "geometry_alignment.c"), "-o", str(geometry_obj)], check=True)
+        check_no_aeabi_float_or_div(geometry_obj, nm_bin)
+        objects.append(geometry_obj)
     plugin_obj = obj_dir / "plugin_main.o"
     subprocess.run([compiler, *plugin_flags, "-c", str(hdr_dir / "plugin_main.c"),
                     "-o", str(plugin_obj)], check=True)
@@ -125,12 +134,15 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
 
     image, metadata = link(objects, relocations=True)
     entry = metadata["exports"].get("fpl_plugin_init")
-    diag = metadata["exports"].get("fpl_plugin_diag")
+    diag_name = "fpl_plugin_geometry_diag" if geometry_diagnostic else "fpl_plugin_diag"
+    diag = metadata["exports"].get(diag_name)
     if (not image or len(image) % 4 or len(image) > MAX_IMAGE_BYTES or
             entry is None or diag is None or entry % 4 or diag % 4 or
             diag > len(image) - 128):
         raise ValueError(f"Invalid layout for {name}: bytes={len(image)}, entry={entry}, diag={diag}")
 
+    if geometry_diagnostic and image[diag + 128:diag + 136] != b"GEO1\x02\0\0\0":
+        raise ValueError("Missing geometry diagnostic header")
     verify_loader_rebase_compat(image, metadata["relocations"])
 
     fixups = b"".join(
@@ -156,6 +168,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
         "diag": hex(diag),
         "sha256": sha256(payload).hexdigest(),
         "quality_modes": quality_modes,
+        "geometry_diagnostic": geometry_diagnostic,
     }
 
 
@@ -166,11 +179,16 @@ def main() -> None:
     parser.add_argument("--nm", default="/opt/homebrew/opt/llvm/bin/llvm-nm")
     parser.add_argument("--quality-modes", action="store_true",
                         help="Build the full HDR module for a resident with the quality menu binding")
+    parser.add_argument("--geometry-diagnostic", action="store_true",
+                        help="Align the 61 MP HDR and DNG+H gain maps and publish a diagnostic report")
     args = parser.parse_args()
+    if args.geometry_diagnostic and not args.quality_modes:
+        parser.error("--geometry-diagnostic requires --quality-modes")
 
     args.out.mkdir(parents=True, exist_ok=True)
     probe = build_variant("fpl_hdr_probe", args.out, True, args.compiler, args.nm)
-    full = build_variant("fpl_hdr", args.out, False, args.compiler, args.nm, args.quality_modes)
+    full = build_variant("fpl_hdr", args.out, False, args.compiler, args.nm,
+                         args.quality_modes, args.geometry_diagnostic)
     print(json.dumps({"probe": probe, "uhdr": full}, indent=2))
 
 

@@ -255,6 +255,80 @@ def lut_preflight(link, build, timeout):
             "slots_used": 0}
 
 
+HDR_GEOMETRY_OFFSET = 680
+HDR_GEOMETRY_SIZES = {1: (4 + 52) * 4, 2: (4 + 57) * 4}
+
+
+def decode_hdr_geometry(data):
+    if len(data) not in HDR_GEOMETRY_SIZES.values():
+        raise ValueError("Incomplete HDR geometry snapshot")
+    native_magic, native_phase, native_detail, _, geo_magic, version, phase = struct.unpack_from("<7I", data)
+    if not native_magic:
+        return {"state": "loading"}
+    if (native_magic != 0x444D4846 or geo_magic != 0x314F4547 or
+            len(data) != HDR_GEOMETRY_SIZES.get(version)):
+        raise ValueError("Unexpected HDR geometry snapshot format")
+    if native_phase == 0xEE:
+        return {"state": "installation-failed", "detail": native_detail}
+    if phase in (0, 1):
+        return {"state": "ready" if phase == 1 and native_phase == 1 else "loading"}
+    if phase != 2:
+        raise ValueError("Unexpected HDR geometry snapshot state")
+
+    words = struct.unpack_from("<52I", data, 16)
+    begin, a, b, bayer, gain, writer = words[18:24]
+    sizes = tuple(words[10:14])
+    x, y, w, h = words[14:18]
+    errors = []
+    modes = {2: "HDR"} if version == 1 else {0: "DNG+H", 2: "HDR"}
+    if words[6] not in modes or sizes != (9520, 6328, 2384, 1584):
+        errors.append("Unexpected file plan or output size")
+    if not (0 < begin < min(a, b, bayer) and len({a, b, bayer}) == 3 and
+            max(a, b, bayer) < gain < writer):
+        errors.append("A complete A/B submission was not observed before gain")
+    if not w or not h or x + w > sizes[0] or y + h > sizes[1]:
+        errors.append("Unexpected native JPEG crop")
+    if words[9] > 9999:
+        errors.append("Unexpected saved JPEG number")
+    report = {
+        "state": "saved",
+        "mode": modes.get(words[6], "unknown"),
+        "tables_available_before_gain": not errors,
+        "errors": errors,
+        "filename": f"SDIM{words[9]:04d}.JPG",
+        "sequence": dict(zip(("begin", "table_a", "table_b", "bayer", "before_gain", "jpeg_writer"),
+                             (begin, a, b, bayer, gain, writer))),
+        "jpeg_size": list(sizes[:2]),
+        "map_size": list(sizes[2:]),
+        "jpeg_crop": [x, y, w, h],
+        "table_banks": [words[26] if a else None, words[27] if b else None],
+        "table_a": {"control": words[28], "entries": list(struct.unpack_from("<19H", data, 16 + 29 * 4))}
+                   if a else None,
+        "table_b": {"control": words[39], "entries": list(struct.unpack_from("<24H", data, 16 + 40 * 4))}
+                   if b else None,
+    }
+    if version == 2:
+        alignment, micros, raw_w, raw_h, publication = struct.unpack_from("<5I", data, 16 + 52 * 4)
+        states = ("missing-tables", "applied", "identity", "unsupported-profile")
+        if alignment >= len(states) or not publication or publication % 2:
+            raise ValueError("Unexpected alignment status or incomplete diagnostic snapshot")
+        report.update(alignment=states[alignment], alignment_us=micros, raw_size=[raw_w, raw_h])
+    return report
+
+
+def hdr_geometry_report(link):
+    windows = diagnostic_windows(link)
+    base, size = windows[-1]
+    report_size = size - HDR_GEOMETRY_OFFSET
+    if (len(windows) != 4 or report_size not in HDR_GEOMETRY_SIZES.values() or
+            read_span(link, CMD_READ_WINDOW, base, 4) != b"ULG1"):
+        raise RuntimeError("The camera is not running the HDR geometry diagnostic package")
+    raw = b"".join(read_span(link, CMD_READ_WINDOW, base + HDR_GEOMETRY_OFFSET + offset,
+                             min(32, report_size - offset))
+                   for offset in range(0, report_size, 32))
+    return decode_hdr_geometry(raw)
+
+
 def boot_timing_report(link):
     from boot_timing import decode
 
@@ -362,10 +436,12 @@ def display_module_report(link, path):
     else:
         windows = diagnostic_windows(link)
         base, size = windows[-1]
-        if len(windows) != 4 or size not in (656, 680) or read_span(link, CMD_READ_WINDOW, base, 4) != b"ULG1":
+        sizes = {656, HDR_GEOMETRY_OFFSET}
+        sizes.update(HDR_GEOMETRY_OFFSET + n for n in HDR_GEOMETRY_SIZES.values())
+        if len(windows) != 4 or size not in sizes or read_span(link, CMD_READ_WINDOW, base, 4) != b"ULG1":
             raise RuntimeError("This resident cannot snapshot running module diagnostics")
         command, start = CMD_READ_WINDOW, base + 132 * 4
-        if size == 680:
+        if size >= 680:
             timing = read_span(link, command, start + 128, 24)
     leading = read_span(link, command, start, 36)
     config = read_span(link, command, start + 36, 12)
@@ -486,6 +562,8 @@ def main():
     action.add_argument("--status", action="store_true")
     action.add_argument("--boot-timing", action="store_true",
                         help="Read the resident startup phases over USB")
+    action.add_argument("--hdr-geometry", action="store_true",
+                        help="Read the Fine single-HDR geometry diagnostic")
     action.add_argument("--display-report", action="store_true",
                         help="Read picture and touch entry states from the display resident")
     action.add_argument("--gui-page-report", action="store_true",
@@ -536,6 +614,9 @@ def main():
             link = Link(device)
             if args.boot_timing:
                 print(json.dumps(boot_timing_report(link), indent=2))
+                return
+            if args.hdr_geometry:
+                print(json.dumps(hdr_geometry_report(link), indent=2))
                 return
             if args.display_report:
                 print(display_report(link))

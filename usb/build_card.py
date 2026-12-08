@@ -378,6 +378,9 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                 "hdr/uhdr_jpeg_enc.c", "hdr/uhdr_jpeg_enc.h", "hdr/uhdr_math.h",
                 "hdr/uhdr_mux.c", "hdr/uhdr_mux.h", "hdr/vfp_trampoline.S",
                 "hdr/build_hdr_plugin.py")
+        if resident.get("hdr_geometry_diagnostic"):
+            source_paths += ("hdr/geometry_alignment.c", "hdr/geometry_alignment.h",
+                             "usb/resident/fpl-usb-debug/hdr_geometry_report.h")
         if hdr_menu_asset:
             source_paths += ("display/hdr_quality_profile.h", "display/menu_native.c",
                              "hdr/capture_menu_asset.c", "hdr/capture_menu_asset.h",
@@ -409,6 +412,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             receipt["resident_image"]["display_boot_sha256"] = resident["display_boot_sha256"]
         if hdr_boot:
             receipt["resident_image"]["hdr_boot_sha256"] = resident["hdr_boot_sha256"]
+        if resident.get("hdr_geometry_diagnostic"):
+            receipt["resident_image"]["hdr_geometry_diagnostic"] = True
         if hdr_menu_asset:
             receipt["resident_image"]["hdr_menu_asset_sha256"] = resident["hdr_menu_asset_sha256"]
             receipt["resident_image"]["hdr_menu_icons_sha256"] = resident["hdr_menu_icons_sha256"]

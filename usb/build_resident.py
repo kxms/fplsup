@@ -179,12 +179,26 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         magic, version, base, length, fixups = struct.unpack_from("<5I", display_boot_image)
         if (magic, version, base) != (0x314d5046, 2, 0x10000000) or length + 32 + fixups * 16 != len(display_boot_image):
             raise ValueError("Card display boot requires a complete FPM2 module")
+    hdr_geometry = False
     if hdr_boot_image is not None:
         if include_test_worker or not 32 <= len(hdr_boot_image) <= 32 + 524288 + 16 * 4096:
             raise ValueError("Card HDR boot requires a valid FPM1 module in the release resident")
         magic, version, base, length, fixups = struct.unpack_from("<5I", hdr_boot_image)
         if (magic, version, base) != (0x314d5046, 1, 0x10000000) or length + 32 + fixups * 16 != len(hdr_boot_image):
             raise ValueError("Card HDR boot requires a complete FPM1 module")
+        diag, = struct.unpack_from("<I", hdr_boot_image, 24)
+        hdr_geometry = (diag <= length - 136 and
+                        hdr_boot_image[32 + diag + 128:32 + diag + 136] == b"GEO1\x02\0\0\0")
+        if hdr_geometry:
+            if diag > length - (32 + 57) * 4 or firmware is None or hdr_menu_asset is None:
+                raise ValueError("HDR geometry diagnostics require the fp L MAIN image and quality menu")
+            for address, words in (
+                (0xC039B170, (0xE92D44F0, 0xE1A07000, 0xE1A04001)),
+                (0xC068FC84, (0xE285C004, 0xE08C0203, 0xFAEA37D7)),
+                (0xC068FD30, (0xE08C3203, 0xE283002C, 0xFAEA3812)),
+            ):
+                if struct.unpack_from("<3I", firmware, address - 0xC0000000) != words:
+                    raise ValueError(f"HDR geometry factory signature mismatch at {address:#x}")
     if hdr_menu_asset is not None:
         if not display_boot_image or not hdr_boot_image or not 16 <= len(hdr_menu_asset) <= 262144:
             raise ValueError("HDR menu resources require both release modules")
@@ -320,6 +334,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         if hdr_boot_image is not None:
             flags += ("-DFPL_RESIDENT_HDR_BOOT",)
             sources += ("hdr-boot.S",)
+        if hdr_geometry:
+            flags += ("-DFPL_RESIDENT_HDR_GEOMETRY",)
         if hdr_menu_asset is not None:
             flags += ("-DFPL_RESIDENT_HDR_MENU",)
             sources += ("hdr-menu.S",)
@@ -400,6 +416,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
         }
         if display_boot_image is not None:
             receipt["display_boot_sha256"] = sha256(display_boot_image).hexdigest()
+        if hdr_geometry:
+            receipt["hdr_geometry_diagnostic"] = True
         if hdr_boot_image is not None:
             receipt["hdr_boot_sha256"] = sha256(hdr_boot_image).hexdigest()
         if hdr_menu_asset is not None:

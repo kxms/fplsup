@@ -18,7 +18,25 @@ extern uint32_t fpl_hdr_call_preserving_vfp(uint32_t (*fn)(void *), void *ctx);
 extern uint64_t fpl_hdr_writer_original(uint32_t save_obj, uint32_t arg1);
 
 /* Resident diagnostic block read by host over USB (magic "FHMD") */
+#ifdef FPL_HDR_GEOMETRY_DIAG
+#include "../usb/resident/fpl-usb-debug/hdr_geometry_report.h"
+#include "../display/hdr_quality_profile.h"
+#include "geometry_alignment.h"
+struct fpl_hdr_geometry_diagnostics {
+    volatile uint32_t native[32];
+    struct fpl_hdr_geometry_report exposure;
+} fpl_plugin_geometry_diag = {
+    .native = {0x444d4846u},
+    .exposure = {.magic = FPL_HDR_GEOMETRY_MAGIC, .version = FPL_HDR_GEOMETRY_VERSION},
+};
+#define fpl_plugin_diag fpl_plugin_geometry_diag.native
+#define GEOMETRY_EXTRA FPL_HDR_GEOMETRY_OBSERVERS
+#define HDR_OBSERVER_ABI FPL_HDR_GEOMETRY_ABI
+#else
 volatile uint32_t fpl_plugin_diag[32] = {0x444d4846u};
+#define GEOMETRY_EXTRA 0u
+#define HDR_OBSERVER_ABI 5u
+#endif
 
 #ifdef FPL_HDR_PROBE_ONLY
 /* 4 KB probe capture buffer ("PRB2"):
@@ -136,6 +154,11 @@ static const struct hook_site HOOK_SITES[] = {
     {0xc04276b0u, 0xe92d4070u, 0xe24ddf4fu, 0u, 10u}, /* still */
     {0xc0698a68u, 0xe92d4bf0u, 0xe24dd068u, 0u, 12u}, /* writer */
     {0xc04276ecu, 0xe1a0000du, 0xfaf6001eu, 0u, 13u}, /* bayer_submit */
+#ifdef FPL_HDR_GEOMETRY_DIAG
+    {0xc039b170u, 0xe92d44f0u, 0xe1a07000u, 0u, 14u}, /* still settings begin */
+    {0xc068fc84u, 0xe285c004u, 0xe08c0203u, 0u, 15u}, /* original geometry A submission */
+    {0xc068fd30u, 0xe08c3203u, 0xe283002cu, 0u, 16u}, /* original geometry B submission */
+#endif
 };
 #endif
 #define HOOK_SITE_COUNT ((unsigned)(sizeof(HOOK_SITES) / sizeof(HOOK_SITES[0])))
@@ -147,7 +170,7 @@ struct sg_node {
 };
 
 static FplOwnedTaskApi *g_resident;
-static uint32_t g_entries[FPL_RESIDENT_OBSERVER_ENTRIES + 1u];
+static uint32_t g_entries[FPL_RESIDENT_OBSERVER_ENTRIES + 1u + GEOMETRY_EXTRA];
 static bool g_hooks_patched;
 static bool g_observers_registered;
 static bool g_stopping;
@@ -343,6 +366,205 @@ static uint32_t capture_task(void)
 
 #endif
 
+#ifdef FPL_HDR_GEOMETRY_DIAG
+enum { FRAME_CONTEXT_WORD = 0x13c / 4, STILL_ISP_BANK = 1 };
+static struct fpl_hdr_geometry_report g_geometry_pending, g_geometry_shot;
+static uint32_t g_geometry_sequence;
+static bool g_geometry_claimed;
+
+static bool geometry_ready(void)
+{
+    return !g_stopping && atomic_load_explicit(&fpl_plugin_geometry_diag.exposure.phase,
+                                               memory_order_acquire) != FPL_GEOMETRY_NOT_READY;
+}
+
+static bool geometry_mode_supported(uint32_t factory, enum fpl_hdr_capture_mode mode)
+{
+    return (factory == FPL_302_JPEG_FINE && mode == FPL_HDR_CAPTURE_JPEG) ||
+           (factory == FPL_302_DNG_JPEG_FINE && mode == FPL_HDR_CAPTURE_WITH_DNG);
+}
+
+static void cb_geometry_begin(uint32_t frame, uint32_t context, uint32_t caller)
+{
+    switch (caller) {
+    case 0xc037bab4u: case 0xc037bb24u: case 0xc037bbe4u:
+    case 0xc037bca4u: case 0xc037bd00u: case 0xc037bd1cu:
+        break;
+    default:
+        return;
+    }
+    if (!geometry_ready() || (frame & 3u) || !context || !valid_ram_ptr(frame, 0x140u))
+        return;
+    const volatile uint32_t *native = (const volatile uint32_t *)(uintptr_t)frame;
+    uint32_t quality = native[FRAME_QUALITY_WORD];
+    if (native[FRAME_CONTEXT_WORD] != context ||
+        !geometry_mode_supported(quality, fpl_hdr_shared_selection_get(g_shared_quality, quality)))
+        return;
+    uint32_t task = capture_task();
+    if (!task)
+        return;
+    g_geometry_pending = (struct fpl_hdr_geometry_report){
+        .frame = frame, .context = context, .task = task, .factory_quality = quality
+    };
+    g_geometry_pending.sequence[FPL_GEOMETRY_BEGIN] = ++g_geometry_sequence;
+}
+
+static void geometry_stock_submit(unsigned table, uint32_t packed, uint32_t bank, uint32_t request)
+{
+    struct fpl_hdr_geometry_report *pending = &g_geometry_pending;
+    if (!geometry_ready() || !pending->context || bank != STILL_ISP_BANK || (request & 3u) ||
+        !valid_ram_ptr(request, 0x1a0u) || capture_task() != pending->task)
+        return;
+    const volatile uint32_t *source = (const volatile uint32_t *)(uintptr_t)request;
+    if (source[0x19cu / 4u] != pending->context)
+        return;
+
+    const unsigned words = table ? 13u : 11u;
+    if ((packed & 3u) || !valid_ram_ptr(packed, words * 4u))
+        return;
+
+    /* The stock ISP bank keeps the last submission of each table. DNG+H can
+     * submit both blocks more than once before the JPEG Bayer stage. */
+    const volatile uint32_t *native = (const volatile uint32_t *)(uintptr_t)packed;
+    uint32_t *copy = table ? pending->table_b : pending->table_a;
+    for (unsigned i = 0; i < words; ++i)
+        copy[i] = native[i];
+    pending->request[table] = request;
+    pending->bank[table] = bank;
+    pending->sequence[FPL_GEOMETRY_A + table] = ++g_geometry_sequence;
+}
+
+static void cb_geometry_a(uint32_t packed, uint32_t bank, uint32_t request)
+{
+    geometry_stock_submit(0, packed, bank, request);
+}
+
+static void cb_geometry_b(uint32_t packed, uint32_t bank, uint32_t request)
+{
+    geometry_stock_submit(1, packed, bank, request);
+}
+
+static void geometry_at_bayer(uint32_t raw_id, uint32_t raw_width, uint32_t raw_height)
+{
+    if (!geometry_ready() || g_geometry_claimed ||
+        !geometry_mode_supported(g_shot_factory, atomic_load_explicit(&g_shot_quality, memory_order_acquire)) ||
+        !valid_ram_ptr(g_shot_frame, 0x140u))
+        return;
+    const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)g_shot_frame;
+    const uint32_t context = frame[FRAME_CONTEXT_WORD];
+    const uint32_t task = capture_task();
+    const struct fpl_hdr_geometry_report *pending = &g_geometry_pending;
+    const bool matches = context && pending->frame == g_shot_frame && pending->context == context &&
+                         pending->task == task && pending->factory_quality == g_shot_factory;
+    if (matches)
+        g_geometry_shot = *pending;
+    else
+        g_geometry_shot = (struct fpl_hdr_geometry_report){
+            .frame = g_shot_frame, .context = context, .task = task, .factory_quality = g_shot_factory
+        };
+    /* Freeze the tables immediately before stock starts this JPEG's Bayer job. */
+    g_geometry_pending.context = 0u;
+    g_geometry_shot.raw_id = raw_id;
+    g_geometry_shot.raw_width = raw_width;
+    g_geometry_shot.raw_height = raw_height;
+    g_geometry_shot.sequence[FPL_GEOMETRY_BAYER] = ++g_geometry_sequence;
+    g_geometry_claimed = true;
+}
+
+static uint32_t geometry_align_grid(void *context)
+{
+    const struct fpl_hdr_geometry_report *r = context;
+    return fpl_hdr_align_luminance(to_cached_dram(g_work_buf), to_cached_dram(g_yuv_buf),
+                                   r->map_w, r->map_h, r->raw_width, r->raw_height,
+                                   r->jpeg_w, r->jpeg_h, r->table_a, r->table_b);
+}
+
+static void geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh,
+                                  uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
+{
+    struct fpl_hdr_geometry_report *report = &g_geometry_shot;
+    if (!geometry_ready() || !g_geometry_claimed || report->frame != g_shot_frame || report->jpeg_id)
+        return;
+    report->jpeg_id = jpeg;
+    report->jpeg_w = w;
+    report->jpeg_h = h;
+    report->map_w = mw;
+    report->map_h = mh;
+    report->crop[0] = x;
+    report->crop[1] = y;
+    report->crop[2] = cw;
+    report->crop[3] = ch;
+    if (!report->sequence[FPL_GEOMETRY_A] || !report->sequence[FPL_GEOMETRY_B] ||
+        report->bank[0] != STILL_ISP_BANK || report->bank[1] != STILL_ISP_BANK)
+        return;
+
+    report->alignment_status = FPL_HDR_ALIGNMENT_UNSUPPORTED;
+    if (w != 9520u || h != 6328u || mw != 2384u || mh != 1584u || x || y || cw != w || ch != h ||
+        report->raw_width != 9536u || report->raw_height != 6344u || g_work_bytes != g_yuv_bytes)
+        return;
+
+    uint32_t start = fw_micros();
+    fw_dcache_clean_inv();
+    report->alignment_status = fpl_hdr_call_preserving_vfp(to_cached_fn(geometry_align_grid), report);
+    report->alignment_us = fw_micros() - start;
+    if (report->alignment_status != FPL_HDR_ALIGNMENT_APPLIED)
+        return;
+
+    /* The gain map and resized SDR image each need two bytes per pixel.
+     * The second allocation temporarily holds the warped RAW grid. Swap the
+     * owners so the hardware resize can overwrite the old unwarped grid. */
+    uint8_t *unwarped = g_work_buf;
+    g_work_buf = g_yuv_buf;
+    g_yuv_buf = unwarped;
+    for (unsigned i = 0; i < 4u; ++i) {
+        uint32_t desc = g_work_desc[i];
+        g_work_desc[i] = g_yuv_desc[i];
+        g_yuv_desc[i] = desc;
+    }
+}
+
+static uint32_t geometry_jpeg_number(const char *filename)
+{
+    const struct fpl_hdr_geometry_report *report = &g_geometry_shot;
+    if (!geometry_ready() || !g_geometry_claimed || report->frame != g_shot_frame ||
+        !report->sequence[FPL_GEOMETRY_GAIN] || report->jpeg_id != g_expected_jpeg_buf ||
+        !filename || !valid_ram_ptr((uint32_t)(uintptr_t)filename, 256u))
+        return UINT32_MAX;
+    size_t length = 0;
+    while (length < 256u && filename[length])
+        ++length;
+    if (length < 12u || length == 256u)
+        return UINT32_MAX;
+    const char *name = filename + length - 12u;
+    if (name[0] != 'S' || name[1] != 'D' || name[2] != 'I' || name[3] != 'M')
+        return UINT32_MAX;
+    uint32_t number = 0;
+    for (unsigned i = 4u; i < 8u; ++i) {
+        if (name[i] < '0' || name[i] > '9')
+            return UINT32_MAX;
+        number = 10u * number + (uint32_t)(name[i] - '0');
+    }
+    return number;
+}
+
+static void geometry_jpeg_saved(uint32_t file_number)
+{
+    if (file_number == UINT32_MAX || !geometry_ready())
+        return;
+    struct fpl_hdr_geometry_report *report = &fpl_plugin_geometry_diag.exposure;
+    g_geometry_shot.file_number = file_number;
+    g_geometry_shot.sequence[FPL_GEOMETRY_WRITE] = ++g_geometry_sequence;
+    const uint32_t sequence = atomic_load_explicit(&report->publication_sequence, memory_order_relaxed);
+    atomic_store_explicit(&report->publication_sequence, sequence + 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    size_t data_bytes = offsetof(struct fpl_hdr_geometry_report, publication_sequence) -
+                        offsetof(struct fpl_hdr_geometry_report, frame);
+    uhdr_memcpy(&report->frame, &g_geometry_shot.frame, data_bytes);
+    atomic_store_explicit(&report->phase, FPL_GEOMETRY_SAVED, memory_order_relaxed);
+    atomic_store_explicit(&report->publication_sequence, sequence + 2u, memory_order_release);
+}
+#endif
+
 #ifdef FPL_HDR_PROBE_ONLY
 static void probe_log(uint32_t tag, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
@@ -390,6 +612,9 @@ static void reset_shot_state(void)
 #endif
     g_hdr_active = 0u;
     g_hdr_ready = 0u;
+#ifdef FPL_HDR_GEOMETRY_DIAG
+    g_geometry_claimed = false;
+#endif
     g_gm_jpg_len = 0u;
     g_expected_jpeg_buf = 0u;
     g_hdr_us = 0u;
@@ -751,6 +976,10 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             }
             g_yuv_buf = (uint8_t *)yb;
             g_yuv_bytes = yuv_need;
+#ifdef FPL_HDR_GEOMETRY_DIAG
+            geometry_prepare_gain(jpeg_buf, total_w, total_h, hw_w, hw_h,
+                                  crop_x, crop_y, crop_w, crop_h);
+#endif
 
             uint32_t t0 = fw_micros();
             fw_dcache_clean_inv();
@@ -770,6 +999,10 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
                 .gm_h = hw_h,
                 .white_sub = g_hires_white_sub,
             };
+#ifdef FPL_HDR_GEOMETRY_DIAG
+            if (g_geometry_claimed && g_geometry_shot.jpeg_id == jpeg_buf)
+                g_geometry_shot.sequence[FPL_GEOMETRY_GAIN] = ++g_geometry_sequence;
+#endif
             fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_hires_yuyv), &hj);
             uint32_t t2 = fw_micros();
             free_work_buf();
@@ -1044,10 +1277,16 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
                         spliced[k].next = &spliced[k + 1u];
                     spliced[out_n - 1u].next = NULL;
 
+#ifdef FPL_HDR_GEOMETRY_DIAG
+                    uint32_t geometry_file_number = geometry_jpeg_number(fname);
+#endif
                     *sg_head_ptr = &spliced[0];
                     fw_dcache_clean_inv();
                     uint64_t res = fpl_hdr_writer_original(save_obj, arg1);
                     *sg_head_ptr = orig_head;
+#ifdef FPL_HDR_GEOMETRY_DIAG
+                    geometry_jpeg_saved(geometry_file_number);
+#endif
                     fpl_plugin_diag[11]++;
                     reset_shot_state();
                     return res;
@@ -1158,6 +1397,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                             .oy = oy,
                             .raw_fmt = raw_fmt,
                         };
+#ifdef FPL_HDR_GEOMETRY_DIAG
+                        geometry_at_bayer(raw_cpu, raw_w, raw_h);
+#endif
                         fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &hbj);
                         g_hdr_us = fw_micros() - t0;
                         fpl_plugin_diag[24] = g_hdr_us;
@@ -1217,7 +1459,7 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
 static int cb_wait_admission(void);
 static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2);
 
-static const uint32_t g_callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS + 1u] = {
+static const uint32_t g_callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS + 1u + GEOMETRY_EXTRA] = {
     (uint32_t)(uintptr_t)cb_producer,
     (uint32_t)(uintptr_t)cb_consumer,
     (uint32_t)(uintptr_t)cb_stage2,
@@ -1232,6 +1474,11 @@ static const uint32_t g_callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS + 1u] = {
     (uint32_t)(uintptr_t)cb_writer,
     (uint32_t)(uintptr_t)cb_wait_admission,
     (uint32_t)(uintptr_t)cb_bayer_submit,
+#ifdef FPL_HDR_GEOMETRY_DIAG
+    (uint32_t)(uintptr_t)cb_geometry_begin,
+    (uint32_t)(uintptr_t)cb_geometry_a,
+    (uint32_t)(uintptr_t)cb_geometry_b,
+#endif
 };
 
 /* Verify under IRQ/FIQ mask that no suspended task's saved PC lies inside
@@ -1405,7 +1652,7 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         (int (*)(const FplLoaderApi *, uint32_t, const uint32_t *, uint32_t *))
         (uintptr_t)g_resident->register_observers;
 
-    if (!reg(api, 5u, g_callbacks, g_entries)) {
+    if (!reg(api, HDR_OBSERVER_ABI, g_callbacks, g_entries)) {
         fpl_plugin_diag[1] = 0xeeu;
         fpl_plugin_diag[2] = 3u;
         return 1;
@@ -1438,5 +1685,9 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
 
     fpl_plugin_diag[1] = 1u;
     fpl_plugin_diag[2] = 0u;
+#ifdef FPL_HDR_GEOMETRY_DIAG
+    atomic_store_explicit(&fpl_plugin_geometry_diag.exposure.phase, FPL_GEOMETRY_READY,
+                          memory_order_release);
+#endif
     return 1;
 }

@@ -300,3 +300,67 @@ fpl_resident_writer_original:
  sub sp,sp,#0x68
  ldr pc,=0xc0698a70
 .ltorg
+
+#ifdef FPL_RESIDENT_HDR_GEOMETRY
+.arm
+.macro geometry_save
+    push {r0-r5,r12,lr}
+    mrs r5,apsr
+    mov r4,sp
+    bic sp,sp,#7
+.endm
+.macro geometry_restore
+    mov sp,r4
+    msr APSR_nzcvq,r5
+    pop {r0-r5,r12,lr}
+.endm
+
+.global fpl_resident_geometry_begin_entry
+.type fpl_resident_geometry_begin_entry,%function
+fpl_resident_geometry_begin_entry:
+    /* Only event 1/type 3 belongs to the tap below. */
+    push {r12}
+    mrs r12,apsr
+    cmp r1,#1
+    cmpeq r2,#3
+    bne 1f
+    msr APSR_nzcvq,r12
+    pop {r12}
+    geometry_save
+    ldr r0,[r4,#16]
+    ldr r1,[r4,#12]
+    mov r2,lr
+    bl fpl_resident_geometry_begin_callback
+    geometry_restore
+    b 2f
+1:  msr APSR_nzcvq,r12
+    pop {r12}
+2:  push {r4-r7,r10,lr}
+    mov r7,r0
+    ldr pc,=0xc039b178
+.size fpl_resident_geometry_begin_entry,.-fpl_resident_geometry_begin_entry
+
+.global fpl_resident_geometry_a_entry
+.type fpl_resident_geometry_a_entry,%function
+fpl_resident_geometry_a_entry:
+    add ip,r5,#4
+    add r0,ip,r3,lsl #4
+    geometry_save
+    ldr r2,[r4,#16]
+    bl fpl_resident_geometry_a_callback
+    geometry_restore
+    ldr pc,=0xc068fc8c
+.size fpl_resident_geometry_a_entry,.-fpl_resident_geometry_a_entry
+
+.global fpl_resident_geometry_b_entry
+.type fpl_resident_geometry_b_entry,%function
+fpl_resident_geometry_b_entry:
+    add r3,ip,r3,lsl #4
+    add r0,r3,#0x2c
+    geometry_save
+    ldr r2,[r4,#16]
+    bl fpl_resident_geometry_b_callback
+    geometry_restore
+    ldr pc,=0xc068fd38
+.size fpl_resident_geometry_b_entry,.-fpl_resident_geometry_b_entry
+#endif
