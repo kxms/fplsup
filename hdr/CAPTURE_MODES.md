@@ -49,7 +49,9 @@ The current menu owner now exposes a GUI-side adapter for `ST_ImageQuality`. It 
 
 The optional display composition now allocates the four rebuilt pages from the same native allocator as the LUT pages. The 1,797,676-byte allocation stays live during UI deferrals. Stop detaches and drains the capture source, restores the four pages, then releases the allocation. The normal display build retains its existing startup path.
 
-The original HDR still callback now supplies its opaque stock request input to the capture-quality provider. Unknown requests stay on the factory path. The original still callback precedes construction of the Bayer request, and the available Bayer fields describe geometry and RAW packing. The optional composition requires a profile with a verified per-request Fine/file-plan reader and a capture-source binding. That camera profile and an installable integrated package remain pending.
+The stock file pipeline copies the quality enum from its capture settings at `+0x30` into the save frame at `+0x0c`. The original still file creator uses the frame field to choose whether it builds the DNG and JPEG outputs. The original metadata translation table independently gives enum 0 as DNG + JPEG Fine (tag 0x12), enum 1 as DNG (0x10), and enum 2 as JPEG Fine (0x02). The optional display composition uses the verified enum values. Run `python3 hdr/audit_capture_quality.py MAIN DATA` on the pinned local images to check the evidence.
+
+The HDR still callback supplies a separate Bayer input to the capture-quality provider. Its pointer cannot be treated as the capture settings or the save frame. The source binding still needs to associate that input with the original save frame for the same exposure before enabling HDR. Until that association is available, missing or unknown requests stay on the factory path and the integrated test package remains pending.
 
 ## First hardware acceptance
 

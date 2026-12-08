@@ -141,8 +141,7 @@ static bool release_quality_pages(void *context, uint32_t address)
 
 static int sync_quality_menu(void *context, const struct fpl_hdr_quality_ops *ops)
 {
-    const struct fpl_display_hdr_quality_profile *profile = &fpl_display_hdr_quality_profile;
-    return fpl_hdr_quality_init(context, ops, 5u, profile->jpeg_fine, profile->dng_jpeg);
+    return fpl_hdr_quality_init(context, ops, 5u, FPL_302_JPEG_FINE, FPL_302_DNG_JPEG_FINE);
 }
 
 static int start_quality_menu(void *context, uint32_t app, uint32_t pool, uint32_t bytes)
