@@ -34,6 +34,7 @@ LUT_FILES = {
     "fpSup/UI/COLOR.BIN",
     "fpSup/UI/FPSUP.BIN",
 }
+LUT_EXAMPLE = RELEASE / "examples/Amber17Unit.cube"
 DISPLAY_ROWS = {"desqueeze": "FPL_DisplayTools", "zoom": "FPL_TapZoom", "flip": "FPL_ScreenFlip"}
 PRIVATE = re.compile(rb"/(?:Users|Volumes|private/tmp)/|\b(?:SDIM\d{4,}|HTR\d{5,})\b",
                      re.IGNORECASE)
@@ -146,7 +147,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if mode in ("fast", "both"):
             text.append("首次成功开机后正常关机，保存冷启动缓存。")
         if lut_profile != "none":
-            text.append("把 .cube 直接放进 SD 卡根目录下的 `fpSup/LUT/`，没有 LUT 文件夹就新建。开机后在「系统 → fpSup → LUT Manager」开启并等待转换，再从 COLOR 选用。")
+            text.append("把 .cube 直接放进 SD 卡根目录下的 `fpSup/LUT/`，没有 LUT 文件夹就新建。开机后在「系统 → fpSup → LUT Manager」开启并等待转换，再从 COLOR 选用。包内附带暖黄色测试滤镜 Amber17Unit.cube，输入范围预设为 0–1。")
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
         if hdr:
@@ -171,7 +172,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if mode in ("fast", "both"):
             text.append("Shut down normally after the first successful boot to save the cold-start cache.")
         if lut_profile != "none":
-            text.append("Put .cube files directly in `fpSup/LUT/` on the SD card. Create the LUT folder if it is missing. On the camera, enable the file in SYSTEM → fpSup → LUT Manager, wait for conversion, then select the LUT in COLOR.")
+            text.append("Put .cube files directly in `fpSup/LUT/` on the SD card. Create the LUT folder if it is missing. On the camera, enable the file in SYSTEM → fpSup → LUT Manager, wait for conversion, then select the LUT in COLOR. The package includes Amber17Unit.cube, a warm yellow test LUT preset to a 0–1 input range.")
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
         if hdr:
@@ -246,6 +247,8 @@ def compile_card(args, work, mode, lut_profile, features, display, hdr_boot=None
 
 def package_card(path, card, mode, lut_profile, features, developer, hdr=False, hdr_strength_menu=False):
     files = dict(card)
+    if lut_profile != "none":
+        files[f"SD/fpSup/LUT/{LUT_EXAMPLE.name}"] = LUT_EXAMPLE.read_bytes()
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         files[name] = (ROOT / name).read_bytes()
     if developer:

@@ -20,7 +20,7 @@ Choose Mild, Bright or Strong under SYSTEM → fpSup → HDR Strength. The defau
 
 ## Installing a .cube LUT
 
-Original and New LUTs use the same folder.
+Original and New LUTs use the same folder. Both packages include [Amber17Unit.cube](examples/Amber17Unit.cube), a warm yellow test LUT preset to a 0–1 input range.
 
 1. Open `fpSup` at the root of the SD card and put the file directly in its `LUT` folder, for example `fpSup/LUT/MyLook.cube`. Create `LUT` if it is missing. The camera only scans .cube files directly inside that folder.
 2. On the camera, open SYSTEM → fpSup → LUT Manager, select the file, press OK, choose On, and wait for conversion.

@@ -20,7 +20,7 @@
 
 ## 安装 .cube LUT
 
-原版 LUT 和新版 LUT 使用同一路径。
+原版 LUT 和新版 LUT 使用同一路径。两种卡包都附带暖黄色测试滤镜 [Amber17Unit.cube](examples/Amber17Unit.cube)，输入范围预设为 0–1。
 
 1. 在 SD 卡根目录打开 `fpSup`，把文件直接放进 `LUT` 文件夹，例如 `fpSup/LUT/MyLook.cube`。`LUT` 不存在就新建，相机只读取这一层的 `.cube`。
 2. 开机后进入「系统 → fpSup → LUT Manager」，选中该文件，按 OK 选「开启」，等转换完成。
