@@ -18,11 +18,19 @@ Select Ultra HDR Photos in the card composer. In STILL, use 61 MP (9.5K, 3:2) an
 
 Choose Mild, Bright or Strong under SYSTEM → fpSup → HDR Strength. The default is Mild.
 
+## Installing a .cube LUT
+
+Original and New LUTs use the same folder.
+
+1. Open `fpSup` at the root of the SD card and put the file directly in its `LUT` folder, for example `fpSup/LUT/MyLook.cube`. Create `LUT` if it is missing. The camera only scans .cube files directly inside that folder.
+2. On the camera, open SYSTEM → fpSup → LUT Manager, select the file, press OK, choose On, and wait for conversion.
+3. Open COLOR and select the LUT after OFF. The camera stores converted files in `fpSup/LUTDATA/`.
+
 ## New LUT
 
 Select New LUT in the card composer. Choose Original LUT to download the previous version, or clear both boxes for a package without LUT.
 
-Import and convert .cube files in SYSTEM → fpSup → LUT Manager. Select a LUT in COLOR. Use TONE to adjust the camera’s built-in tone or open COLOR details to adjust contrast, sharpness, and saturation. Each LUT retains its COLOR settings after a restart.
+After selecting a LUT in COLOR, use TONE to adjust the camera’s built-in tone or open COLOR details to adjust contrast, sharpness, and saturation. Each LUT retains its COLOR settings after a restart.
 
 When switching versions, back up the card, overwrite the existing program files with the selected package, and retain your LUT and cache folders.
 

@@ -146,7 +146,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if mode in ("fast", "both"):
             text.append("首次成功开机后正常关机，保存冷启动缓存。")
         if lut_profile != "none":
-            text.append("将 .cube 放入 fpSup/LUT/，通过「系统 → fpSup → LUT Manager」转换启用，再从 COLOR 选用。")
+            text.append("把 .cube 直接放进 SD 卡根目录下的 `fpSup/LUT/`，没有 LUT 文件夹就新建。开机后在「系统 → fpSup → LUT Manager」开启并等待转换，再从 COLOR 选用。")
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
         if hdr:
@@ -171,7 +171,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if mode in ("fast", "both"):
             text.append("Shut down normally after the first successful boot to save the cold-start cache.")
         if lut_profile != "none":
-            text.append("Put .cube files in fpSup/LUT/, use SYSTEM → fpSup → LUT Manager to convert, then select a LUT in COLOR.")
+            text.append("Put .cube files directly in `fpSup/LUT/` on the SD card. Create the LUT folder if it is missing. On the camera, enable the file in SYSTEM → fpSup → LUT Manager, wait for conversion, then select the LUT in COLOR.")
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
         if hdr:

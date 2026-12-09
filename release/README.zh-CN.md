@@ -18,11 +18,19 @@
 
 在「系统 → fpSup → HDR Strength」选择 Mild、Bright 或 Strong，默认 Mild。
 
+## 安装 .cube LUT
+
+原版 LUT 和新版 LUT 使用同一路径。
+
+1. 在 SD 卡根目录打开 `fpSup`，把文件直接放进 `LUT` 文件夹，例如 `fpSup/LUT/MyLook.cube`。`LUT` 不存在就新建，相机只读取这一层的 `.cube`。
+2. 开机后进入「系统 → fpSup → LUT Manager」，选中该文件，按 OK 选「开启」，等转换完成。
+3. 按 COLOR，在 OFF 后面选择该 LUT。相机会把转换缓存保存在 `fpSup/LUTDATA/`。
+
 ## 新版 LUT
 
 在下载页勾选「新版 LUT」。改回「原版 LUT」即可下载原版卡包。两项都取消时，下载的卡包不含 LUT。
 
-导入和转换 .cube 仍在「系统 → fpSup → LUT Manager」完成。用 COLOR 选择 LUT，再用 TONE 调节原厂影调，或在 COLOR 详情页调节对比度、锐度和饱和度。每支 LUT 的 COLOR 调节会在重启后保留。
+选中 LUT 后，用 TONE 调节原厂影调，或在 COLOR 详情页调节对比度、锐度和饱和度。每支 LUT 的 COLOR 调节会在重启后保留。
 
 升级或切回原版时，先备份 SD 卡，用所选卡包覆盖原有程序文件，并保留上面的 LUT 和缓存目录。
 
