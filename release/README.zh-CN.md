@@ -14,17 +14,11 @@
 
 ## 照片功能
 
-在「照片功能」下单选 Ultra HDR 或混合变焦，也可同时勾选。新版照片功能附带两种启动方式和三项取景工具。可选原版或新版 LUT，USB 工具按需添加。
+在「照片功能」下单选 Ultra HDR 或混合变焦，也可同时勾选。照片功能包含两种启动方式。反挤压、触屏放大和屏幕翻转可分别勾选，也可全部取消。可选原版或新版 LUT，USB 工具按需添加。
 
 - 使用 STILL、3:2、9.5K 或 6.2K。原厂裁切设为 1.00×。
 - 在画质菜单选 HDR（只存 JPG）或 DNG+H（另存 DNG）。在「系统 → fpSup → HDR」选 Mild、Bright、Strong 和 Fine、Normal、Basic。
 - 在「系统 → fpSup → Hybrid Zoom (Photo)」开启混合变焦，选 2× 或 3× 上限。可延后广角端的裁切，并切换原厂焦距或混合焦距显示。触屏对焦后如取景恢复原视角，半按快门可恢复裁切。
-
-## 旧版 Ultra HDR
-
-只勾选 Ultra HDR 后可选「使用旧版 HDR」。相机设为 STILL、61 MP（9.5K、3:2），在画质菜单选 HDR 只存 JPG，或选 DNG+H 同时保存 JPG 和 DNG。两种模式都采用原厂畸变对齐。
-
-在「系统 → fpSup → HDR Strength」选择 Mild、Bright 或 Strong，默认 Mild。
 
 ## 安装 .cube LUT
 

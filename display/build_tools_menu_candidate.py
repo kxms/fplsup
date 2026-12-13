@@ -200,7 +200,7 @@ def extend_header(header: bytes, parsed: dict, donor_records, donor_groups,
 def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
           reserve_color_label: bool = False, with_tap: bool = False,
           with_desqueeze: bool = True, *,
-          shared_pool: bool = False) -> tuple[bytes, bytes, dict]:
+          shared_pool: bool = False, photo_pool: bool = False) -> tuple[bytes, bytes, dict]:
     has_rows = with_desqueeze or with_flip or with_tap
     if not has_rows and not shared_pool:
         raise ValueError("Select at least one Tools row")
@@ -216,8 +216,15 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
     for data, digest, label in expected:
         if sha256(data).hexdigest() != digest:
             raise ValueError(f"pinned {label} hash mismatch")
+    # HDR references the suffix of the full Tools pool by offset. Keep those
+    # offsets stable even when only a subset of the display rows is installed.
+    reserved = pool_data + bytes(SHARED_POOL_RESERVE_BYTES)
+    if photo_pool:
+        if not shared_pool:
+            raise ValueError("Photo controls require the shared pool")
+        reserved = build(main, fpsup_root, with_flip=True, with_tap=True, shared_pool=True)[1]
     if not has_rows:
-        pool = pool_data + bytes(SHARED_POOL_RESERVE_BYTES)
+        pool = reserved
         return page, pool, {
             "status": "OFFLINE_MENU_PAGE_CANDIDATE_NOT_DEPLOYABLE",
             "candidate": {"page_sha256": PAGE_SHA256, "string_pool_sha256": sha256(pool).hexdigest(),
@@ -233,6 +240,12 @@ def build(main: bytes, fpsup_root: Path, with_flip: bool = False,
         raise ValueError("COLOR label offset differs from the native page format")
     if shared_pool:
         pool.data.extend(bytes(POOL_BYTES + SHARED_POOL_RESERVE_BYTES - len(pool.data)))
+    if photo_pool:
+        for value in reserved[len(pool.data):].split(b"\0"):
+            if value:
+                pool.intern(value.decode("utf-8"))
+        if bytes(pool.data) != reserved:
+            raise ValueError("Photo string offsets changed")
     page_records = list(parse_records(page, PAGE_START))
     donor_records = [r for r in page_records if DONOR_START <= r.offset < DONOR_START + DONOR_BYTES]
     if not donor_records or donor_records[0].offset != DONOR_START or donor_records[-1].offset + len(donor_records[-1].data) != DONOR_START + DONOR_BYTES:
@@ -507,13 +520,14 @@ def main() -> int:
     parser.add_argument("--without-desqueeze", action="store_true", help="Omit Desqueeze from Tools")
     parser.add_argument("--shared-pool", action="store_true",
                         help="Reserve space to preserve any existing LUT string suffix")
+    parser.add_argument("--photo-pool", action="store_true", help="Keep shared HDR string offsets")
     args = parser.parse_args()
     try:
         if args.output.exists():
             raise ValueError("output already exists; choose a new directory")
         page, pool, manifest = build(args.main.read_bytes(), args.fpsup_root,
                                      args.with_flip, args.reserve_color_label, args.with_tap,
-                                     not args.without_desqueeze, shared_pool=args.shared_pool)
+                                     not args.without_desqueeze, shared_pool=args.shared_pool, photo_pool=args.photo_pool)
         args.output.mkdir(parents=True)
         (args.output / "tools-page.resource").write_bytes(page)
         (args.output / "ui-strings.resource").write_bytes(pool)

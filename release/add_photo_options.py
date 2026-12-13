@@ -18,15 +18,17 @@ def add_packages(site, build, menu, icons, features):
         raise ValueError("Selected photo features differ from the compiled package")
     display = build / "display"
     rows = json.loads((display / "build.json").read_text())["menu_assets"]["rows"]
-    if set(rows) != set(DISPLAY_ROWS.values()):
-        raise ValueError("The photo build requires all three display tools")
+    tools = [name for name, row in DISPLAY_ROWS.items() if row in rows]
+    if len(tools) != len(rows):
+        raise ValueError("Unknown Tools row")
+    display_key = "-".join(tools) or "none"
     update = card_members(build / "card", "both", False, display / "display.fpm",
                           build / "capture/fpl_hdr.fpm", menu, icons, True)
     home = "SD/fpSup/UI/FPSUP.BIN"
     if digest(update[home]) != "624a22d3828707e8c39cbf9aa560da911d6b95f5778ca66789b7a22f6e4d94a4":
         raise ValueError("The photo build requires the grouped HDR and Hybrid Zoom menus")
     for profile in ("lut", "lut-adjustments"):
-        base = packages[f"both-{profile}-desqueeze-zoom-flip-uhdr"]
+        base = packages[f"both-{profile}-desqueeze-zoom-flip"]
         source = downloads / base["file"]
         if digest(source.read_bytes()) != base["sha256"]:
             raise ValueError("LUT source archive checksum mismatch")
@@ -36,9 +38,9 @@ def add_packages(site, build, menu, icons, features):
             card = {f"SD/{path}": archive.read(f"SD/{path}") for path in LUT_FILES}
         card.update(update)
         for developer in (False, True):
-            key = f"photo-{features}-{profile}" + ("-dev" if developer else "")
+            key = f"photo-{features}-{profile}-{display_key}" + ("-dev" if developer else "")
             target = downloads / f"fplsup-302-{key}.zip"
-            package_card(target, card, "both", profile, DISPLAY_ROWS, developer, photo=features)
+            package_card(target, card, "both", profile, tools, developer, photo=features)
             packages[key] = dict(file=target.name, bytes=target.stat().st_size,
                                  sha256=digest(target.read_bytes()))
     manifest.write_text(prefix + json.dumps(packages, indent=2) + ";\n")

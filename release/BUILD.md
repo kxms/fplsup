@@ -44,10 +44,10 @@ Some feature combinations still need camera testing.
 
 ## Photo options
 
-Use all three display rows for TOOLS and the corresponding rebased quality pages for MENU.
+Build TOOLS with `display/build_tools_menu_candidate.py --shared-pool --photo-pool` and the selected display flags. Reuse MENU rebased against the full Tools pool.
 Generate `SERVICES/photo-home.bin` with `lut/build_photo_pages.py` using the fpSup checkout,
 fp MAIN, fp L MAIN, baseline home resource and output path. Set FEATURES to `hdr`, `hybrid` or `both`. Start with a fresh composer
-that includes both LUT variants and HDR. Keep BUILD outside the site.
+that includes both LUT variants without legacy HDR. Keep BUILD outside the site.
 
 ```sh
 python3 hdr/build_photo_zoom_card.py MAIN SERVICES HOME_CARD TOOLS MENU ICONS BUILD --features FEATURES
@@ -56,4 +56,4 @@ python3 release/add_photo_options.py SITE BUILD MENU ICONS FEATURES
 
 The first command builds an update for cards with LUT installed. The second packages
 both LUT variants with the selected controls and optional USB tools. Repeat for each
-feature selection with a separate BUILD directory.
+feature selection and all eight display subsets with separate BUILD directories.

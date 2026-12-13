@@ -25,7 +25,7 @@ def build(main, services, home_card, tools, menu, icons, output, features='both'
     display, capture, card = (output / name for name in ('display', 'capture', 'card'))
     run(sys.executable, 'hdr/build_hdr_plugin.py', '--out', capture,
         '--quality-modes', '--geometry-diagnostic', '--photo-zoom')
-    run(sys.executable, 'display/build_module.py', display, '--menu-candidate', tools,
+    run(sys.executable, 'display/build_module.py', display, '--menu-candidate', tools, '--limit-to-menu',
         '--hdr-menu-assets', menu, '--hdr-menu-main', main,
         '--hybrid-zoom-62k', '--hybrid-zoom-settings', *(['--hybrid-only'] if features == 'hybrid' else []))
     run(sys.executable, 'usb/build_card.py', main, card, '--release-profile', '--display-hooks',
