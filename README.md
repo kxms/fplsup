@@ -2,22 +2,22 @@
 
 **[在线卡包组合器 / Online card composer](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
-For **SIGMA fp L firmware 3.02** · [简体中文](release/README.zh-CN.md) · [Build guide](release/BUILD.md)
+For **SIGMA fp L firmware 3.02** · [简体中文](release/README.zh-CN.md) · [English](release/README.en.md) · [Build guide](release/BUILD.md)
 
 ## 功能一览 · Features
 
-| 功能 | 具体选项 |
+| 功能 / Feature | 具体选项 / Options |
 | --- | --- |
-| 快速启动 / Fast Start | 正常关机保存缓存，加快断电后的冷启动 |
-| 瞬间启动 / Instant Start | 保留电池关机再开机时恢复加载，可与快速启动一起使用 |
-| LUT Manager | 导入、转换和管理 `.cube`，在 COLOR 里选用。新版支持影调、对比度、锐度和饱和度 |
-| [Ultra HDR](hdr/README.md) | 主菜单和 QS 可选 HDR（只存 JPG）或 DNG+H（JPG 和 DNG），支持镜头畸变对齐和画质记忆 |
-| HDR 设置 | Mild、Bright、Strong 三档强度，可选 Fine、Normal、Basic 三档 JPEG 画质 |
-| 混合变焦 / Hybrid Zoom (Photo) | 拧镜头变焦环连续裁切，取景与 JPG 共用倍率。可选 2× 或 3× 上限、广角端保护和等效焦距显示 |
-| 反挤压 / Desqueeze | 取景可选 1.33×、1.6×、2×，保留原始拍摄比例 |
-| 触屏放大 / Tap Zoom | 单指轻点放大取景画面 |
-| 屏幕翻转 / Screen Flip | 水平镜像、旋转 180°，或两者叠加 |
-| USB 工具 | 查看模块状态、热加载和回收槽位 |
+| 快速启动 / Fast Start | 正常关机保存缓存，加快断电后的冷启动<br>Save a cache on normal shutdown to speed up cold starts after power loss. |
+| 瞬间启动 / Instant Start | 保留电池关机再开机时恢复加载，可与快速启动一起使用<br>Restart faster after switching the camera off and on with the battery installed. Works alongside Fast Start. |
+| LUT Manager | 导入、转换和管理 `.cube`，在 COLOR 里选用。新版支持影调、对比度、锐度和饱和度<br>Import, convert and manage `.cube` files. Select a LUT in COLOR. The new LUT version supports tone, contrast, sharpness and saturation adjustments. |
+| [Ultra HDR](hdr/README.md) | 主菜单和 QS 可选 HDR（只存 JPG）或 DNG+H（JPG 和 DNG），支持镜头畸变对齐和画质记忆<br>Choose HDR (JPEG only) or DNG+H (JPEG and DNG) in the main menu or QS. The gain map follows lens distortion correction, and the camera remembers your selection. |
+| HDR 设置 / HDR Settings | Mild、Bright、Strong 三档强度，可选 Fine、Normal、Basic 三档 JPEG 画质<br>Choose Mild, Bright or Strong for HDR strength and Fine, Normal or Basic for JPEG quality. |
+| 混合变焦 / Hybrid Zoom (Photo) | 拧镜头变焦环连续裁切，取景与 JPG 共用倍率。可选 2× 或 3× 上限、广角端保护和等效焦距显示<br>Turn the zoom ring to vary the crop continuously. Live view and JPEG use the same zoom ratio. Choose a 2× or 3× limit, delay cropping at the wide end or display the effective focal length. |
+| 反挤压 / Desqueeze | 取景可选 1.33×、1.6×、2×，保留原始拍摄比例<br>Preview at 1.33×, 1.6× or 2× while keeping the original squeeze in recorded files. |
+| 触屏放大 / Tap Zoom | 单指轻点放大取景画面<br>Tap the screen with one finger to magnify live view. |
+| 屏幕翻转 / Screen Flip | 水平镜像、旋转 180°，或两者叠加<br>Mirror the display horizontally, rotate it 180° or combine both. |
+| USB 工具 / USB Tools | 查看模块状态、热加载和回收槽位<br>Check module status, hot-load modules and reclaim slots. |
 
 下载页的 **照片功能** 可单选 Ultra HDR 或混合变焦，也可同时勾选。两项可在「系统 → fpSup」中分别调整。
 
