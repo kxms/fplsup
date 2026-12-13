@@ -23,7 +23,8 @@ from startup.accelerated_profile import (AUTORUN_CALL, AUTORUN_ENTRY, AUTORUN_ST
                                          PARKED_END, PARKED_LOADER, PARKED_PAYLOAD, PARKED_RECORD,
                                          PARKED_RECORD_BYTES, PARKED_SOURCE, SETTINGS_STORE, SETTINGS_STORE_BYTES,
                                          STORE_BOOTSTRAP, STORE_FINISH, STORE_HELPER_BYTES, arm_branch,
-                                         verify_combined_warm_span, verify_parked_profile, verify_settings_profile)
+                                         verify_combined_warm_span, verify_combined_handoff,
+                                         verify_parked_profile, verify_settings_profile)
 from startup.fpl302_profile import BOOT, ECHO, SLOT, restore_profile
 from build_resident import build as build_resident, BUILD_VERSION
 
@@ -48,7 +49,7 @@ def assemble(source, defines, compiler):
 
 
 def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hooks=False, file_views=False,
-              *, instant_start=False, settings_fast_start=False):
+              *, instant_start=False, settings_fast_start=False, lcd_restore=False, hdr_geometry=False):
     combined = instant_start and settings_fast_start
     parked = instant_start or settings_fast_start
     if sha256(firmware).hexdigest() != FPL_HASH:
@@ -68,7 +69,8 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
             raise ValueError("Invalid stock restoration span")
         return firmware[offset:offset + size]
 
-    restore_sites, journal_bytes = restore_profile(display_hooks, color_hooks, file_views)
+    restore_sites, journal_bytes = restore_profile(display_hooks, color_hooks, file_views, lcd_restore,
+                                                   hdr_geometry=hdr_geometry)
     occupied = []
     for address, size in restore_sites:
         stock(address, size)
@@ -81,7 +83,7 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
         raise ValueError("Resident restoration journal differs from the card layout")
     if instant_start and any(AUTORUN_CALL < end and AUTORUN_CALL + 4 > start for start, end in occupied):
         raise ValueError("Warm AutoRun handoff overlaps a boot journal entry")
-    stage2_flags = ["FPL302_COLD", "LH_RESTORE", "FPL_AUX_RESTORE_SYNC"]
+    stage2_flags = ["FPL302_COLD", "LH_RESTORE", "FPL_AUX_RESTORE_SYNC", "FPL_PACKAGE_STOCK_BACKUPS"]
     if display_hooks:
         stage2_flags.append("FPL_DISPLAY_GUI_IDLE")
     if parked:
@@ -110,7 +112,10 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
 
     if settings_fast_start:
         stage_max_bytes = len(owned) + sum(size for _, size in restore_sites) + 8 * (len(restore_sites) + 3) + 0x2000
-        capacity = max(0x1000, 1 << (stage_max_bytes - 1).bit_length())
+        # Keep the tested saved-loader identity when a test/feature subset gets
+        # smaller. Changing READ_CAP also changes its stored magic/checksum;
+        # the current settings store intentionally refuses unknown owners.
+        capacity = max(0x100000 if combined else 0x1000, 1 << (stage_max_bytes - 1).bit_length())
         if capacity > 0x400000:
             raise ValueError("Card exceeds the staging memory budget")
         loader = build_loader(capacity)
@@ -127,7 +132,8 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
         binding_flags = [f"FPL_AUTORUN_TABLE={AUTORUN_TABLE:#x}", f"FPL_AUTORUN_LINE={AUTORUN_LINE:#x}"]
         settings_flags = [*echo_flags, f"FPL_SETTINGS_STORE={SETTINGS_STORE:#x}", f"FPL_STORE_MAGIC={magic:#x}",
                           f"FPL_STORE_LEN={len(loader)}", f"FPL_STORE_CHECK={checksum:#x}",
-                          f"FPL_PARKED_LOADER={PARKED_LOADER:#x}", f"FPL_BOOT_SOURCE={PARKED_SOURCE:#x}"]
+                          f"FPL_PARKED_LOADER={PARKED_LOADER:#x}", f"FPL_BOOT_SOURCE={PARKED_SOURCE:#x}",
+                          f"FPL_BOOT_RECORD={PARKED_RECORD:#x}"]
         bootstrap = assemble(helper, settings_flags, compiler)
         finish = assemble(helper, [*echo_flags, *binding_flags, "FPL_FAST_FINISH",
                                    f"FPL_AUTORUN_POP={AUTORUN_POP:#x}"], compiler)
@@ -145,9 +151,10 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
         stub = assemble(shared / "instant_fpl302.S",
                         [f"BOOT_BASE={PARKED_LOADER:#x}", f"FPL_WARM_STUB_AT={instant_entry:#x}",
                          f"FPL_BOOT_RECORD={PARKED_RECORD:#x}", f"FPL_BOOT_SOURCE={PARKED_SOURCE:#x}",
-                         f"FPL_AUTORUN_ENTRY={AUTORUN_ENTRY:#x}", "FPL_RESET_BOOT_RECORD"], compiler)
-        if len(stub) > STORE_FINISH - instant_entry:
+                         f"FPL_AUTORUN_ENTRY={AUTORUN_ENTRY:#x}", "FPL_WARM_FRESH_RESULT"], compiler)
+        if loader_at + len(loader) != instant_entry or len(stub) != PARKED_END - instant_entry:
             raise ValueError("Combined warm entry exceeds its parked span")
+        verify_combined_handoff(loader, stub)
         stage2_flags.append(f"FPL_WARM_SECTION={instant_entry:#x}")
     stage2 = assemble(shared / "stage2.S", stage2_flags, compiler)
     sections = [(0, stage2), (0, owned)]
@@ -156,6 +163,13 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
         sections.append((STORE_FINISH, finish))
     if combined:
         sections.append((instant_entry, stub))
+    expected_backups = {(address,size):stock(address,size) for address,size in restore_sites}
+    exemptions = {STORE_FINISH} if settings_fast_start else set()
+    if combined: exemptions.add(instant_entry)
+    for address,content in sections:
+        if not address or address in exemptions: continue
+        if expected_backups.get((address,len(content))) != content:
+            raise ValueError("Journal source is not a declared stock backup")
     if not owned or any(len(data) % 4 for _, data in sections):
         raise ValueError("Card sections must be nonempty and word aligned")
     data_start = 16 + 8 * len(sections)
@@ -203,7 +217,8 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
 
     lines, recovery = ["ctrl sleep 2000"], ["ctrl sleep 2000"]
     if settings_fast_start:
-        put(lines, PARKED_RECORD + 4, struct.pack("<I", 0))
+        # The instrumented helper observes the previous result/phase first,
+        # then invalidates result before BOTH cache validation and fallback.
         put(lines, SLOT, struct.pack("<I", 0xc000e91c))
         put(lines, STORE_BOOTSTRAP, bootstrap)
         publish(lines)
@@ -299,18 +314,30 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
           icon_state=None, color_tile=None, *, lut_offline=None, lut_boot_preflight=False,
           lut_boot_trial=False, lut_boot_full_trial=False, instant_start=False, settings_fast_start=False,
           release_profile=False, display_boot=None, hdr_boot=None, hdr_menu_asset=None, hdr_menu_icons=None,
-          hdr_fpsup_menu=None):
+          hdr_fpsup_menu=None, zoom_fpsup_menu=None, zoom_retain_card_lut=False, hdr_retain_card_lut=False, photo_features="both"):
     if sum((lut_boot_preflight, lut_boot_trial, lut_boot_full_trial)) > 1:
         raise ValueError("Choose only one LUT boot mode")
-    lut_autostart = lut_boot_trial or lut_boot_full_trial
+    explicit_lut_boot = lut_boot_trial or lut_boot_full_trial
+    retain_lut = zoom_retain_card_lut or hdr_retain_card_lut
+    lut_autostart = explicit_lut_boot or retain_lut
+    if retain_lut and (not (zoom_fpsup_menu or hdr_fpsup_menu) or lut_offline or
+                        lut_boot_preflight or explicit_lut_boot):
+        raise ValueError("Retaining installed LUTs requires a feature menu and no replacement LUT pair")
+    if zoom_fpsup_menu and not (lut_offline or zoom_retain_card_lut):
+        raise ValueError("Photo zoom test cards must include LUTs or retain the installed LUT pair")
     startup_variant = ("combined" if instant_start and settings_fast_start else "instant" if instant_start else
                        "settings-fast" if settings_fast_start else None)
-    if (lut_boot_preflight or lut_autostart) and lut_offline is None:
+    if (lut_boot_preflight or lut_autostart) and lut_offline is None and not retain_lut:
         raise ValueError("LUT boot preflight and trial require the offline LUT resources")
     if hdr_menu_asset and not (release_profile and display_hooks and display_boot and hdr_boot):
         raise ValueError("HDR menu data requires the display and HDR boot components")
     if hdr_fpsup_menu and (not hdr_menu_asset or (lut_offline and not lut_autostart)):
         raise ValueError("HDR Strength requires the HDR quality menu and bootable LUTs when selected")
+    if zoom_fpsup_menu and (not (release_profile and display_hooks and display_boot and hdr_boot)
+                           or (lut_offline and not lut_autostart)):
+        raise ValueError("Photo zoom menu requires matching boot modules and bootable fpSup resources")
+    if hdr_fpsup_menu and zoom_fpsup_menu and tuple(map(Path.resolve, hdr_fpsup_menu)) != tuple(map(Path.resolve, zoom_fpsup_menu)):
+        raise ValueError("HDR and Hybrid Zoom must use the same fpSup service and home page")
     if output.exists():
         raise ValueError("Choose a new output directory")
     firmware = firmware_path.read_bytes()
@@ -330,12 +357,21 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
         if lut_boot_full_trial and lut_runtime["cinemadng_gain_rule"] != "upstream":
             raise ValueError("The full LUT boot trial requires the upstream CinemaDNG gain rule")
     home_files = {}
-    if hdr_fpsup_menu:
-        services, home_card = hdr_fpsup_menu
+    if hdr_fpsup_menu or zoom_fpsup_menu:
+        services, home_card = hdr_fpsup_menu or zoom_fpsup_menu
         home_path, home = read_fpsup_home(home_card)
         if lut_services and (services.resolve() != lut_services.resolve() or lut_files[home_path] != home):
             raise ValueError("HDR Strength and LUT must use the same fpSup loader and home page")
         lut_services = services
+        photo_home = services / "photo-home.bin"
+        if photo_home.exists():
+            from lut.build_manager_page import validate_resource
+            if lut_files or sha256(home).hexdigest() != "19ea6cd0d7f5acd2f2227b2350223185e4d7a477ba648cf8ce1e082c530c670f":
+                raise ValueError("Expected the pinned installed-LUT home resource")
+            home = photo_home.read_bytes()
+            validate_resource(home)
+            if sha256(home).hexdigest() != "624a22d3828707e8c39cbf9aa560da911d6b95f5778ca66789b7a22f6e4d94a4":
+                raise ValueError("Native photo page revision mismatch")
         home_files[home_path] = home
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
@@ -344,7 +380,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                   icon_state.read_bytes() if icon_state else None,
                                   color_tile.read_bytes() if color_tile else None,
                                   lut_loader_services=lut_services, lut_boot_handoff=bool(lut_files or home_files),
-                                  lut_boot_preflight=lut_boot_preflight, lut_boot_trial=lut_autostart,
+                                  lut_boot_preflight=lut_boot_preflight,
+                                  lut_boot_trial=lut_autostart,
                                   boot_record=PARKED_RECORD if startup_variant else None,
                                   include_test_worker=not release_profile,
                                   display_boot_image=display_boot.read_bytes() if display_boot else None,
@@ -352,11 +389,14 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                   firmware=firmware,
                                   hdr_menu_asset=hdr_menu_asset.read_bytes() if hdr_menu_asset else None,
                                   hdr_menu_icons=hdr_menu_icons.read_bytes() if hdr_menu_icons else None,
-                                  hdr_strength_menu=bool(hdr_fpsup_menu))
+                                  hdr_strength_menu=bool(hdr_fpsup_menu), zoom_menu=bool(zoom_fpsup_menu),
+                                  photo_features=photo_features)
         owned = (stage / "resident-build/resident-owned.bin").read_bytes()
         files, recovery, layout = make_card(firmware, owned, shared, compiler, display_hooks, color_hooks,
                                            bool(fpsup), instant_start=instant_start,
-                                           settings_fast_start=settings_fast_start)
+                                           settings_fast_start=settings_fast_start,
+                                           lcd_restore=resident.get("native_zoom_lcd", False),
+                                           hdr_geometry=resident.get("hdr_geometry_diagnostic", False))
         files.update(lut_files)
         files.update(home_files)
         for name, data in files.items():
@@ -386,6 +426,9 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                 "display/build_module.py", "display/callback.S")
         if fpsup:
             source_paths += ("lut/upstream_file_views.py", "usb/resident/aux/aux_resident_install.c")
+        if lut_services:
+            source_paths += ("lut/build_loader_services.py", "lut/home_groups.h", "lut/build_photo_pages.py",
+                             "lut/fpl_v4_adapter.h", "lut/fpl_v4_lut_pair.inc")
         if lut_files:
             source_paths += ("lut/build_runtime_fixture.py", "lut/build_manager_page.py",
                              "lut/build_loader_services.py", "lut/build_upstream_colshare.py",
@@ -397,12 +440,19 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                 "hdr/plugin_main.c", "hdr/uhdr_gainmap.c", "hdr/uhdr_gainmap.h",
                 "hdr/uhdr_jpeg_enc.c", "hdr/uhdr_jpeg_enc.h", "hdr/uhdr_math.h",
                 "hdr/uhdr_mux.c", "hdr/uhdr_mux.h", "hdr/vfp_trampoline.S",
-                "hdr/build_hdr_plugin.py", "hdr/strength.h")
+                "hdr/build_hdr_plugin.py", "hdr/strength.h", "hdr/still_output.h")
         if resident.get("hdr_geometry_diagnostic"):
-            source_paths += ("hdr/geometry_alignment.c", "hdr/geometry_alignment.h",
+            source_paths += ("hdr/geometry_alignment.c", "hdr/geometry_alignment.h", "hdr/geometry_control.h",
+                             "hdr/capture_geometry.c", "hdr/capture_geometry.h", "hdr/still_output.h",
                              "usb/resident/fpl-usb-debug/hdr_geometry_report.h")
-        if hdr_fpsup_menu:
+        if hdr_fpsup_menu or zoom_fpsup_menu:
             source_paths += ("lut/fpl_v4_adapter.h", "lut/fpl_v4_lut_pair.inc")
+        if zoom_fpsup_menu:
+            source_paths += ("zoom/settings.h", "zoom/settings_io.c", "zoom/hybrid_zoom.h",
+                             "zoom/hybrid_zoom.c", "zoom/native_still.h")
+        if resident.get("photo_zoom_capture"):
+            source_paths += ("hdr/photo_capture_plan.c", "hdr/photo_capture_plan.h", "hdr/native_bayer_outputs.h",
+                             "hdr/build_photo_zoom_card.py")
         if hdr_menu_asset:
             source_paths += ("display/hdr_quality_profile.h", "display/menu_native.c",
                              "hdr/capture_menu_asset.c", "hdr/capture_menu_asset.h",
@@ -436,8 +486,16 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
             receipt["resident_image"]["hdr_boot_sha256"] = resident["hdr_boot_sha256"]
         if resident.get("hdr_geometry_diagnostic"):
             receipt["resident_image"]["hdr_geometry_diagnostic"] = True
+        for key in ("native_zoom_lcd", "photo_zoom_capture"):
+            if resident.get(key):
+                receipt["resident_image"][key] = True
         if hdr_fpsup_menu:
             receipt["resident_image"]["hdr_strength_menu"] = True
+        if zoom_fpsup_menu:
+            receipt["resident_image"]["zoom_menu"] = True
+            receipt["resident_image"]["retains_installed_lut"] = zoom_retain_card_lut
+        if retain_lut:
+            receipt["resident_image"]["loads_installed_lut"] = True
         if hdr_menu_asset:
             receipt["resident_image"]["hdr_menu_asset_sha256"] = resident["hdr_menu_asset_sha256"]
             receipt["resident_image"]["hdr_menu_icons_sha256"] = resident["hdr_menu_icons_sha256"]
@@ -448,7 +506,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                      "source_sha256": source_hashes}
         (stage / "component.json").write_text(json.dumps(component, indent=2) + "\n")
         write_package(stage / "standard.zip", receipt, files)
-        build_fast_variant(stage / "standard.zip", stage / "fast.zip", firmware_path)
+        build_fast_variant(stage / "standard.zip", stage / "fast.zip", firmware_path,
+                           delay_ms=0 if resident.get("photo_zoom_capture") and startup_variant == "combined" else 1000)
         verify_startup_pair(stage / "standard.zip", stage / "fast.zip")
         metadata = {
             "model": MODEL, "firmware": FIRMWARE, "firmware_sha256": FPL_HASH,
@@ -499,6 +558,13 @@ def main():
                         help="Bundle the native HDR quality labels in resident storage")
     parser.add_argument("--hdr-fpsup-menu", nargs=2, type=Path, metavar=("SERVICES", "HOME_CARD"),
                         help="Add the HDR Strength list to the fpSup page")
+    parser.add_argument("--photo-features", choices=("both", "hdr", "hybrid"), default="both")
+    parser.add_argument("--zoom-fpsup-menu", nargs=2, type=Path, metavar=("SERVICES", "HOME_CARD"),
+                        help="Add photo hybrid zoom preferences to the fpSup page")
+    parser.add_argument("--zoom-retain-card-lut", action="store_true",
+                        help="Photo zoom update package: start the installed LUT pair without replacing its files")
+    parser.add_argument("--hdr-retain-card-lut", action="store_true",
+                        help="Load installed LUT files without replacing LUTs, caches or preferences")
     parser.add_argument("--color-hooks", action="store_true",
                         help="Record COLOR, YGAM and CKNEE originals for recovery; requires --display-hooks")
     parser.add_argument("--fpsup-file-views", type=Path, metavar="FPSUP",
@@ -525,7 +591,10 @@ def main():
                         instant_start=args.instant_start, settings_fast_start=args.settings_fast_start,
                         release_profile=args.release_profile, display_boot=args.display_boot,
                         hdr_boot=args.hdr_boot, hdr_menu_asset=args.hdr_menu_asset,
-                        hdr_menu_icons=args.hdr_menu_icons, hdr_fpsup_menu=args.hdr_fpsup_menu)
+                        hdr_menu_icons=args.hdr_menu_icons, hdr_fpsup_menu=args.hdr_fpsup_menu,
+                        zoom_fpsup_menu=args.zoom_fpsup_menu,
+                        zoom_retain_card_lut=args.zoom_retain_card_lut,
+                        hdr_retain_card_lut=args.hdr_retain_card_lut, photo_features=args.photo_features)
     except (OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB card: {exc}\n")
     print("Built standard.zip and fast.zip")

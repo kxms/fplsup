@@ -2,16 +2,7 @@
 
 uint32_t fpl_hdr_frame_at_scope(uint32_t return_site, uint32_t source_descriptor)
 {
-    switch (return_site) {
-    case 0xc037c500u:
-    case 0xc037c530u:
-    case 0xc037c664u:
-    case 0xc037ce1cu:
-    case 0xc037d1d0u:
-        if (source_descriptor >= 0x10u && !(source_descriptor & 3u))
-            return source_descriptor - 0x10u;
-    }
-    return 0;
+    return fpl_hdr_scope_frame_address(return_site, source_descriptor);
 }
 
 uint32_t fpl_hdr_frame_at_jpeg_writer(uint32_t return_site, uint32_t filename)

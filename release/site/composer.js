@@ -2,7 +2,13 @@
   "use strict";
   const labels = {
     zh: {
-      title: "相机工具下载", intro: "选择启动方式和需要的功能，下载对应的 SD 卡包。",
+      photo: "照片功能", hybrid: "混合变焦", hybridDesc: "拧动变焦环连续裁切，取景和 JPG 同步。可选 2× 或 3× 上限。",
+      legacy: "使用旧版 HDR", legacyDesc: "仅限 9.5K Fine，可自由选择启动方式、LUT 和取景工具。",
+      photoNote: "新版照片功能包含两种启动方式和全部取景工具，请保留一种 LUT。取消勾选可恢复之前的组合。",
+      photoHelp: "使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。",
+      hdrSetup: "在画质菜单选 HDR 或 DNG+H，在「系统 → fpSup → HDR」调节强度和画质。",
+      hybridSetup: "在「系统 → fpSup → Hybrid Zoom (Photo)」开启混合变焦，设置广角端保护和焦距显示。",
+      photoHdr: "9.5K 和 6.2K，支持 Fine、Normal、Basic。可只存 HDR JPG，或另存 DNG。",
       startup: "启动方式", tools: "相机功能", instant: "瞬间启动", fast: "快速启动",
       instantDesc: "正常关机再开机时缩短加载时间。",
       fastDesc: "首次成功启动并正常关机后，可加速断电后的冷启动。",
@@ -28,7 +34,13 @@
       readme: "完整说明", preview: "本地发布预览", upstream: "基于 fpSup 上游项目",
     },
     en: {
-      title: "Camera tools", intro: "Choose a startup mode and the tools you want, then download your SD card package.",
+      photo: "Photo features", hybrid: "Hybrid Zoom", hybridDesc: "Turn the zoom ring for matching live view and JPEG framing. Choose a 2× or 3× limit.",
+      legacy: "Use legacy HDR", legacyDesc: "9.5K Fine only. Choose startup modes, LUTs and display tools individually.",
+      photoNote: "New photo features include both startup modes and all display tools. Keep one LUT version selected. Clear the photo options to restore your choices.",
+      photoHelp: "Use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.",
+      hdrSetup: "Select HDR or DNG+H in Image Quality and adjust strength and quality under SYSTEM → fpSup → HDR.",
+      hybridSetup: "Enable Hybrid Zoom (Photo) under SYSTEM → fpSup and choose wide-angle behavior and focal length display.",
+      photoHdr: "9.5K or 6.2K at Fine, Normal or Basic. Save an HDR JPEG alone or with a DNG.",
       startup: "Startup", tools: "Camera tools", instant: "Instant Start", fast: "Fast Start",
       instantDesc: "Speeds up a normal power-switch restart.",
       fastDesc: "Speeds up cold boots after the first successful boot and shutdown.",
@@ -64,11 +76,40 @@
   const hdrBox = form.elements.hdr;
   document.querySelector("#lut-adjustments-option").hidden = !hasLutAdjustments;
   newLut.disabled = !hasLutAdjustments;
-  document.querySelector("#hdr-option").hidden = !hasHdr;
-  hdrBox.disabled = !hasHdr;
+  const {hybrid, legacy} = form.elements;
+  const hasPhoto = ["hdr", "hybrid", "both"].every(mode =>
+    ["lut", "lut-adjustments"].every(lut => ["", "-dev"].every(suffix =>
+      available[`photo-${mode}-${lut}${suffix}`])));
+  document.querySelector("#photo-options").hidden = !hasHdr && !hasPhoto;
+  document.querySelector("#hybrid-option").hidden = !hasPhoto;
+  hybrid.disabled = !hasPhoto;
+  const bundled = ["instant", "fast", "desqueeze", "zoom", "flip"].map(name => form.elements[name]);
+  let previous;
+  let automaticLut = false;
   let language = "zh";
 
   function update(event) {
+    const hdr = hdrBox.checked && (hasPhoto || hasHdr);
+    const zoom = hasPhoto && hybrid.checked;
+    const allowLegacy = hasHdr && hasPhoto && hdr && !zoom;
+    document.querySelector("#legacy-option").hidden = !allowLegacy;
+    if (!allowLegacy) legacy.checked = false;
+    const mode = zoom ? (hdr ? "both" : "hybrid") : (hdr && hasPhoto && !legacy.checked ? "hdr" : "");
+    document.querySelector("#photo-note").hidden = !mode;
+    if (mode && !previous) {
+      previous = bundled.map(box => box.checked);
+      bundled.forEach(box => { box.checked = true; box.disabled = true; });
+    } else if (!mode && previous) {
+      bundled.forEach((box, i) => { box.checked = previous[i]; box.disabled = false; });
+      previous = undefined;
+      if (automaticLut) originalLut.checked = false;
+      automaticLut = false;
+    }
+    if (event?.target === newLut || event?.target === originalLut) automaticLut = false;
+    if (mode && !originalLut.checked && !newLut.checked) {
+      automaticLut = event?.target !== newLut && event?.target !== originalLut;
+      (event?.target === newLut ? newLut : originalLut).checked = true;
+    }
     if (originalLut.checked && newLut.checked) {
       if (event?.target === newLut && hasLutAdjustments) originalLut.checked = false;
       else newLut.checked = false;
@@ -77,11 +118,10 @@
     const starts = ["instant", "fast"].filter((name) => form.elements[name].checked);
     const boot = starts.length === 2 ? "both" : starts[0];
     const display = ["desqueeze", "zoom", "flip"].filter((name) => form.elements[name].checked);
-    const hdr = hasHdr && hdrBox.checked;
     const developer = form.elements.developer.checked;
     const lutKey = hasLutAdjustments && newLut.checked ? "lut-adjustments" : originalLut.checked ? "lut" : "none";
     const lutLabel = {lut: t.lutOriginal, "lut-adjustments": t.lutAdjustments}[lutKey];
-    const key = [boot, lutKey, display.join("-") || "none", ...(hdr ? ["uhdr"] : []), ...(developer ? ["dev"] : [])].join("-");
+    const key = mode ? `photo-${mode}-${lutKey}${developer ? "-dev" : ""}` : [boot, lutKey, display.join("-") || "none", ...(hdr ? ["uhdr"] : []), ...(developer ? ["dev"] : [])].join("-");
     const pkg = available[key];
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     document.querySelectorAll("[data-text]").forEach((el) => { el.textContent = t[el.dataset.text]; });
@@ -90,7 +130,8 @@
     });
     const list = [...starts.map((name) => t[name]), ...(lutLabel ? [lutLabel] : []),
       ...display.map((name) => t[name]),
-      ...(hdr ? [t.hdr] : []),
+      ...(hdr ? [legacy.checked ? t.legacy : t.hdr] : []),
+      ...(zoom ? [t.hybrid] : []),
       ...(developer ? [t.usb] : [])];
     document.querySelector("#selected-tools").replaceChildren(...list.map((label) => {
       const li = document.createElement("li");
@@ -111,8 +152,10 @@
     document.querySelector("#mode-note").textContent = t[`${boot}Note`] || "";
     document.querySelector("#display-help").hidden = !display.length;
     document.querySelector("#display-help").textContent = t.displayHelp;
-    document.querySelector("#hdr-help").hidden = !hdr;
-    document.querySelector("#hdr-help").textContent = t.hdrHelp;
+    document.querySelector("#hdr-help").hidden = !hdr && !zoom;
+    document.querySelector("[data-text=hdrDesc]").textContent = hasPhoto && !legacy.checked ? t.photoHdr : t.hdrDesc;
+    document.querySelector("#hdr-help").textContent = mode
+      ? [t.photoHelp, hdr && t.hdrSetup, zoom && t.hybridSetup].filter(Boolean).join(" ") : t.hdrHelp;
     document.querySelector("[data-text=installThree]").textContent = lutLabel ? t.installLut : t.installThree;
     document.querySelector("#readme").href = language === "zh" ? "README.zh-CN.md" : "README.en.md";
   }

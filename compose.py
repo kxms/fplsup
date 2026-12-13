@@ -122,7 +122,7 @@ def verify_package(package):
             if (autorun.casefold() != "autorun.txt" or autorun not in files or
                     not DIGEST.fullmatch(startup["base_sha256"]) or
                     startup.get("firmware_sha256") != _fast_start_firmware_sha256() or
-                    startup["delay_ms"] != 1000 or startup["base_sha256"] == files[autorun]):
+                    startup["delay_ms"] not in (0, 1000) or startup["base_sha256"] == files[autorun]):
                 raise ValueError("Invalid fast startup receipt")
         return receipt
 
@@ -182,13 +182,12 @@ def compose(manifests, output, *, fast_start_firmware=None):
     write_package(output, receipt, entries)
 
 
-def apply_fast_start(receipt, entries, firmware):
+def apply_fast_start(receipt, entries, firmware, *, delay_ms=1000):
     from startup.prepare_fast_autorun import prepare
 
     autorun = next((name for name in entries if name.casefold() == "autorun.txt"), None)
     if autorun is None:
         raise ValueError("Fast startup needs a component with a root AutoRun.txt")
-    delay_ms = 1000
     firmware_bytes = firmware.read_bytes()
     script = prepare(entries[autorun].decode("ascii"), firmware_bytes,
                      delay_ms=delay_ms).encode("ascii")
@@ -212,7 +211,7 @@ def write_package(output, receipt, entries):
             archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def build_fast_variant(standard, output, firmware):
+def build_fast_variant(standard, output, firmware, *, delay_ms=1000):
     with standard.open("rb") as source:
         receipt = verify_package(source)
         if "fast_startup" in receipt:
@@ -222,7 +221,7 @@ def build_fast_variant(standard, output, firmware):
     for name, content in entries.items():
         if hashlib.sha256(content).hexdigest() != receipt["files"][name]:
             raise ValueError(f"Source package changed while reading {name}")
-    apply_fast_start(receipt, entries, firmware)
+    apply_fast_start(receipt, entries, firmware, delay_ms=delay_ms)
     write_package(output, receipt, entries)
     verify_startup_pair(standard, output)
 

@@ -92,3 +92,22 @@ aux_resident_touch_original:
     ldr pc, [pc, #-4]
     .word 0xc050f410
 .ltorg
+
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+.arm
+DISPLAY_ENTRY aux_resident_lcd_entry, aux_resident_picture_gate, aux_resident_lcd_call
+FALLBACK aux_resident_lcd_fallback, aux_resident_lcd_original
+.thumb
+.p2align 2
+.global aux_resident_lcd_original
+.type aux_resident_lcd_original, %function
+.thumb_func
+aux_resident_lcd_original:
+    push.w {r4-r9, r11, lr}
+    sub sp, #0x168
+    mov r4, r0
+    ldr.w pc, [pc, #0]
+    .word 0xc00dbce1
+.size aux_resident_lcd_original, .-aux_resident_lcd_original
+.arm
+#endif

@@ -99,8 +99,26 @@ COLOR_RESTORE_SITES = (
 
 COLOR_FILE_VIEW_SITE = (0xc05e1dcc, 8)
 
+HDR_GEOMETRY_RESTORE_SITES = (
+    (0xc039b170, 8),
+    (0xc068fc84, 8),
+    (0xc068fd30, 8),
+    (0xc042ea4c, 8),
+    (0xc01a7760, 8),
+    (0xc01b55b8, 8),
+)
 
-def restore_profile(display_hooks=False, color_hooks=False, color_file_views=False):
+
+LCD_RESTORE_SITE = (0xc00dbcd8, 8)
+EARLY_POFF_SITE = (0xc0023dd8, 8)
+
+
+def restore_profile(display_hooks=False, color_hooks=False, color_file_views=False, lcd_restore=False,
+                    *, hdr_geometry=False):
+    if lcd_restore and not display_hooks:
+        raise ValueError("LCD restore requires the display resident")
+    if hdr_geometry and not display_hooks:
+        raise ValueError("HDR geometry restoration requires the display resident")
     if color_file_views and not color_hooks:
         raise ValueError("The fpSup file-view entry requires the COLOR journal")
     if color_hooks and not display_hooks:
@@ -111,5 +129,7 @@ def restore_profile(display_hooks=False, color_hooks=False, color_file_views=Fal
                  for address, size in RESTORE_SITES)
     color_sites = COLOR_RESTORE_SITES if color_hooks else ()
     file_sites = (COLOR_FILE_VIEW_SITE,) if color_file_views else ()
-    sites = base[:-3] + DISPLAY_RESTORE_SITES + color_sites + file_sites + base[-3:]
+    hdr_sites = HDR_GEOMETRY_RESTORE_SITES if hdr_geometry else ()
+    sites = (base[:-3] + DISPLAY_RESTORE_SITES + ((LCD_RESTORE_SITE,) if lcd_restore else ()) +
+             color_sites + file_sites + hdr_sites + ((EARLY_POFF_SITE,) if lcd_restore else ()) + base[-3:])
     return sites, 4 + sum(8 + size for _, size in sites)

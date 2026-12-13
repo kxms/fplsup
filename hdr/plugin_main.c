@@ -9,8 +9,14 @@
 #include "uhdr_jpeg_enc.h"
 #include "uhdr_math.h"
 #include "uhdr_mux.h"
+#ifdef FPL_HDR_PHOTO_ZOOM
+#include "photo_capture_plan.h"
+#include "native_bayer_outputs.h"
+#include "../zoom/native_still.h"
+#endif
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
 #include "capture_identity.h"
+#include "still_output.h"
 #include "capture_modes.h"
 #endif
 
@@ -22,18 +28,32 @@ extern uint64_t fpl_hdr_writer_original(uint32_t save_obj, uint32_t arg1);
 #include "../usb/resident/fpl-usb-debug/hdr_geometry_report.h"
 #include "../display/hdr_quality_profile.h"
 #include "geometry_alignment.h"
+#include "capture_geometry.h"
+static struct fpl_hdr_capture_geometry g_source_geometry;
+static bool g_bayer_pending;
 struct fpl_hdr_geometry_diagnostics {
     volatile uint32_t native[32];
     struct fpl_hdr_geometry_report exposure;
 } fpl_plugin_geometry_diag = {
-    .native = {0x444d4846u},
+    .native = {0x444d4846u,
+#ifdef FPL_HDR_PHOTO_ZOOM
+               [30] = 0x364d5a46u, /* FZM6: one HDR + photo zoom capture owner */
+#endif
+    },
     .exposure = {.magic = FPL_HDR_GEOMETRY_MAGIC, .version = FPL_HDR_GEOMETRY_VERSION},
 };
 #define fpl_plugin_diag fpl_plugin_geometry_diag.native
+#ifdef FPL_HDR_PHOTO_ZOOM
+#define GEOMETRY_EXTRA FPL_HDR_PHOTO_WINDOW_OBSERVERS
+#define HDR_OBSERVER_ABI FPL_HDR_PHOTO_WINDOW_ABI
+#else
 #define GEOMETRY_EXTRA FPL_HDR_GEOMETRY_OBSERVERS
 #define HDR_OBSERVER_ABI FPL_HDR_GEOMETRY_ABI
+#endif
 #else
-volatile uint32_t fpl_plugin_diag[32] = {0x444d4846u};
+volatile uint32_t fpl_plugin_diag[32] = {
+    0x444d4846u,
+};
 #define GEOMETRY_EXTRA 0u
 #define HDR_OBSERVER_ABI 5u
 #endif
@@ -133,7 +153,7 @@ struct hook_site {
     uint8_t entry_idx;
 };
 
-#ifdef FPL_HDR_PROBE_ONLY
+#if   defined(FPL_HDR_PROBE_ONLY)
 static const struct hook_site HOOK_SITES[] = {
     {0xc0148800u, 0x4df0e92du, 0x4604b081u, 1u, 0u},  /* producer */
     {0xc013ede8u, 0x4df0e92du, 0x4604b081u, 1u, 1u},  /* consumer */
@@ -158,6 +178,11 @@ static const struct hook_site HOOK_SITES[] = {
     {0xc039b170u, 0xe92d44f0u, 0xe1a07000u, 0u, 14u}, /* still settings begin */
     {0xc068fc84u, 0xe285c004u, 0xe08c0203u, 0u, 15u}, /* original geometry A submission */
     {0xc068fd30u, 0xe08c3203u, 0xe283002cu, 0u, 16u}, /* original geometry B submission */
+    {0xc042ea4cu, 0xe28d1008u, 0xe1a00004u, 0u, 17u}, /* primary JPEG target before stock quality selection */
+    {0xc01a7760u, 0x1003f89du, 0x1128f884u, 1u, 18u}, /* resolved native Bayer input window */
+#ifdef FPL_HDR_PHOTO_ZOOM
+    {0xc01b55b8u, 0x10f0f8d5u, 0x00b0886au, 1u, 19u}, /* special engine, after native window calculation */
+#endif
 #endif
 };
 #endif
@@ -184,19 +209,34 @@ static uint32_t g_work_bytes;
 
 /* Per-shot state */
 static _Atomic uint32_t g_wait_admit;
+#if (defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY))
+enum { FRAME_QUALITY_WORD = 0x0c / 4, FRAME_RAW_WORD = 0x4c / 4, FRAME_REGISTRY_WORD = 0x138 / 4 };
+#endif
+#if (defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY))
+static _Atomic uint32_t g_scope_frame, g_scope_task;
+#endif
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
 static const struct fpl_hdr_shared_selection *g_shared_quality;
 static const atomic_uint *g_shared_strength;
+static const atomic_uint *g_shared_jpeg_quality;
 static enum fpl_hdr_strength g_shot_strength;
+static enum fpl_hdr_jpeg_quality g_shot_jpeg_quality;
 static _Atomic uint32_t g_shot_quality;
-static _Atomic uint32_t g_scope_frame, g_scope_task;
 static uint32_t g_shot_frame, g_shot_registry, g_shot_factory, g_expected_jpeg_bytes;
-enum { FRAME_QUALITY_WORD = 0x0c / 4, FRAME_RAW_WORD = 0x4c / 4, FRAME_REGISTRY_WORD = 0x138 / 4 };
 
 static bool captured_hdr_enabled(void)
 {
     return atomic_load_explicit(&g_shot_quality, memory_order_acquire) != FPL_HDR_CAPTURE_STOCK;
 }
+#endif
+#ifdef FPL_HDR_PHOTO_ZOOM
+static struct fpl_native_zoom_shared *g_shared_zoom;
+static struct fpl_photo_capture_flow g_photo_flow = {.finished = true};
+#define g_photo_plan (g_photo_flow.plan)
+static struct {
+    uint32_t frame, registry, raw, task;
+} g_photo;
+static uint32_t g_photo_serial;
 #endif
 static uint32_t g_full_w;
 static uint32_t g_full_h;
@@ -360,7 +400,7 @@ static bool valid_ram_ptr(uint32_t addr, uint32_t min_bytes)
            addr - 0xc3000000u <= 0x05000000u - min_bytes;
 }
 
-#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+#if (defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY))
 static uint32_t capture_task(void)
 {
     return ((uint32_t (*)(void))(uintptr_t)0xc0016b0cu)();
@@ -368,11 +408,156 @@ static uint32_t capture_task(void)
 
 #endif
 
+#ifdef FPL_HDR_PHOTO_ZOOM
+static struct fpl_photo_bayer_output_layout g_photo_bayer_outputs;
+/* These are the existing scope/Bayer/encoder events, with one exposure owner.
+ * Never reread GUI selection after the scope has latched the capture. */
+static void photo_scope(uint32_t registry, uint32_t source_descriptor, uint32_t caller)
+{
+    const uint32_t frame = fpl_hdr_frame_at_scope(caller, source_descriptor);
+    if (g_stopping || !valid_ram_ptr(frame, 0x13cu) || (registry & 3u) ||
+        !valid_ram_ptr(registry, 8u))
+        return;
+    const volatile uint32_t *native = (const volatile uint32_t *)(uintptr_t)frame;
+    const uint32_t raw = native[FRAME_RAW_WORD] & 0x7fffffffu;
+    const uint32_t factory = native[FRAME_QUALITY_WORD];
+    if (native[FRAME_REGISTRY_WORD] != registry || (raw & 3u) ||
+        !valid_dram_ptr(raw, 4u))
+        return;
+    if (!g_photo_flow.finished)
+        return; /* Repeated scopes cannot replace an in-flight exposure. */
+    const enum fpl_hdr_capture_mode mode = fpl_hdr_shared_selection_get(g_shared_quality, factory);
+    if ((mode == FPL_HDR_CAPTURE_STOCK && !fpl_native_zoom_jpeg_quality(factory)) ||
+        (mode == FPL_HDR_CAPTURE_JPEG && factory != FPL_302_JPEG_FINE) ||
+        (mode == FPL_HDR_CAPTURE_WITH_DNG && factory != FPL_302_DNG_JPEG_FINE))
+        return;
+    const uint32_t task = capture_task();
+    const uint32_t settings = atomic_load_explicit(&g_shared_zoom->settings, memory_order_acquire);
+    uint32_t percent = atomic_load_explicit(&g_shared_zoom->presented, memory_order_acquire);
+    if (!(settings & FPL_ZOOM_ENABLED) ||
+        !atomic_load_explicit(&g_shared_zoom->armed, memory_order_acquire) ||
+        !fpl_native_zoom_percent_valid(percent))
+        percent = FPL_NATIVE_ZOOM_BASELINE;
+    const enum fpl_hdr_jpeg_quality quality = mode == FPL_HDR_CAPTURE_STOCK ?
+        (enum fpl_hdr_jpeg_quality)(factory - 2u) : g_shared_jpeg_quality ?
+        atomic_load_explicit(g_shared_jpeg_quality, memory_order_acquire) : FPL_HDR_JPEG_FINE;
+    const enum fpl_hdr_strength strength = g_shared_strength ?
+        atomic_load_explicit(g_shared_strength, memory_order_acquire) : FPL_HDR_STRENGTH_MILD;
+    if (!task || (unsigned)quality >= FPL_HDR_JPEG_QUALITY_COUNT ||
+        (unsigned)strength >= FPL_HDR_STRENGTH_COUNT)
+        return;
+    if (++g_photo_serial > 0xffffu)
+        g_photo_serial = 1u;
+    const uint32_t ticket = g_photo_serial << 16 | percent;
+    const struct fpl_photo_selection selected = {0u, 0u, percent, mode, quality, strength};
+    if (!fpl_photo_flow_select(&g_photo_flow, ticket, ticket, &selected, factory))
+        return;
+    g_photo.frame = frame;
+    g_photo.registry = registry;
+    g_photo.raw = raw;
+    g_photo.task = task;
+    g_photo_bayer_outputs = (struct fpl_photo_bayer_output_layout){0};
+    atomic_store_explicit(&g_scope_task, task, memory_order_relaxed);
+    atomic_store_explicit(&g_scope_frame, frame, memory_order_release);
+    atomic_store_explicit(&g_shared_zoom->capture, g_photo_flow.ticket, memory_order_release);
+}
+
+static void photo_abandon(void)
+{
+    if (g_photo_flow.ticket) {
+        atomic_store_explicit(&g_shared_zoom->completed, g_photo_flow.ticket, memory_order_release);
+        fpl_native_zoom_finish_resume(g_shared_zoom, g_photo_flow.ticket, 0u);
+    }
+    (void)fpl_photo_flow_finish(&g_photo_flow, g_photo_flow.exposure, false);
+}
+
+static bool photo_bayer(uint32_t address)
+{
+    const uint32_t task = capture_task();
+    if (g_stopping || g_photo_flow.finished || !g_photo_flow.processing || (address & 3u) ||
+        !valid_ram_ptr(address, FPL_NATIVE_ZOOM_REQUEST_BYTES))
+        return false;
+    if (task != g_photo.task)
+        return false;
+    const volatile uint32_t *request = (const volatile uint32_t *)(uintptr_t)address;
+    if ((request[0] & 0x3fffffffu) != (g_photo.raw - 0x40000000u) >> 2)
+        return false;
+    const uint32_t width = request[0x2cu / 4u] & 0xffffu;
+    const uint32_t height = request[0x2cu / 4u] >> 16;
+    if (!((width == 9520u && height == 6328u) || (width == 6240u && height == 4144u)))
+        return false; /* An auxiliary job cannot consume the main photo. */
+    const uint32_t raw_size = request[0x30u / 4u];
+    const uint16_t previous = (uint16_t)request[FPL_NATIVE_ZOOM_RATIO_WORD];
+    const uint16_t percent = (uint16_t)g_photo_flow.ticket;
+    const bool supported = raw_size == (9536u | 6344u << 16) ||
+                           raw_size == (6256u | 4160u << 16);
+    /* HDR+DNG can retain a full RAW while resampling a smaller JPEG. The
+     * private native resolved-window observer supplies its actual crop later. */
+    if (!supported)
+        return false;
+    if (request[33] > 2u || !fpl_photo_bayer_outputs_match(&g_photo_bayer_outputs,
+        g_photo_flow.ticket, g_photo.frame, g_photo.raw, task,
+        request[0x08u / 4u], request[0x0cu / 4u], request[0x64u / 4u] >> 16,
+        width, height, request[0x34u / 4u], request[0x38u / 4u]))
+        return false;
+    if (previous != 100u && (!g_photo_flow.bayer || previous != percent))
+        return false;
+    if (!fpl_photo_flow_bayer(&g_photo_flow, g_photo_flow.exposure, width, height))
+        return false;
+    /* One percentage edit in the original request, before its original
+     * window calculation. The HDR sampler never applies this percentage. */
+    if (previous != percent)
+        *(volatile uint16_t *)(uintptr_t)(address + 0x60u) = percent;
+    return true;
+}
+
+enum photo_encoder_result { PHOTO_ENCODER_OTHER, PHOTO_ENCODER_ACCEPTED, PHOTO_ENCODER_REJECTED };
+
+static enum photo_encoder_result photo_encoder(uint32_t native_stack, uint32_t yw, uint32_t yh,
+                                                uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (g_photo_flow.finished || !g_photo_flow.bayer ||
+        (native_stack & 3u) || !valid_ram_ptr(native_stack, 84u)) {
+        return PHOTO_ENCODER_OTHER;
+    }
+    const volatile uint32_t *stack = (const volatile uint32_t *)(uintptr_t)native_stack;
+    const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)g_photo.frame;
+    const volatile uint32_t *owners = (const volatile uint32_t *)(uintptr_t)g_photo.registry;
+    const struct fpl_photo_owner_identity expected = {
+        g_photo.frame, g_photo.registry, g_photo.raw, g_photo_flow.factory_quality,
+    };
+    const struct fpl_photo_owner_identity current = {
+        g_photo.frame, frame[FRAME_REGISTRY_WORD], frame[FRAME_RAW_WORD] & 0x7fffffffu,
+        frame[FRAME_QUALITY_WORD],
+    };
+    /* The native JPEG manager may be initialized after the first scope. Its
+     * registry stays attached to this same frame/RAW/file plan throughout. */
+    if (stack[20] != 0xc0424af8u) {
+        return PHOTO_ENCODER_OTHER;
+    }
+    if (!fpl_photo_owner_matches(&expected, &current, stack[15], owners[0], owners[1])) {
+        return PHOTO_ENCODER_OTHER;
+    }
+    if (w != g_photo_plan.selection.width || h != g_photo_plan.selection.height) {
+        return PHOTO_ENCODER_OTHER;
+    }
+    if (!fpl_photo_flow_bind_encoder(&g_photo_flow, g_photo_flow.exposure, &expected, &current,
+                                     stack[15], owners[0], owners[1], capture_task(), w, h)) {
+        return PHOTO_ENCODER_OTHER;
+    }
+    const bool accepted = fpl_photo_flow_encoded(&g_photo_flow, g_photo_flow.exposure,
+                                                  yw, yh, x, y, w, h);
+    atomic_store_explicit(&g_shared_zoom->completed, g_photo_flow.ticket, memory_order_release);
+    return accepted ? PHOTO_ENCODER_ACCEPTED : PHOTO_ENCODER_REJECTED;
+}
+#endif
+
 #ifdef FPL_HDR_GEOMETRY_DIAG
 enum { FRAME_CONTEXT_WORD = 0x13c / 4, STILL_ISP_BANK = 1 };
 static struct fpl_hdr_geometry_report g_geometry_pending, g_geometry_shot;
 static uint32_t g_geometry_sequence;
 static bool g_geometry_claimed;
+
 
 static bool geometry_ready(void)
 {
@@ -469,6 +654,7 @@ static void geometry_at_bayer(uint32_t raw_id, uint32_t raw_width, uint32_t raw_
     g_geometry_shot.raw_id = raw_id;
     g_geometry_shot.raw_width = raw_width;
     g_geometry_shot.raw_height = raw_height;
+    g_geometry_shot.jpeg_quality = (uint32_t)g_shot_jpeg_quality;
     g_geometry_shot.sequence[FPL_GEOMETRY_BAYER] = ++g_geometry_sequence;
     g_geometry_claimed = true;
 }
@@ -476,17 +662,21 @@ static void geometry_at_bayer(uint32_t raw_id, uint32_t raw_width, uint32_t raw_
 static uint32_t geometry_align_grid(void *context)
 {
     const struct fpl_hdr_geometry_report *r = context;
-    return fpl_hdr_align_luminance(to_cached_dram(g_work_buf), to_cached_dram(g_yuv_buf),
-                                   r->map_w, r->map_h, r->raw_width, r->raw_height,
-                                   r->jpeg_w, r->jpeg_h, r->table_a, r->table_b);
+    const uint16_t *input = to_cached_dram(g_work_buf);
+    uint16_t *output = to_cached_dram(g_yuv_buf);
+    return fpl_hdr_align_luminance_window(input, output,
+                                          r->map_w, r->map_h, &g_source_geometry,
+                                          r->table_a, r->table_b);
 }
 
-static void geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh,
+static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh,
                                   uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
     struct fpl_hdr_geometry_report *report = &g_geometry_shot;
     if (!geometry_ready() || !g_geometry_claimed || report->frame != g_shot_frame || report->jpeg_id)
-        return;
+    {
+        return false;
+    }
     report->jpeg_id = jpeg;
     report->jpeg_w = w;
     report->jpeg_h = h;
@@ -497,20 +687,28 @@ static void geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
     report->crop[2] = cw;
     report->crop[3] = ch;
     if (!report->sequence[FPL_GEOMETRY_A] || !report->sequence[FPL_GEOMETRY_B] ||
-        report->bank[0] != STILL_ISP_BANK || report->bank[1] != STILL_ISP_BANK)
-        return;
+        report->bank[0] != STILL_ISP_BANK || report->bank[1] != STILL_ISP_BANK) {
+        return false;
+    }
 
     report->alignment_status = FPL_HDR_ALIGNMENT_UNSUPPORTED;
-    if (w != 9520u || h != 6328u || mw != 2384u || mh != 1584u || x || y || cw != w || ch != h ||
-        report->raw_width != 9536u || report->raw_height != 6344u || g_work_bytes != g_yuv_bytes)
-        return;
+    if (g_bayer_pending || report->source_read != 2u) {
+        return false;
+    }
+    if (!fpl_hdr_capture_geometry_encoder(&g_source_geometry, w, h, x, y, cw, ch) ||
+        x || y || cw != w || ch != h) {
+        return false;
+    }
+    if (g_work_bytes != g_yuv_bytes) {
+        return false;
+    }
 
     uint32_t start = fw_micros();
     fw_dcache_clean_inv();
     report->alignment_status = fpl_hdr_call_preserving_vfp(to_cached_fn(geometry_align_grid), report);
     report->alignment_us = fw_micros() - start;
     if (report->alignment_status != FPL_HDR_ALIGNMENT_APPLIED)
-        return;
+        return report->alignment_status == FPL_HDR_ALIGNMENT_IDENTITY;
 
     /* The gain map and resized SDR image each need two bytes per pixel.
      * The second allocation temporarily holds the warped RAW grid. Swap the
@@ -523,6 +721,7 @@ static void geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
         g_work_desc[i] = g_yuv_desc[i];
         g_yuv_desc[i] = desc;
     }
+    return true;
 }
 
 static uint32_t geometry_jpeg_number(const char *filename)
@@ -616,6 +815,8 @@ static void reset_shot_state(void)
     g_hdr_ready = 0u;
 #ifdef FPL_HDR_GEOMETRY_DIAG
     g_geometry_claimed = false;
+    g_bayer_pending = false;
+    g_source_geometry = (struct fpl_hdr_capture_geometry){0};
 #endif
     g_gm_jpg_len = 0u;
     g_expected_jpeg_buf = 0u;
@@ -668,6 +869,9 @@ struct hires_bayer_job {
     uint32_t oy;
     uint32_t raw_fmt;
 };
+#ifdef FPL_HDR_GEOMETRY_DIAG
+static struct hires_bayer_job g_bayer_job;
+#endif
 
 static uint32_t vfp_read_bayer_hires(void *arg)
 {
@@ -679,6 +883,108 @@ static uint32_t vfp_read_bayer_hires(void *arg)
                               j->raw_fmt, black_level);
     return 1u;
 }
+
+#ifdef FPL_HDR_GEOMETRY_DIAG
+/* The native helper has finished resolving margins, input dimensions and the
+ * actual percentage window. It owns no source pixels. Read the existing RAW
+ * while the stock Bayer call still owns it, before processing or release.
+ * Allocation happened in cb_bayer_submit; this callback never allocates. */
+#ifdef FPL_HDR_PHOTO_ZOOM
+static bool read_native_source_window(struct fpl_hdr_capture_geometry *geometry,
+                                      uint32_t object, uint32_t engine, uint32_t strip)
+{
+    const uint8_t *request = (const uint8_t *)(uintptr_t)object;
+    if (!engine)
+        return fpl_hdr_capture_geometry_native(geometry, request, 0xb8u);
+    /* The native
+     * calculator just returned on this same RAW-processing stack. Only the
+     * first strip is sampled; subsequent strips cannot replace its record. */
+    if (engine != 0xc31daf80u || strip != 0u || g_bayer_job.raw_fmt > 1u ||
+        *(const volatile uint32_t *)(uintptr_t)(object + 0x8cu) != g_bayer_job.raw_fmt)
+        return false;
+    const volatile uint32_t *native = (const volatile uint32_t *)(uintptr_t)0xc31d8340u;
+    uint32_t state[6];
+    for (unsigned i = 0; i < 6u; ++i)
+        state[i] = native[i];
+    return fpl_hdr_capture_geometry_special(geometry, request, 0xb8u,
+        (const uint8_t *)(uintptr_t)engine, 0x1e0u, state, strip);
+}
+#endif
+
+static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
+{
+    struct fpl_hdr_capture_geometry geometry;
+#ifndef FPL_HDR_PHOTO_ZOOM
+    (void)engine; (void)strip;
+#endif
+#ifdef FPL_HDR_PHOTO_ZOOM
+    if (g_stopping || g_photo_flow.finished || !g_photo_flow.bayer || (object & 3u) ||
+        !valid_ram_ptr(object, 0xb8u)) {
+        return;
+    }
+    if (capture_task() != g_photo.task) {
+        return;
+    }
+    const volatile uint32_t *photo_native = (const volatile uint32_t *)(uintptr_t)object;
+    const uint32_t photo_raw = 0x40000000u + ((photo_native[0] & 0x3fffffffu) << 2);
+    if (photo_raw != g_photo.raw) {
+        return;
+    }
+    if (!read_native_source_window(&geometry, object, engine, strip)) {
+        return;
+    }
+    if (!fpl_photo_flow_resolved(&g_photo_flow, g_photo_flow.exposure, &geometry)) {
+        return;
+    }
+#endif
+    if (g_stopping || !g_bayer_pending || !g_hires_active || !g_hdr_active ||
+        !g_geometry_claimed || (object & 3u) || !valid_ram_ptr(object, 0xb8u) ||
+        capture_task() != g_geometry_shot.task) {
+        return;
+    }
+    const volatile uint32_t *native = (const volatile uint32_t *)(uintptr_t)object;
+    const uint32_t raw = 0x40000000u + ((native[0] & 0x3fffffffu) << 2);
+    if (raw != g_geometry_shot.raw_id) {
+        return;
+    }
+#ifndef FPL_HDR_PHOTO_ZOOM
+    if (!fpl_hdr_capture_geometry_native(&geometry, (const uint8_t *)(uintptr_t)object, 0xb8u))
+        return;
+#endif
+    if (geometry.raw_width != g_bayer_job.raw_w || geometry.raw_height != g_bayer_job.raw_h ||
+        geometry.yuv_width != g_full_w || geometry.yuv_height != g_full_h) {
+        return;
+    }
+    g_bayer_pending = false;
+    g_source_geometry = geometry;
+    g_geometry_shot.source_crop[0] = geometry.source_x;
+    g_geometry_shot.source_crop[1] = geometry.source_y;
+    g_geometry_shot.source_crop[2] = geometry.source_width;
+    g_geometry_shot.source_crop[3] = geometry.source_height;
+    g_geometry_shot.source_percent = geometry.crop_percent;
+    g_geometry_shot.source_rows = 1u << ((native[0x7cu / 4u]) & 0xffffu);
+    g_geometry_shot.source_sequence = ++g_geometry_sequence;
+    g_geometry_shot.source_read = 1u;
+    g_bayer_job.out_w = geometry.source_width;
+    g_bayer_job.out_h = geometry.source_height;
+    g_bayer_job.ox = geometry.source_x;
+    g_bayer_job.oy = geometry.source_y;
+    const uint32_t started = fw_micros();
+    fw_dcache_clean_inv();
+    if (fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &g_bayer_job))
+        g_geometry_shot.source_read = 2u;
+    g_hdr_us = fw_micros() - started;
+    fpl_plugin_diag[24] = g_hdr_us;
+}
+#ifdef FPL_HDR_PHOTO_ZOOM
+static void cb_bayer_window_special(uint32_t object, uint32_t engine, uint32_t strip)
+{
+    if (strip == 0u)
+        cb_bayer_window(object, engine, strip);
+}
+#endif
+
+#endif
 
 struct hires_yuyv_job {
     uint16_t *hdr_u16;
@@ -902,14 +1208,15 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
 {
     (void)native_stack;
     fpl_plugin_diag[9]++;
-    if (g_stopping || r0_status != 0u || !valid_ram_ptr(r4_obj, 0x28u))
+    if (g_stopping || r0_status != 0u || !valid_ram_ptr(r4_obj, 0x28u)) {
         return;
+    }
 
     const volatile uint32_t *jpeg_obj = (const volatile uint32_t *)(uintptr_t)r4_obj;
     uint32_t img_desc_addr = jpeg_obj[0];
-    uint32_t jpeg_buf = jpeg_obj[3];
-    if (!valid_ram_ptr(img_desc_addr, 0x24u))
+    if (!valid_ram_ptr(img_desc_addr, 0x24u)) {
         return;
+    }
 
     const volatile uint32_t *img_desc = (const volatile uint32_t *)(uintptr_t)img_desc_addr;
     uint32_t total_w = img_desc[0];
@@ -918,6 +1225,25 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
     uint32_t crop_y  = img_desc[3];
     uint32_t crop_w  = img_desc[4];
     uint32_t crop_h  = img_desc[5];
+#ifdef FPL_HDR_PHOTO_ZOOM
+    const enum photo_encoder_result photo_result =
+        photo_encoder(native_stack, total_w, total_h, crop_x, crop_y, crop_w, crop_h);
+    if (photo_result != PHOTO_ENCODER_ACCEPTED) {
+        if (photo_result == PHOTO_ENCODER_REJECTED) {
+            fpl_plugin_diag[2] |= 0x80000000u;
+            reset_shot_state(); /* Native JPEG and its already applied crop survive. */
+        }
+        return;
+    }
+    if (!g_photo_plan.build_gainmap) {
+        /* The stock codec and file writer remain untouched. Do not even
+         * resolve its YUV allocation or enter the HDR workspace path. */
+        fpl_plugin_diag[16] = total_w | total_h << 16;
+        fpl_plugin_diag[17] = crop_w | crop_h << 16;
+        return;
+    }
+#endif
+    uint32_t jpeg_buf = jpeg_obj[3];
     uint32_t yuv_handle = img_desc[7];
     uint32_t yuv_cpu = yuv_handle ? fw_jpeg_handle_addr(yuv_handle) : 0u;
     (void)crop_x;
@@ -947,8 +1273,9 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
     if (g_hdr_active && !g_hdr_ready && g_work_buf && g_gm_jpg_buf &&
         valid_dram_ptr(yuv_cpu, 64u) && total_w >= 160u && total_h >= 120u) {
 #ifdef FPL_HDR_QUALITY_MODES
-        if ((native_stack & 3u) || !valid_ram_ptr(native_stack, 84u))
+        if ((native_stack & 3u) || !valid_ram_ptr(native_stack, 84u)) {
             return;
+        }
         const volatile uint32_t *stack = (const volatile uint32_t *)(uintptr_t)native_stack;
         const volatile uint32_t *registry = (const volatile uint32_t *)(uintptr_t)g_shot_registry;
         const uint32_t encoded_bytes = stack[1];
@@ -958,8 +1285,9 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
         if (!registry || !g_hires_active || total_w != g_full_w || total_h != g_full_h ||
             encoded_bytes <= 2u || !valid_dram_ptr(jpeg_buf, encoded_bytes) ||
             stack[20] != 0xc0424af8u || !manager ||
-            (manager != registry[0] && manager != registry[1]))
+            (manager != registry[0] && manager != registry[1])) {
             return;
+        }
         g_expected_jpeg_bytes = encoded_bytes;
 #endif
         if (g_hires_active && total_w == g_full_w && total_h == g_full_h) {
@@ -979,8 +1307,11 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             g_yuv_buf = (uint8_t *)yb;
             g_yuv_bytes = yuv_need;
 #ifdef FPL_HDR_GEOMETRY_DIAG
-            geometry_prepare_gain(jpeg_buf, total_w, total_h, hw_w, hw_h,
-                                  crop_x, crop_y, crop_w, crop_h);
+            if (!geometry_prepare_gain(jpeg_buf, total_w, total_h, hw_w, hw_h,
+                                       crop_x, crop_y, crop_w, crop_h)) {
+                reset_shot_state();
+                return;
+            }
 #endif
 
             uint32_t t0 = fw_micros();
@@ -1008,7 +1339,11 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             if (g_geometry_claimed && g_geometry_shot.jpeg_id == jpeg_buf)
                 g_geometry_shot.sequence[FPL_GEOMETRY_GAIN] = ++g_geometry_sequence;
 #endif
-            fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_hires_yuyv), &hj);
+            const uint32_t gain_rc = fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_build_hires_yuyv), &hj);
+            if (!gain_rc) {
+                reset_shot_state();
+                return;
+            }
             uint32_t t2 = fw_micros();
             free_work_buf();
             g_hires_active = 0u;
@@ -1056,12 +1391,66 @@ static void cb_index(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
     (void)a; (void)b; (void)c; (void)d;
 }
 
+#ifdef FPL_HDR_GEOMETRY_DIAG
+static uint32_t stock_jpeg_target(uint32_t w, uint32_t h, unsigned divisor)
+{
+    const uint32_t request[7] = {w, h, 0u, 0u, divisor, 0u, 0u};
+    return ((uint32_t (*)(const uint32_t *))(uintptr_t)0xc02de848u)(request);
+}
+
+static void cb_jpeg_quality(uint32_t object, uint32_t native_stack, uint32_t unused)
+{
+    (void)unused;
+    if (g_stopping || !g_hdr_active || !g_hires_active || g_hdr_ready ||
+        g_shot_jpeg_quality == FPL_HDR_JPEG_FINE || (object & 3u) || (native_stack & 3u) ||
+        !valid_ram_ptr(object, 0x28u) || !valid_ram_ptr(native_stack, 84u))
+        return;
+    const unsigned divisor = fpl_hdr_jpeg_divisor(g_shot_jpeg_quality);
+    volatile uint32_t *stack = (volatile uint32_t *)(uintptr_t)native_stack;
+    const volatile uint32_t *registry = (const volatile uint32_t *)(uintptr_t)g_shot_registry;
+    if (!divisor || !registry || stack[20] != 0xc0424af8u || !stack[15] ||
+        (stack[15] != registry[0] && stack[15] != registry[1]))
+        return;
+
+    const volatile uint32_t *jpeg = (const volatile uint32_t *)(uintptr_t)object;
+    const uint32_t descriptor = jpeg[0];
+    if ((descriptor & 3u) || !valid_ram_ptr(descriptor, 0x24u))
+        return;
+    const volatile uint32_t *image = (const volatile uint32_t *)(uintptr_t)descriptor;
+    if (image[0] != g_full_w || image[1] != g_full_h || image[2] || image[3] ||
+        image[4] != g_full_w || image[5] != g_full_h)
+        return;
+    /* The stock constructor used Fine to allocate the file buffer. Set only
+     * the smaller target in this encoder invocation's local parameter block. */
+    const uint32_t fine = stock_jpeg_target(g_full_w, g_full_h, fpl_hdr_jpeg_divisor(FPL_HDR_JPEG_FINE));
+    if (!fine || stack[11] != fine)
+        return;
+    const uint32_t target = stock_jpeg_target(g_full_w, g_full_h, divisor);
+    if (target && target < fine) {
+        stack[11] = target;
+#ifdef FPL_HDR_PHOTO_ZOOM
+        if (g_photo_flow.bayer && g_photo.frame == g_shot_frame)
+            (void)fpl_photo_flow_quality_verified(&g_photo_flow, g_photo_flow.exposure,
+                                                   g_shot_jpeg_quality);
+#endif
+        if (g_geometry_claimed && g_geometry_shot.frame == g_shot_frame)
+            g_geometry_shot.jpeg_target_bytes = target;
+    }
+
+}
+#endif
+
 static int cb_scope(uint32_t a, uint32_t b, uint32_t lr, uint32_t sp_ptr)
 {
     (void)a; (void)b; (void)lr; (void)sp_ptr;
     fpl_plugin_diag[3]++;
+#ifdef FPL_HDR_PHOTO_ZOOM
+    photo_scope(a, b, lr);
+    atomic_store_explicit(&g_wait_admit, 1u, memory_order_release);
+    return 1;
+#else
     probe_log(1u, a, b, lr, 0u);
-#if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
+#if (defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY))
     uint32_t frame = fpl_hdr_frame_at_scope(lr, b);
     if (!valid_ram_ptr(frame, 0x13cu) || (a & 3u) || !valid_ram_ptr(a, 8u) ||
         ((const volatile uint32_t *)(uintptr_t)frame)[FRAME_REGISTRY_WORD] != a)
@@ -1071,6 +1460,7 @@ static int cb_scope(uint32_t a, uint32_t b, uint32_t lr, uint32_t sp_ptr)
 #endif
     atomic_store_explicit(&g_wait_admit, 1u, memory_order_release);
     return 1;
+#endif
 }
 
 static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
@@ -1078,10 +1468,26 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
     (void)a; (void)b; (void)lr; (void)r4;
     fpl_plugin_diag[4]++;
     probe_log(2u, a, b, lr, r4);
+#ifdef FPL_HDR_PHOTO_ZOOM
+    const uint32_t selected_frame = atomic_load_explicit(&g_scope_frame, memory_order_acquire);
+    const uint32_t observed_task = capture_task();
+    const unsigned rejected = g_photo_flow.finished ? 2u : g_photo_flow.processing ? 3u :
+                              selected_frame != g_photo.frame ? 4u :
+                              !observed_task ? 8u : 0u;
+    /* Scope registration may run on a different native task. Bind the
+     * processing worker only after validating this same frame/RAW/file plan. */
+    if (rejected) {
+        return;
+    }
+#endif
     reset_shot_state();
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
     const uint32_t frame = atomic_load_explicit(&g_scope_frame, memory_order_acquire);
+#ifdef FPL_HDR_PHOTO_ZOOM
+    const uint32_t task = observed_task;
+#else
     const uint32_t task = atomic_load_explicit(&g_scope_task, memory_order_relaxed);
+#endif
     atomic_store_explicit(&g_scope_frame, 0u, memory_order_release);
     if (frame && task && task == capture_task()) {
         const uint32_t registry = ((const volatile uint32_t *)(uintptr_t)frame)[FRAME_REGISTRY_WORD];
@@ -1093,9 +1499,48 @@ static void cb_still(uint32_t a, uint32_t b, uint32_t lr, uint32_t r4)
     const uint32_t quality = g_shot_frame ?
         ((const volatile uint32_t *)(uintptr_t)g_shot_frame)[FRAME_QUALITY_WORD] : FPL_HDR_QUALITY_UNKNOWN;
     g_shot_factory = quality;
+#ifdef FPL_HDR_PHOTO_ZOOM
+    const struct fpl_photo_owner_identity expected = {
+        g_photo.frame, g_photo.registry, g_photo.raw, g_photo_flow.factory_quality,
+    };
+    const struct fpl_photo_owner_identity current = {
+        g_shot_frame, g_shot_registry,
+        g_shot_frame ? ((const volatile uint32_t *)(uintptr_t)g_shot_frame)[FRAME_RAW_WORD] &
+                       0x7fffffffu : 0u,
+        quality,
+    };
+    if (!fpl_photo_processing_identity_matches(&expected, &current, task)) {
+        fpl_plugin_diag[2] = 0x50480006u;
+        photo_abandon();
+        return;
+    }
+    if (!fpl_photo_flow_process(&g_photo_flow, g_photo_flow.exposure)) {
+        fpl_plugin_diag[2] = 0x50480007u;
+        return;
+    }
+    g_photo.task = task;
+    atomic_store_explicit(&g_scope_task, task, memory_order_relaxed);
+    /* Both constructor layouts retain the same source/frame identity.
+     * Read scalars only: no native call or waiting in the capture callback. */
+    uint32_t source = 0u, table = 0u, outputs = 0u, width = 0u, height = 0u;
+    if (!(a & 3u) && valid_ram_ptr(a, 0x80u)) {
+        const volatile uint32_t *job = (const volatile uint32_t *)(uintptr_t)a;
+        source = job[0]; table = job[0x7cu / 4u]; outputs = job[0x6cu / 4u];
+        width = job[0x14u / 4u]; height = job[0x18u / 4u];
+    }
+    (void)fpl_photo_bayer_output_bind(&g_photo_bayer_outputs,
+        g_photo_flow.ticket, g_photo.frame, g_photo.raw, task,
+        lr, source, table, outputs, width, height);
+    const enum fpl_hdr_capture_mode mode = g_photo_flow.selection.mode;
+    g_shot_strength = g_photo_flow.selection.strength;
+    g_shot_jpeg_quality = g_photo_flow.selection.hdr_quality;
+#else
     const enum fpl_hdr_capture_mode mode = fpl_hdr_shared_selection_get(g_shared_quality, quality);
     g_shot_strength = g_shared_strength ?
         atomic_load_explicit(g_shared_strength, memory_order_acquire) : FPL_HDR_STRENGTH_MILD;
+    g_shot_jpeg_quality = g_shared_jpeg_quality ?
+        atomic_load_explicit(g_shared_jpeg_quality, memory_order_acquire) : FPL_HDR_JPEG_FINE;
+#endif
     fpl_plugin_diag[2] = FPL_HDR_QUALITY_DIAG_TAG | ((quality & 0xffu) << 8) | (uint32_t)mode;
     atomic_store_explicit(&g_shot_quality, mode, memory_order_release);
 #endif
@@ -1121,25 +1566,52 @@ static int is_jpg_filename(const char *path)
 }
 #endif
 
+static uint64_t original_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller, bool hdr_muxed)
+{
+#ifdef FPL_HDR_PHOTO_ZOOM
+    bool matching = false;
+    const uint32_t ticket = g_photo_flow.ticket;
+    if (!g_photo_flow.finished && valid_ram_ptr(save_obj, 4u)) {
+        const uint32_t name = *(const volatile uint32_t *)(uintptr_t)save_obj;
+        if (valid_ram_ptr(name, 256u) && is_jpg_filename((const char *)(uintptr_t)name) &&
+            fpl_hdr_frame_at_jpeg_writer(caller, name) == g_photo.frame)
+            matching = true;
+    }
+#else
+    (void)caller; (void)hdr_muxed;
+#endif
+    const uint64_t result = fpl_hdr_writer_original(save_obj, arg1);
+#ifdef FPL_HDR_PHOTO_ZOOM
+    if (matching && ticket == g_photo_flow.ticket) {
+        if (g_photo_flow.bayer)
+            atomic_store_explicit(&g_shared_zoom->completed, ticket, memory_order_release);
+        else
+            photo_abandon();
+        (void)fpl_photo_flow_finish(&g_photo_flow, g_photo_flow.exposure, hdr_muxed);
+    }
+#endif
+    return result;
+}
+
 static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
 {
     (void)caller;
     fpl_plugin_diag[10]++;
     if (g_stopping || !valid_ram_ptr(save_obj, 0x90u))
-        return fpl_hdr_writer_original(save_obj, arg1);
+        return original_writer(save_obj, arg1, caller, false);
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
     if (!captured_hdr_enabled())
-        return fpl_hdr_writer_original(save_obj, arg1);
+        return original_writer(save_obj, arg1, caller, false);
 #endif
 
     uint32_t fname_addr = *(const volatile uint32_t *)(uintptr_t)save_obj;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
     const uint32_t frame = fpl_hdr_frame_at_jpeg_writer(caller, fname_addr);
     if (!frame || frame != g_shot_frame || !g_hdr_ready)
-        return fpl_hdr_writer_original(save_obj, arg1);
+        return original_writer(save_obj, arg1, caller, false);
     const volatile uint32_t *saved = (const volatile uint32_t *)(uintptr_t)frame;
     if (saved[FRAME_REGISTRY_WORD] != g_shot_registry || saved[FRAME_QUALITY_WORD] != g_shot_factory)
-        return fpl_hdr_writer_original(save_obj, arg1);
+        return original_writer(save_obj, arg1, caller, false);
 #endif
     const char *fname = valid_ram_ptr(fname_addr, 4u) ? (const char *)(uintptr_t)fname_addr : NULL;
     struct sg_node *volatile *sg_head_ptr = (struct sg_node *volatile *)(uintptr_t)(save_obj + 0x8cu);
@@ -1211,11 +1683,14 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
 #ifdef FPL_HDR_QUALITY_MODES
     if (!node_cnt || !fpl_hdr_jpeg_segment_matches(g_expected_jpeg_buf, g_expected_jpeg_bytes,
             (uint32_t)(uintptr_t)nodes_in[node_cnt - 1u]->data, nodes_in[node_cnt - 1u]->len))
-        return fpl_hdr_writer_original(save_obj, arg1);
+        return original_writer(save_obj, arg1, caller, false);
 #endif
     if (g_hdr_ready && g_gm_jpg_len >= 64u && is_jpg_filename(fname) &&
-        node_cnt >= 1u && node_cnt <= 8u && (head_magic & 0xffffu) == 0xd8ffu &&
-        total_bytes > 1000000u) {
+        node_cnt >= 1u && node_cnt <= 8u && (head_magic & 0xffffu) == 0xd8ffu
+#ifndef FPL_HDR_QUALITY_MODES
+        && total_bytes > 1000000u
+#endif
+        ) {
         struct sg_node *last = nodes_in[node_cnt - 1u];
         uint32_t last_addr = (uint32_t)(uintptr_t)last->data;
         if (last->len >= 2u && valid_ram_ptr(last_addr, last->len)) {
@@ -1289,7 +1764,7 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
 #endif
                     *sg_head_ptr = &spliced[0];
                     fw_dcache_clean_inv();
-                    uint64_t res = fpl_hdr_writer_original(save_obj, arg1);
+                    uint64_t res = original_writer(save_obj, arg1, caller, true);
                     *sg_head_ptr = orig_head;
 #ifdef FPL_HDR_GEOMETRY_DIAG
                     geometry_jpeg_saved(geometry_file_number);
@@ -1304,7 +1779,7 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
     if (!g_hdr_ready && g_hdr_active && is_jpg_filename(fname))
         reset_shot_state();
 #endif
-    return fpl_hdr_writer_original(save_obj, arg1);
+    return original_writer(save_obj, arg1, caller, false);
 }
 
 static int cb_wait_admission(void)
@@ -1316,6 +1791,10 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
 {
     (void)u1; (void)u2;
     fpl_plugin_diag[5]++;
+#ifdef FPL_HDR_PHOTO_ZOOM
+    if (!photo_bayer(req))
+        return;
+#endif
     probe_log(3u, req, 0u, 0u, 0u);
 #ifdef FPL_HDR_PROBE_ONLY
     if (!g_stopping && !(fpl_probe_capture[2] & 4u) && valid_ram_ptr(req, 144u)) {
@@ -1347,9 +1826,13 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
 #ifdef FPL_HDR_QUALITY_MODES
         const volatile uint32_t *owner = (const volatile uint32_t *)(uintptr_t)g_shot_frame;
         const uint32_t source = owner ? owner[FRAME_RAW_WORD] : 0u;
-        if (out_w != 9520u || out_h != 6328u || !valid_dram_ptr(raw_cpu, 1u) ||
+        if (!fpl_hdr_still_size(out_w, out_h) || !valid_dram_ptr(raw_cpu, 1u) ||
             (source != raw_cpu && source != raw_cpu + 0x80000000u))
             return;
+#ifndef FPL_HDR_GEOMETRY_DIAG
+        if (out_w != 9520u)
+            return;
+#endif
 #endif
         if (out_w >= 160u && out_h >= 120u && raw_w >= out_w && raw_h >= out_h && raw_fmt <= 2u) {
             uint32_t stride = (raw_fmt == 1u) ? ((raw_w * 7u) >> 2)
@@ -1372,9 +1855,13 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                 static const uint32_t cls[4] = {9u, 11u, 10u, 0u};
                 void *wb = NULL;
                 uint32_t hw_w = 0u, hw_h = 0u;
-                if (out_w >= 2560u && out_h >= 1024u) {
+                if (out_w >= 1920u && out_h >= 1024u) {
+#ifdef FPL_HDR_QUALITY_MODES
+                    fpl_hdr_still_map_size(out_w, out_h, &hw_w, &hw_h);
+#else
                     hw_w = (out_w >= 4800u) ? ((out_w / 4u + 8u) & ~15u) : ((out_w / 2u + 8u) & ~15u);
                     hw_h = (out_w >= 4800u) ? ((out_h / 4u + 4u) & ~7u)  : ((out_h / 2u + 4u) & ~7u);
+#endif
                     size_t need_hi = ((size_t)hw_w * (size_t)hw_h * 2u + 63u) & ~(size_t)63u;
                     for (unsigned i = 0u; i < 4u && !wb; ++i)
                         wb = fw_alloc_class(g_work_desc, cls[i], (uint32_t)need_hi);
@@ -1386,7 +1873,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                         g_hires_white_sub = (raw_fmt == 0u) ? (4095u - 128u) : (16383u - 512u);
                         g_hires_active = 1u;
                         g_hdr_active = 1u;
+#ifndef FPL_HDR_PHOTO_ZOOM
                         fpl_plugin_diag[30] = (uint32_t)(uintptr_t)g_work_buf;
+#endif
                         fpl_plugin_diag[31] = g_work_bytes;
 
                         uint32_t t0 = fw_micros();
@@ -1406,10 +1895,14 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                         };
 #ifdef FPL_HDR_GEOMETRY_DIAG
                         geometry_at_bayer(raw_cpu, raw_w, raw_h);
-#endif
+                        g_bayer_job = hbj;
+                        g_bayer_pending = g_geometry_claimed;
+#else
                         fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &hbj);
                         g_hdr_us = fw_micros() - t0;
                         fpl_plugin_diag[24] = g_hdr_us;
+#endif
+                        (void)t0;
                         return;
                     }
                 }
@@ -1433,7 +1926,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                 g_work_buf = (uint8_t *)wb;
                 g_work_bytes = (uint32_t)need;
                 g_scale = sc;
+#ifndef FPL_HDR_PHOTO_ZOOM
                 fpl_plugin_diag[30] = (uint32_t)(uintptr_t)g_work_buf;
+#endif
                 fpl_plugin_diag[31] = g_work_bytes;
 
                 uint32_t t0 = fw_micros();
@@ -1485,6 +1980,11 @@ static const uint32_t g_callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS + 1u + GEOMETR
     (uint32_t)(uintptr_t)cb_geometry_begin,
     (uint32_t)(uintptr_t)cb_geometry_a,
     (uint32_t)(uintptr_t)cb_geometry_b,
+    (uint32_t)(uintptr_t)cb_jpeg_quality,
+    (uint32_t)(uintptr_t)cb_bayer_window,
+#ifdef FPL_HDR_PHOTO_ZOOM
+    (uint32_t)(uintptr_t)cb_bayer_window_special,
+#endif
 #endif
 };
 
@@ -1597,6 +2097,10 @@ static void plugin_stop(void *ctx)
 {
     (void)ctx;
     g_stopping = true;
+#if defined(FPL_HDR_PHOTO_ZOOM)
+    if (g_shared_zoom)
+        atomic_store_explicit(&g_shared_zoom->armed, 0u, memory_order_release);
+#endif
     atomic_store_explicit(&g_wait_admit, 0u, memory_order_release);
     fpl_plugin_diag[1] = 2u;
     (void)restore_hooks();
@@ -1633,14 +2137,29 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     if (!api || api->stop_fn || api->quiesce_fn)
         return 0;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
-    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC && api->vtable != FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
+#ifdef FPL_HDR_PHOTO_ZOOM
+    if (api->vtable != FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
         return 0;
+#else
+    if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC && api->vtable != FPL_OWNED_TASK_HDR_STRENGTH_MAGIC &&
+        api->vtable != FPL_OWNED_TASK_HDR_SETTINGS_MAGIC)
+        return 0;
+#endif
     const FplHdrMenuData *menu = ((const FplOwnedTaskApi *)api)->hdr_menu;
     if (!menu || !menu->selection)
         return 0;
     g_shared_quality = menu->selection;
-    if (api->vtable == FPL_OWNED_TASK_HDR_STRENGTH_MAGIC)
+    if (api->vtable == FPL_OWNED_TASK_HDR_STRENGTH_MAGIC || api->vtable == FPL_OWNED_TASK_HDR_SETTINGS_MAGIC ||
+        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
         g_shared_strength = menu->strength;
+    if (api->vtable == FPL_OWNED_TASK_HDR_SETTINGS_MAGIC ||
+        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
+        g_shared_jpeg_quality = menu->jpeg_quality;
+#ifdef FPL_HDR_PHOTO_ZOOM
+    g_shared_zoom = ((const FplOwnedTaskApi *)api)->native_zoom;
+    if (!g_shared_zoom || !g_shared_strength || !g_shared_jpeg_quality)
+        return 0;
+#endif
 #else
     if (api->vtable != FPL_OWNED_TASK_API_MAGIC)
         return 0;
@@ -1681,7 +2200,9 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         fpl_plugin_diag[2] = 2u;
         return 1;
     }
+#ifndef FPL_HDR_PHOTO_ZOOM
     fpl_plugin_diag[30] = (uint32_t)(uintptr_t)g_gm_jpg_buf;
+#endif
     fpl_plugin_diag[31] = (uint32_t)g_gm_jpg_cap;
 #endif
 
@@ -1694,6 +2215,9 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
 
     fpl_plugin_diag[1] = 1u;
     fpl_plugin_diag[2] = 0u;
+#if defined(FPL_HDR_PHOTO_ZOOM)
+    atomic_store_explicit(&g_shared_zoom->armed, 1u, memory_order_release);
+#endif
 #ifdef FPL_HDR_GEOMETRY_DIAG
     atomic_store_explicit(&fpl_plugin_geometry_diag.exposure.phase, FPL_GEOMETRY_READY,
                           memory_order_release);

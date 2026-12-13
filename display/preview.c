@@ -1,6 +1,9 @@
 #include "preview.h"
 
 #include <float.h>
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_PREVIEW
+#include "../zoom/hybrid_zoom.h"
+#endif
 
 enum { INPUT_GEOMETRY = 0x60, OUTPUT_GEOMETRY = 0x78, GEOMETRY_SIZE = 12,
        PICTURE_GEOMETRY_END = OUTPUT_GEOMETRY + GEOMETRY_SIZE };
@@ -560,7 +563,7 @@ bool fpl_preview_read_touch_start(const uint8_t *event, size_t size, bool touch_
     return true;
 }
 
-static bool live_view_page(const char *name, size_t size)
+static bool live_view_page(const char *name, size_t size, bool still_only)
 {
     static const char pages[][20] = {
         "LV_STILL_LARGE", "LV_STILL_MEDIUM", "LV_CINE_LARGE", "LV_CINE_MEDIUM",
@@ -569,7 +572,8 @@ static bool live_view_page(const char *name, size_t size)
     if (!name)
         return false;
 
-    for (size_t page = 0; page < sizeof pages / sizeof pages[0]; ++page) {
+    const size_t page_count = still_only ? 2u : sizeof pages / sizeof pages[0];
+    for (size_t page = 0; page < page_count; ++page) {
         size_t i = 0;
         while (i < size && i < sizeof pages[page] && name[i] == pages[page][i]) {
             if (!name[i])
@@ -586,8 +590,40 @@ bool fpl_preview_read_live_touch(const struct fpl_preview_touch_context *context
 {
     return context && context->tap_zoom_enabled && !context->transitioning &&
            context->active_layout && context->active_layout == context->requested_layout &&
-           live_view_page(context->page_name, context->page_name_size) &&
+           live_view_page(context->page_name, context->page_name_size, false) &&
            fpl_preview_read_touch_start(event, size, touch_rotated, current, out);
+}
+
+enum { LIVE_PAGE_NAME_BYTES = 20 };
+
+static enum fpl_touch_check read_active_page(const struct fpl_preview_reader *reader,
+                                              char name[LIVE_PAGE_NAME_BYTES],
+                                              bool allow_same_layout_transition,
+                                              bool allow_requested_layout)
+{
+    enum { TRANSITION = 0x14, ACTIVE_LAYOUT = 0x84c, LAYOUT_OWNER = 4, LAYOUT_NAME = 8 };
+    uint8_t fields[8];
+    if (!reader->read(reader->context, UINT32_C(0xc37b6b10), fields, 4))
+        return FPL_TOUCH_LAYOUT;
+    const uint32_t app = read_word(fields);
+    if (!app || (app & 3u) || app > UINT32_MAX - ACTIVE_LAYOUT - sizeof fields ||
+        !reader->read(reader->context, app + TRANSITION, fields, 4) ||
+        (read_word(fields) && !allow_same_layout_transition) ||
+        !reader->read(reader->context, app + ACTIVE_LAYOUT, fields, sizeof fields))
+        return FPL_TOUCH_LAYOUT;
+    const uint32_t requested = read_word(fields + 4);
+    const uint32_t layout = allow_requested_layout ? requested : read_word(fields);
+    if (!layout || (layout & 3u) || layout != requested ||
+        layout > UINT32_MAX - LAYOUT_NAME - 4 ||
+        !reader->read(reader->context, layout + LAYOUT_OWNER, fields, sizeof fields) ||
+        read_word(fields) != app)
+        return FPL_TOUCH_LAYOUT;
+
+    const uint32_t name_address = read_word(fields + 4);
+    if (!name_address || name_address > UINT32_MAX - LIVE_PAGE_NAME_BYTES ||
+        !reader->read(reader->context, name_address, name, LIVE_PAGE_NAME_BYTES))
+        return FPL_TOUCH_PAGE;
+    return FPL_TOUCH_READY;
 }
 
 enum fpl_touch_check fpl_preview_check_fp_l_ui_touch(const struct fpl_preview_reader *reader,
@@ -603,31 +639,214 @@ enum fpl_touch_check fpl_preview_check_fp_l_ui_touch(const struct fpl_preview_re
     if (!fpl_preview_read_touch_start(event, size, touch_rotated, current, &sample))
         return FPL_TOUCH_RECORD;
 
-    enum { TRANSITION = 0x14, ACTIVE_LAYOUT = 0x84c, LAYOUT_OWNER = 4, LAYOUT_NAME = 8 };
-    uint8_t fields[8];
-    if (!reader->read(reader->context, UINT32_C(0xc37b6b10), fields, 4))
-        return FPL_TOUCH_LAYOUT;
-    const uint32_t app = read_word(fields);
-    if (!app || (app & 3u) || app > UINT32_MAX - ACTIVE_LAYOUT - sizeof fields ||
-        !reader->read(reader->context, app + TRANSITION, fields, 4) || read_word(fields) ||
-        !reader->read(reader->context, app + ACTIVE_LAYOUT, fields, sizeof fields))
-        return FPL_TOUCH_LAYOUT;
-    const uint32_t layout = read_word(fields);
-    if (!layout || (layout & 3u) || layout != read_word(fields + 4) ||
-        layout > UINT32_MAX - LAYOUT_NAME - 4 ||
-        !reader->read(reader->context, layout + LAYOUT_OWNER, fields, sizeof fields) ||
-        read_word(fields) != app)
-        return FPL_TOUCH_LAYOUT;
-
-    char name[20];
-    const uint32_t name_address = read_word(fields + 4);
-    if (!name_address || name_address > UINT32_MAX - sizeof name ||
-        !reader->read(reader->context, name_address, name, sizeof name) ||
-        !live_view_page(name, sizeof name))
+    char name[LIVE_PAGE_NAME_BYTES];
+    const enum fpl_touch_check page = read_active_page(reader, name, false, false);
+    if (page != FPL_TOUCH_READY)
+        return page;
+    if (!live_view_page(name, sizeof name, false))
         return FPL_TOUCH_PAGE;
     *out = sample;
     return FPL_TOUCH_READY;
 }
+
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_PREVIEW
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_62K
+static bool hybrid_page_named(const char name[LIVE_PAGE_NAME_BYTES], const char *expected)
+{
+    for (size_t i = 0; i < LIVE_PAGE_NAME_BYTES; ++i) {
+        if (name[i] != expected[i])
+            return false;
+        if (!name[i])
+            return true;
+    }
+    return false;
+}
+#endif
+
+enum fpl_zoom_page_kind fpl_preview_hybrid_zoom_page_kind(
+    const struct fpl_preview_reader *reader, bool returning)
+{
+    char name[LIVE_PAGE_NAME_BYTES];
+    if (!reader || !reader->read ||
+        read_active_page(reader, name,
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_EVENT
+                         true,
+#else
+                         false,
+#endif
+                         returning) != FPL_TOUCH_READY)
+        return FPL_ZOOM_PAGE_OTHER;
+    if (live_view_page(name, sizeof name, true))
+        return FPL_ZOOM_PAGE_LIVE;
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_62K
+    /* Native fp L 3.02 page names. Mode/size/quality admission remains a
+     * separate GUI-owner check; these names alone never authorize crop. */
+    if (hybrid_page_named(name, "QS_STILL") || hybrid_page_named(name, "QS_Common"))
+        return FPL_ZOOM_PAGE_QS;
+    if (hybrid_page_named(name, "LV_AFFrameDisp"))
+        return FPL_ZOOM_PAGE_AF;
+#endif
+    return FPL_ZOOM_PAGE_OTHER;
+}
+
+bool fpl_preview_hybrid_zoom_page(const struct fpl_preview_reader *reader, bool returning)
+{
+    return fpl_preview_hybrid_zoom_page_kind(reader, returning) != FPL_ZOOM_PAGE_OTHER;
+}
+
+bool fpl_preview_hybrid_zoom_touch_boundary(const uint8_t *event, size_t size)
+{
+    if (!event || size < 24u)
+        return false;
+    const unsigned contacts = fpl_preview_touch_contacts(event, size);
+    return contacts != 2u && ((contacts == 1u && read_word(event + 0x14) == 0u) ||
+                             fpl_preview_touch_ended(event, size));
+}
+
+static bool hybrid_zoom_target(const struct fpl_preview_reader *reader, uint16_t *target,
+                               bool configured, uint32_t settings)
+{
+    if (!target || !fpl_preview_hybrid_zoom_page(reader, false))
+        return false;
+
+    /* LensZoomOperationObserver publishes current/wide/tele together through
+     * the live-status block. Reject a sample that changes during the read. */
+    uint8_t sample[12], next[12];
+    const uint32_t lens = FPL_HYBRID_ZOOM_LENS_STATUS;
+    if (!reader->read(reader->context, lens, sample, sizeof sample) ||
+        !reader->read(reader->context, lens, next, sizeof next))
+        return false;
+    for (unsigned i = 0; i < sizeof sample; ++i)
+        if (sample[i] != next[i])
+            return false;
+    const uint32_t focal = read_word(sample);
+    const uint32_t wide = read_word(sample + 4);
+    const uint32_t tele = read_word(sample + 8);
+    if (configured)
+        return fpl_hybrid_zoom_configured_ratio(focal, wide, tele, settings, target);
+    *target = fpl_hybrid_zoom_18_40(focal, wide, tele);
+    return *target != 0;
+}
+
+bool fpl_preview_hybrid_zoom_target(const struct fpl_preview_reader *reader, uint16_t *target)
+{
+    return hybrid_zoom_target(reader, target, false, 0u);
+}
+
+bool fpl_preview_hybrid_zoom_configured_target(const struct fpl_preview_reader *reader,
+                                               uint32_t settings, uint16_t *target)
+{
+    return hybrid_zoom_target(reader, target, true, settings);
+}
+
+bool fpl_preview_apply_hybrid_zoom(uint8_t *descriptor, size_t size, unsigned picture,
+                                   uint16_t target, uint16_t *ratio)
+{
+    struct fpl_picture_geometry native;
+    if (!ratio || picture >= 6 ||
+        !fpl_preview_read_picture(descriptor, size, &native) || native.logical_layer != picture)
+        return false;
+
+    const struct fpl_picture_rect source = native.rectangles[0];
+    const struct fpl_picture_rect output = native.rectangles[1];
+    if (source.x || source.y || source.width != source.frame_width ||
+        source.height != source.frame_height || source.width != 1620 || source.height != 1080 ||
+        output.frame_width != 1024 || output.frame_height != 682)
+        return false;
+    *ratio = FPL_HYBRID_ZOOM_ONE;
+    struct fpl_hybrid_zoom_window crop;
+    if (!fpl_hybrid_zoom_window(source.width, source.height, target, 2, 2, &crop))
+        return true;
+    if (!crop.x && !crop.y)
+        return true;
+    const struct fpl_view view = {
+        .source = {crop.x, crop.y, crop.width, crop.height},
+        .screen = {output.x, output.y, output.width, output.height},
+    };
+    struct fpl_view rounded;
+    if (fpl_preview_stage_picture(descriptor, size, picture, &view, &rounded))
+        *ratio = target;
+    return true;
+}
+
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_62K
+bool fpl_preview_crop_lcd_config(uint8_t *config, size_t size, uint16_t percent)
+{
+    if (!config || size < 0xacu || config[0x83] != 3u ||
+        read_halfword(config + 0x64) != 1620u || read_halfword(config + 0x66) != 1080u ||
+        read_halfword(config + 0x76) != 1024u || read_halfword(config + 0x78) != 682u ||
+        config[0x84] != 12u || percent < 100u || percent > 300u)
+        return false;
+    const unsigned width = read_halfword(config + 0x68), height = read_halfword(config + 0x6a);
+    const unsigned x = read_halfword(config + 0x6c), y = read_halfword(config + 0x6e);
+    /* Only a centered normal live-view crop belongs to this feature. */
+    if (!width || !height || x * 2u + width != 1620u || y * 2u + height != 1080u ||
+        (x & 1u) || (y & 1u))
+        return false;
+    struct fpl_hybrid_zoom_window crop;
+    if (!fpl_hybrid_zoom_window(1620, 1080, fpl_hybrid_zoom_from_percent(percent), 2, 2, &crop))
+        return false;
+    write_halfword(config + 0x68, crop.width);
+    write_halfword(config + 0x6a, crop.height);
+    write_halfword(config + 0x6c, crop.x);
+    write_halfword(config + 0x6e, crop.y);
+    return true;
+}
+
+bool fpl_preview_hybrid_zoom_restore_page(const struct fpl_preview_reader *reader)
+{
+    char name[LIVE_PAGE_NAME_BYTES];
+    /* A trusted stock restore can arrive before the requested page exists.
+     * An identifiable menu, playback or CINE page rules out this fallback. */
+    return read_active_page(reader, name, true, true) != FPL_TOUCH_READY ||
+           fpl_preview_hybrid_zoom_page(reader, true);
+}
+
+bool fpl_preview_restore_hybrid_zoom(uint8_t *descriptor, size_t size, uint16_t percent)
+{
+    struct fpl_picture_geometry native;
+    if (percent < 100u || percent > 300u || !fpl_preview_read_picture(descriptor, size, &native) ||
+        native.logical_layer != 3u)
+        return false;
+
+    const struct fpl_picture_rect source = native.rectangles[0];
+    const struct fpl_picture_rect output = native.rectangles[1];
+    if (source.frame_width != 1620u || source.frame_height != 1080u ||
+        output.frame_width != 1024u || output.frame_height != 682u ||
+        !output.width || !output.height || output.x + output.width > 1024u ||
+        output.y + output.height > 682u)
+        return false;
+
+    struct fpl_hybrid_zoom_window crop;
+    const uint16_t target = fpl_hybrid_zoom_from_percent(percent);
+    if (!fpl_hybrid_zoom_window(source.frame_width, source.frame_height, target, 2, 2, &crop))
+        return false;
+    /* The queued restore can already contain our rectangle from the cached
+     * handoff. Accept the identical rectangle and never crop it twice. */
+    if (source.x == crop.x && source.y == crop.y && source.width == crop.width &&
+        source.height == crop.height)
+        return true;
+    if (source.x || source.y || source.width != source.frame_width ||
+        source.height != source.frame_height)
+        return false;
+    write_picture_rect(descriptor + INPUT_GEOMETRY,
+                       (struct fpl_rect){crop.x, crop.y, crop.width, crop.height});
+    return true;
+}
+#endif
+
+bool fpl_preview_hybrid_zoom_frame(const struct fpl_preview_reader *reader,
+                                   uint8_t *descriptor, size_t size, unsigned picture,
+                                   bool stopping, uint16_t *ratio)
+{
+    if (!reader || !reader->read)
+        return false;
+    uint16_t target = FPL_HYBRID_ZOOM_ONE;
+    if (!stopping)
+        (void)fpl_preview_hybrid_zoom_target(reader, &target);
+    return fpl_preview_apply_hybrid_zoom(descriptor, size, picture, target, ratio);
+}
+#endif
 
 bool fpl_preview_read_fp_l_ui_touch(const struct fpl_preview_reader *reader,
     const uint8_t *event, size_t size, bool rotated, bool enabled,

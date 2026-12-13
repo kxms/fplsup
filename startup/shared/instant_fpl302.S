@@ -11,6 +11,15 @@ fpl_instant_dispatch:
  movt ip,#:upper16:FPL_BOOT_SOURCE
  mov r2,#2
  str r2,[ip]
+#ifdef FPL_WARM_FRESH_RESULT
+ /* Invalidate the previous initialization result before the guarded loader
+  * is called. 2 is not a successful boolean result, so neither its duplicate
+  * guard nor this handoff can accept an old boot's success. The owned launcher
+  * is the sole writer of a fresh result and publishes phase 4 immediately
+  * after it, before returning. This saves one word compared with testing both
+  * fields and fits the complete handoff inside the proven parked span. */
+ str r2,[ip,#(FPL_BOOT_RECORD+16-FPL_BOOT_SOURCE)]
+#endif
 #ifdef FPL_RESET_BOOT_RECORD
  /* The cold loader suppresses duplicate calls during one AutoRun. A new
   * warm cycle must start with a fresh record even when RAM was retained. */
@@ -23,10 +32,15 @@ fpl_instant_dispatch:
  mov sp,r4
  movw ip,#:lower16:FPL_BOOT_RECORD
  movt ip,#:upper16:FPL_BOOT_RECORD
+#ifdef FPL_WARM_FRESH_RESULT
+ ldr r2,[ip,#16]
+ cmp r2,#1
+#else
  ldr r2,[ip,#4]
  cmp r2,#4
  ldreq r2,[ip,#16]
  cmpeq r2,#1
+#endif
  pop {r0,r1,r4,lr}
  moveq r0,#0
  bxeq lr

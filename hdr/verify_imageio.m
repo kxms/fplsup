@@ -428,11 +428,11 @@ int main(int argc, char **argv)
             printf("\nEXTERNAL FILE MACOS IMAGEIO / COREIMAGE VALIDATION PASSED\n");
             return 0;
         }
-        if (run_scene(1920, 1280, 4, "/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_1920_uhdr.jpg") != 0)
+        if (run_scene(1920, 1280, 4, "test_1920_uhdr.jpg") != 0)
             return 1;
-        if (run_scene(9520, 6328, 8, "/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_61mp_uhdr.jpg") != 0)
+        if (run_scene(9520, 6328, 8, "test_61mp_uhdr.jpg") != 0)
             return 1;
-        if (verify_hires_3ch_gainmap("/Users/willy/.gemini/antigravity/brain/1d4886e1-c9a3-43e5-809a-d796539fb5a0/scratch/test_hires_3ch_uhdr.jpg") != 0)
+        if (verify_hires_3ch_gainmap("test_hires_3ch_uhdr.jpg") != 0)
             return 1;
         printf("\nALL MACOS IMAGEIO / COREIMAGE HDR VALIDATIONS PASSED\n");
     }

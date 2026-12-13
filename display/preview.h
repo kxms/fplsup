@@ -103,6 +103,33 @@ struct fpl_preview_reader {
     bool (*read)(void *context, uint32_t address, void *data, size_t size);
 };
 
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_PREVIEW
+enum fpl_zoom_page_kind { FPL_ZOOM_PAGE_OTHER, FPL_ZOOM_PAGE_LIVE, FPL_ZOOM_PAGE_QS,
+                          FPL_ZOOM_PAGE_AF };
+enum fpl_zoom_page_kind fpl_preview_hybrid_zoom_page_kind(
+    const struct fpl_preview_reader *reader, bool returning);
+/* A native touch boundary requests a crop recheck without consuming AF input. */
+bool fpl_preview_hybrid_zoom_touch_boundary(const uint8_t *event, size_t size);
+/* Read the current target from a supported photo page and live lens status. */
+bool fpl_preview_hybrid_zoom_page(const struct fpl_preview_reader *reader, bool returning);
+bool fpl_preview_apply_hybrid_zoom(uint8_t *descriptor, size_t size, unsigned picture,
+                                   uint16_t target, uint16_t *ratio);
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_62K
+bool fpl_preview_crop_lcd_config(uint8_t *config, size_t size, uint16_t percent);
+bool fpl_preview_hybrid_zoom_restore_page(const struct fpl_preview_reader *reader);
+bool fpl_preview_restore_hybrid_zoom(uint8_t *descriptor, size_t size, uint16_t percent);
+#endif
+bool fpl_preview_hybrid_zoom_target(const struct fpl_preview_reader *reader, uint16_t *target);
+bool fpl_preview_hybrid_zoom_configured_target(const struct fpl_preview_reader *reader,
+                                               uint32_t settings, uint16_t *target);
+
+/* Apply a centered crop to a fresh full-frame STILL preview descriptor.
+ * A true result with ratio 1x leaves the stock descriptor intact. */
+bool fpl_preview_hybrid_zoom_frame(const struct fpl_preview_reader *reader,
+                                  uint8_t *descriptor, size_t size, unsigned picture,
+                                  bool stopping, uint16_t *ratio);
+#endif
+
 enum fpl_touch_check {
     FPL_TOUCH_READY,
     FPL_TOUCH_RECORD,

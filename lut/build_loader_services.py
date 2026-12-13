@@ -66,6 +66,7 @@ def build(checkout, fp, fpl, output):
         raise ValueError("Expected one upstream strings definition before the loader helpers")
     structures = structures.replace(
         "    u32 ui_sup;",
+        "    struct fpl_home_group photo[2];\n"
         "    u32 fpl_home_install, fpl_poff_registered, fpl_owns_cave;\n"
         "    void *fpl_home_allocation, *fpl_boot_allocation;\n    u32 ui_sup;", 1)
     functions = upstream_functions(checkout, FILE_PATH, FILE_SHA256, FUNCTIONS)
@@ -112,7 +113,7 @@ def build(checkout, fp, fpl, output):
         raise ValueError("The complete upstream home source lacks a verified fp L hook mapping")
     shared_helpers = upstream_functions(checkout, FILE_PATH, FILE_SHA256,
                                         ("static u32 cached(", "static char *make_path("))
-    prefix = '#include <stddef.h>\n#include "fpl_v4_adapter.h"\n'
+    prefix = '#include <stddef.h>\n#include "fpl_v4_adapter.h"\n#include "home_groups.h"\n'
     prefix += 'typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;\n'
     prefix += '#define MAX_SUPS 32u\n#define MAX_CLAIMS 768u\n#define MAX_LOG 96u\n'
     prefix += '#define MAX_SERVICES 16u\n#define NAME_MAX 40u\n#define MAX_BLOCK 0x01000000u\n'
@@ -371,7 +372,7 @@ int fpl_v4_publish_home(struct sl_svc *svc) {
         return SL_BADARG;
     u8 *home = st->ui_home;
     const struct fpui_file *header = fpui_file(home);
-    if (!header || header->n_vars != V_GO + 1u || header->n_texts != T_COUNT)
+    if (!header || (header->n_vars != V_GO + 1u && header->n_vars != PHOTO_VARS) || header->n_texts != T_COUNT)
         return SL_BADARG;
     /* A partially installed page may lend strings. Keep its storage and
      * refuse a second installation even when the native call fails. */
@@ -381,6 +382,7 @@ int fpl_v4_publish_home(struct sl_svc *svc) {
     if (result)
         return -(int)(0x100u + result);
     home_subscribe(home);
+    if (header->n_vars == PHOTO_VARS) photo_subscribe(home);
     st->fpl_home_install = 2u;
     return SL_OK;
 }
@@ -407,6 +409,18 @@ int fpl_v4_open_row(struct sl_svc *svc, u32 index) {
         fpui_set(st->ui_home, V_GO, st->ui_goseq);
     }
     return result;
+}
+int fpl_v4_show_home_group(struct sl_svc *svc, const struct sl_row *rows, u32 count) {
+    struct state *st = (struct state *)svc;
+    if (!st || !st->ui_home || st->fpl_home_install != 2u || !st->ui_going ||
+        (count != 2u && count != 4u) || !rows)
+        return SL_BADARG;
+    const struct fpui_file *header = fpui_file(st->ui_home);
+    if (!header || header->n_vars != PHOTO_VARS) return SL_BADARG;
+    u32 zoom = count == 4u;
+    if (!fpl_home_group_select(&st->photo[zoom], rows, count)) return SL_BADARG;
+    for (u32 k=0; k<count; ++k) photo_slot(st, k+2u*zoom);
+    return svc_ui_go(svc, zoom ? "FT_Zoom" : "FT_HDR");
 }
 /* Upstream home_go clears T_GO when the destination resets FT_Go to zero. */
 void fpl_v4_page_entered(struct sl_svc *svc, u32 go_value) {
@@ -484,7 +498,41 @@ struct sl_svc *fpl_v4_service_init(void *area,u32 bytes,void *heap) {
         if resident_home.count(original_text) != 1:
             raise ValueError("Unexpected pinned home resident adapter anchor")
         resident_home = resident_home.replace(original_text, adapted, 1)
+    # Reuse exactly the stock row renderer with a separate variable bank.
+    start = resident_home.index('static void home_slot(')
+    slot = resident_home[start:resident_home.index('static void home_hint(', start)]
+    photo = slot.replace('home_slot(', 'photo_slot(').replace('home_row(st, k)', 'photo_row(st, k)').replace('vi(', 'photo_vi(')
+    resident_home += """
+#define PHOTO_VARS (V_GO + 2u + HOME_SLOTS * G_COUNT)
+static u32 photo_vi(u32 g, u32 k) { return V_GO + 2u + g * HOME_SLOTS + k; }
+static const struct sl_row *photo_row(struct state *st, u32 k) {
+    const struct fpl_home_group *group = &st->photo[k >= 2u];
+    u32 index = k < 2u ? k : k - 2u;
+    return index < group->count ? group->rows + index : 0;
+}
+""" + photo + """
+static u32 photo_choice(uintptr_t desc, u32 k) {
+    struct state *st = ui_state();
+    if (!st || !st->ui_home || k >= HOME_SLOTS) return 0;
+    const struct sl_row *r = photo_row(st,k);
+    u32 v = fpui_value(desc);
+    if (v != 255u && r) {
+        if (v < home_choices(r)) r->set(r->arg,(int)v);
+        photo_slot(st,k);
+        fpui_set(st->ui_home,photo_vi(G_CHOICE,k),255u);
+    }
+    return 0;
+}
+"""
+    for k in range(6):
+        resident_home += f'static u32 photo_choice{k}(uintptr_t d) {{return photo_choice(d,{k});}}\n'
+    resident_home += 'static void photo_subscribe(const u8 *b) {\n'
+    for k in range(6):
+        resident_home += f'    fpui_watch(b,photo_vi(G_CHOICE,{k}),&photo_choice{k});\n'
+    resident_home += '}\n'
     (output / "fpsup_home_resident.c").write_text(resident_home)
+    group_header = Path(__file__).with_name('home_groups.h').read_bytes()
+    (output / 'home_groups.h').write_bytes(group_header)
     shutdown_path = "fpSup/loader-v4/sloader4_entry.S"
     shutdown_source = upstream.read(shutdown_path)
     startup_assembly = shutdown_source.decode()
@@ -515,6 +563,7 @@ struct sl_svc *fpl_v4_service_init(void *area,u32 bytes,void *heap) {
                                              colshare_path: sha256(colshare_header).hexdigest(),
                                              shutdown_path: sha256(shutdown_source).hexdigest(),
                                              "lut/fpl_v4_adapter.h": sha256(adapter_header).hexdigest(),
+                                             "lut/home_groups.h": sha256(group_header).hexdigest(),
                                              "lut/fpl_v4_lut_pair.inc": sha256(pair).hexdigest()},
                 "mapped_upstream_home": {
                     "output": "fpsup_home_fpl.c",
@@ -524,6 +573,7 @@ struct sl_svc *fpl_v4_service_init(void *area,u32 bytes,void *heap) {
                     "mapped_occurrences": home_changes,
                     "verified_hook_sites": home_hooks,
                     "preserved_upstream_callbacks": True,
+                    "retained_child_row_views": True,
                     "compiled_into_service_object": True,
                     "resident_source": "fpsup_home_resident.c",
                     "resident_sha256": sha256(resident_home.encode()).hexdigest(),
@@ -566,6 +616,7 @@ struct sl_svc *fpl_v4_service_init(void *area,u32 bytes,void *heap) {
                                                    "fpl_v4_load_home", "fpl_v4_install_home_hooks",
                                                    "fpl_v4_publish_home", "fpl_v4_register_shutdown",
                                                    "fpl_v4_prepare_boot", "fpl_v4_finish_boot", "fpl_v4_discard_boot",
+                                                   "fpl_v4_finish_features_boot",
                                                    "fpl_v4_preflight_manager", "fpl_v4_boot_region_ready"],
                 "owner_registration_metadata": ["sup_id", "raw_block", "block_size", "path",
                                                 "filename", "display_name"],

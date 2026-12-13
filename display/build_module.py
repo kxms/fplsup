@@ -32,7 +32,9 @@ MENU_FEATURES = {"FPL_ScreenFlip": 1, "FPL_DisplayTools": 2, "FPL_TapZoom": 4}
 def build(output, compiler="clang", observe_only=False, menu_candidate=None, color_resources=None,
           lut_window_probe=False, upstream_lut=None, lut_from_card=False, icon_state_probe=None,
           bind_icon_variable=False, load_icon_images=False, page_buffer_probe=0, live_pages=None,
-          install_live_pages=False, limit_to_menu=False, hdr_menu_assets=None, hdr_menu_main=None):
+          install_live_pages=False, limit_to_menu=False, hdr_menu_assets=None, hdr_menu_main=None,
+          hybrid_zoom_preview=False, hybrid_zoom_refresh=False, hybrid_zoom_event=False,
+          hybrid_zoom_62k=False, hybrid_zoom_settings=False, hybrid_only=False):
     output = output.resolve()
     if output.exists():
         raise ValueError("Choose a new output directory")
@@ -74,10 +76,24 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
         raise ValueError("The LUT build requires upstream, MAIN, DATA and an embedded recipe when selected")
     if hdr_menu_assets and (not hdr_menu_main or not menu_candidate or observe_only or color_resources):
         raise ValueError("HDR menu data needs a verified MAIN and a regular shared-pool Tools candidate")
+    if hybrid_only and not (hybrid_zoom_settings and hdr_menu_assets):
+        raise ValueError("Hybrid-only display requires the shared photo build")
+    if hybrid_zoom_62k and not hybrid_zoom_event:
+        raise ValueError("The 6.2K hybrid zoom requires native lens events")
+    if hybrid_zoom_settings and not hybrid_zoom_62k:
+        raise ValueError("Configurable zoom requires the matching 6.2K photo build")
+    if hybrid_zoom_preview and (observe_only or (menu_candidate and not hdr_menu_assets)):
+        raise ValueError("The hybrid zoom preview uses the standalone rendering module")
+    if hybrid_zoom_refresh and not hybrid_zoom_preview:
+        raise ValueError("Hybrid zoom refresh requires the hybrid zoom preview")
+    if hybrid_zoom_event and (not hybrid_zoom_preview or hybrid_zoom_refresh):
+        raise ValueError("Lens-event zoom requires the hybrid preview without its refresh task")
     sources = CORE + (("menu_resources.c", "menu_native.c") if menu_candidate else ()) + (
         ("display_slots.c", "display_slots_platform.c")
         if menu_candidate and not observe_only else ()
     ) + ("module.c",)
+    if hybrid_zoom_preview:
+        sources += ("../zoom/hybrid_zoom.c",)
     color_headers = ()
     hdr_menu = None
     if hdr_menu_assets:
@@ -162,7 +178,9 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 menu_mode += menu_flags
                 if hdr_menu:
                     menu_mode += (f"-DFPL_HDR_QUALITY_EDIT_CAPACITY={hdr_menu['sidecar']['edit_count']}",)
-            if hdr_menu and name in {"module.c", "display_slots_platform.c"}:
+            if hybrid_only and name == "module.c":
+                menu_mode += ("-DFPL_DISPLAY_HYBRID_ONLY",)
+            if hdr_menu and not hybrid_only and name in {"module.c", "display_slots_platform.c"}:
                 menu_mode += ("-DFPL_DISPLAY_HDR_QUALITY",)
             if limit_to_menu and name == "menu_resources.c":
                 menu_mode += (f"-DFPL_SELECTED_TOOLS_PAGE_BYTES={page_bytes}u",)
@@ -187,6 +205,16 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 menu_mode += ("-DFPL_LUT_RUNTIME",)
                 if lut_from_card:
                     menu_mode += ("-DFPL_LUT_FROM_CARD",)
+            if hybrid_zoom_preview:
+                mode += ("-DFPL_DISPLAY_HYBRID_ZOOM_PREVIEW",)
+            if hybrid_zoom_refresh:
+                mode += ("-DFPL_DISPLAY_HYBRID_ZOOM_REFRESH",)
+            if hybrid_zoom_event:
+                mode += ("-DFPL_DISPLAY_HYBRID_ZOOM_EVENT",)
+            if hybrid_zoom_62k:
+                mode += ("-DFPL_DISPLAY_HYBRID_ZOOM_62K", "-DFPL_NATIVE_ZOOM_SHARED_API")
+            if hybrid_zoom_settings:
+                mode += ("-DFPL_DISPLAY_HYBRID_ZOOM_SETTINGS",)
             subprocess.run([compiler, *FLAGS, *extra, *mode, "-DFPL_RESIDENT_DISPLAY_HOOKS",
                             *menu_mode, *hdr_flags,
                             *(("-DFPL_DISPLAY_COLOR_RESOURCES", "-I", str(color_resources))
@@ -310,7 +338,9 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     entry = metadata["exports"].get("fpl_plugin_init")
     restart = metadata["exports"].get("fpl_plugin_restart")
     diag = metadata["exports"].get("fpl_plugin_diag")
-    if hdr_menu and b"\\FPLHDR.CFG\0" not in image:
+    if hybrid_only and b"\\FPLHDR.CFG\0" in image:
+        raise ValueError("Unexpected HDR settings worker in hybrid-only display")
+    if hdr_menu and not hybrid_only and b"\\FPLHDR.CFG\0" not in image:
         raise ValueError("HDR display module does not include its SD settings worker")
     if (not image or len(image) % 4 or len(image) > MAX_IMAGE_BYTES or entry is None or
             restart is None or diag is None or entry % 4 or restart % 4 or diag % 4 or
@@ -327,6 +357,12 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
     receipt = {
         "model": "Sigma fp L", "firmware": "3.02", "component": "display-tools-prototype",
         "observe_only": observe_only,
+        "hybrid_zoom_preview": hybrid_zoom_preview,
+        "hybrid_zoom_refresh": hybrid_zoom_refresh,
+        "hybrid_zoom_event": hybrid_zoom_event,
+        "hybrid_zoom_62k": hybrid_zoom_62k,
+        "hybrid_zoom_settings": hybrid_zoom_settings,
+        "hybrid_only": hybrid_only,
         "lut_window_probe": lut_window_probe,
         "icon_state_probe": bool(icon_state_probe),
         "bind_icon_variable": bind_icon_variable,
@@ -352,6 +388,9 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                           for name in (*sources, *lut_build_sources, "build_module.py",
                                        "../usb/resident/fpl-usb-debug/owned_task_api.h",
                                        "../usb/resident/aux/aux_resident_call.h",
+                                       *(("../zoom/hybrid_zoom.h",) if hybrid_zoom_preview else ()),
+                                       *(("../zoom/settings.h",) if hybrid_zoom_preview else ()),
+                                       *(("../zoom/native_still.h",) if hybrid_zoom_62k else ()),
                                        *(("../lut/color_menu_page.h", "../lut/color_menu_lifecycle.h",
                                           "../lut/color_tools_lifecycle.h")
                                          if color_resources else ()),
@@ -363,7 +402,9 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                                          if menu_candidate and not observe_only else ()),
                                        *(("../hdr/capture_modes.h", "../hdr/strength.h") if hdr_menu else ()))},
         "camera_acceptance": "pending",
-        "scope": "Experimental screen flip, desqueeze and tap zoom module; requires optional display resident build",
+        "scope": ("Experimental STILL live view hybrid zoom; requires optional display resident build"
+                  if hybrid_zoom_preview else
+                  "Experimental screen flip, desqueeze and tap zoom module; requires optional display resident build"),
     }
     (output / "build.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return receipt
@@ -375,6 +416,17 @@ def main():
     parser.add_argument("--compiler", default="clang")
     parser.add_argument("--observe-only", action="store_true",
                         help="Record native callbacks without changing the frame or touch state")
+    parser.add_argument("--hybrid-zoom-preview", action="store_true",
+                        help="Test centered, continuous crop for an 18–40mm STILL preview")
+    parser.add_argument("--hybrid-zoom-event", action="store_true",
+                        help="Submit the LCD picture only on native lens zoom notifications")
+    parser.add_argument("--hybrid-zoom-62k", action="store_true",
+                        help="Share the zoom ratio with a matching 6.2K Fine capture module")
+    parser.add_argument("--hybrid-only", action="store_true", help="Keep the native image quality menu")
+    parser.add_argument("--hybrid-zoom-settings", action="store_true",
+                        help="Use persistent fpSup zoom preferences and any reporting zoom lens")
+    parser.add_argument("--hybrid-zoom-refresh", action="store_true",
+                        help="Request native picture refresh when the lens changes")
     parser.add_argument("--menu-candidate", type=Path,
                         help="Embed an offline menu resource candidate (does not install it)")
     parser.add_argument("--limit-to-menu", action="store_true",
@@ -409,7 +461,10 @@ def main():
                         args.upstream_lut or args.upstream_lut_card, bool(args.upstream_lut_card),
                         args.icon_state_probe, args.bind_icon_variable, args.load_icon_images,
                         args.page_buffer_probe, args.live_pages, args.install_live_pages,
-                        args.limit_to_menu, args.hdr_menu_assets, args.hdr_menu_main)
+                        args.limit_to_menu, args.hdr_menu_assets, args.hdr_menu_main,
+                        args.hybrid_zoom_preview or args.hybrid_zoom_62k, args.hybrid_zoom_refresh,
+                        args.hybrid_zoom_event or args.hybrid_zoom_62k, args.hybrid_zoom_62k,
+                        args.hybrid_zoom_settings, args.hybrid_only)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build display module: {exc}\n")
     print("Built display.fpm, SHA-256", receipt["payload_sha256"])

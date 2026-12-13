@@ -9,7 +9,33 @@ void fpl_usb_transport_request_stop(void*p){struct fpl_usb_transport*s=p;atomic_
 int fpl_usb_transport_drained(void*p){struct fpl_usb_transport*s=p;return atomic_load_explicit(&s->stop,memory_order_acquire)&&!s->armed&&s->stage==0;}
 int fpl_usb_window_add(struct fpl_usb_transport*s,uint32_t a,uint32_t n,const void*p){if(!s||!p||!n||n>4096||s->window_count>=4||s->stage||a<0x40000000u||a>0x80000000u-n)return -1;for(unsigned i=0;i<s->window_count;i++){struct fpl_usb_read_window*w=&s->windows[i];if(a<w->base+w->bytes&&w->base<a+n)return -1;}s->windows[s->window_count++]=(struct fpl_usb_read_window){a,n,p};return 0;}
 static int snapshot_read(struct fpl_usb_transport*s,uint32_t a,uint8_t*d,unsigned n){for(unsigned i=0;i<s->window_count;i++){struct fpl_usb_read_window*w=&s->windows[i];if(a>=w->base&&n<=w->bytes&&a-w->base<=w->bytes-n){if(!s->generation)return -1;const uint8_t*p=w->view+(a-w->base);for(unsigned j=0;j<n;j++)d[j]=p[j];return 0;}}return s->io.read(s->io.ctx,a,d,n);}
-static int cancel(struct fpl_usb_transport*s){s->stream_remaining=0;if(!s->armed)return 1;if(!s->io.admitted(s->io.ctx))return 0;if(s->io.cancel(s->io.ctx,s->armed))return 0;s->armed=0;s->stage=0;return 1;}
+/* Run on the sole transport owner, once at observed loss and again at
+   stop if the driver still owned the transfer. Never send on a lost link. */
+static int retire_offline(struct fpl_usb_transport*s){
+ unsigned ep=s->armed;
+ if(!ep)return 1;
+ if(!s->io.retired){s->drain_code=14;return 0;}
+ unsigned stopping=atomic_load_explicit(&s->stop,memory_order_acquire);
+ int reason=s->io.retired(s->io.ctx,ep,s->frame_cpu,stopping);
+ if(reason==16 && stopping && ep==1)s->drain_code=4;
+ else if(reason==3 && ep==1)s->drain_code=3;
+ else if(!reason)s->drain_code=ep;
+ else{s->drain_code=reason>=5&&reason<=15?(unsigned)reason:14;return 0;}
+ s->stream_remaining=0;s->armed=0;s->stage=0;
+ return 1;
+}
+static int cancel(struct fpl_usb_transport*s){
+ s->stream_remaining=0;
+ unsigned ep=s->armed;
+ if(!ep)return 1;
+ if(!s->io.admitted(s->io.ctx)){
+  return retire_offline(s);
+ }else{
+  if(s->io.cancel(s->io.ctx,ep)){s->drain_code=14;return 0;}
+  s->drain_code=15;
+ }
+ s->armed=0;s->stage=0;return 1;
+}
 static void finish_reply(uint8_t*f,unsigned wire,unsigned status,const uint8_t*payload,unsigned n){
  for(unsigned i=0;i<wire-20;i++)f[20+i]=i<n?payload[i]:0;
  wr32(f,0x48535046u);f[4]=wire==1024?2:1;wr16(f+6,0);wr16(f+12,n);wr16(f+14,status);
@@ -69,14 +95,30 @@ static void arm_reply(struct fpl_usb_transport*s){
 }
 int fpl_usb_transport_run_once(void*p){struct fpl_usb_transport*s=p;struct fpl_usb_io*i=&s->io;
  if(atomic_load_explicit(&s->stop,memory_order_acquire)){(void)cancel(s);return 0;}
- if(!i->admitted(i->ctx)){s->link_lost=1;s->holds++;return 0;}
+ if(!i->admitted(i->ctx)){
+  if(!s->link_lost && !s->armed && i->idle_out)(void)i->idle_out(i->ctx,2u,s->frame_cpu);
+  if(!s->link_lost && s->armed)(void)retire_offline(s);
+  s->link_lost=1;s->holds++;return 0;
+ }
  /* Gadget reconstruction can replace/reset TRBs. Never interpret a cleared
     old HWO as a freshly received frame after reconnect. Retain ownership until
     native cancellation is confirmed, then arm a new OUT transaction. */
  if(s->link_lost){if(!cancel(s))return 0;s->stage=0;s->in_slices=0;s->link_lost=0;return 0;}
- if(s->stage==0){for(unsigned j=0;j<1024;j++)s->frame[j]=0;i->sync(i->ctx);s->armed=1;s->stage=1;int e=i->arm(i->ctx,1,s->frame_cpu,1024);if(e){s->last_error=(unsigned)e;s->faults++;s->stage=3;}return 0;}
+ if(i->idle_out && (s->stage==0u || (s->stage==1u && s->armed==1u))){
+  int idle=i->idle_out(i->ctx,s->stage,s->frame_cpu);
+  if(idle==3 && s->stage==1u && s->armed==1u){
+   s->drain_code=3;s->armed=0;s->stage=0;return 0;
+  }
+  if(idle!=0)return 0;
+ }
+ if(s->stage==0){s->drain_code=0;for(unsigned j=0;j<1024;j++)s->frame[j]=0;i->sync(i->ctx);s->armed=1;s->stage=1;int e=i->arm(i->ctx,1,s->frame_cpu,1024);if(e){s->last_error=(unsigned)e;s->faults++;s->stage=3;}return 0;}
  if(s->stage==3){(void)cancel(s);return 0;}
- unsigned ep=s->armed;int completed=i->done(i->ctx,ep);if(completed<0){i->wait(i->ctx,ep,20);if(s->stage==2&&++s->in_slices>=15){s->faults++;s->stage=3;}return 0;}
+ unsigned ep=s->armed;int completed=i->done(i->ctx,ep);if(completed<0){i->wait(i->ctx,ep,20);
+ if(ep==1 && !i->admitted(i->ctx)){
+  (void)retire_offline(s);
+  s->link_lost=1;s->holds++;return 0;
+ }
+ if(s->stage==2&&++s->in_slices>=15){s->faults++;s->stage=3;}return 0;}
  i->sync(i->ctx);s->armed=0;if(s->stage==2){s->replies++;
  if(s->stream_remaining&&completed==1024){stream_reply(s);arm_reply(s);return 0;}
  s->stream_remaining=0;s->stage=0;if(s->stop_after_reply)atomic_store_explicit(&s->stop,1,memory_order_release);return 0;}

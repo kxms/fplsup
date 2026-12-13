@@ -28,7 +28,11 @@ LEGACY_SETTINGS_LOADER_CHECKSUM = 0x6AE0FAD3
 STORE_BOOTSTRAP = 0xC072F700
 STORE_FINISH = 0xC072F080
 STORE_HELPER_BYTES = 0x100
-COMBINED_WARM_ENTRY = 0xC072F000
+# The combined cached loader is 436 bytes. Keep its warm handoff in the
+# same parked span used by the camera-verified standalone Instant package,
+# immediately after the unchanged cached loader and before the LUT arena.
+COMBINED_LOADER_BYTES = 436
+COMBINED_WARM_ENTRY = PARKED_LOADER + COMBINED_LOADER_BYTES
 AUTORUN_TABLE = 0xC2F30F24
 AUTORUN_LINE = 0xC03DA9C0
 AUTORUN_POP = 0xC0420FA8
@@ -39,6 +43,32 @@ def arm_branch(site: int, destination: int, *, link: bool) -> int:
     if (site | destination) & 3 or not -(1 << 25) <= displacement < (1 << 25):
         raise ValueError("ARM branch target is not reachable")
     return (0xEB000000 if link else 0xEA000000) | ((displacement >> 2) & 0xFFFFFF)
+
+
+def verify_combined_handoff(loader: bytes, handoff: bytes) -> None:
+    """Validate the retained code's layout and fresh-result contract, without executing it."""
+    def mov_half(value, *, high):
+        return ((0xE340C000 if high else 0xE300C000) |
+                ((value & 0xF000) << 4) | (value & 0xFFF))
+
+    expected = (
+        0xE92D4013, 0xE1A0400D, 0xE3CDD007,
+        mov_half(PARKED_SOURCE & 0xFFFF, high=False),
+        mov_half(PARKED_SOURCE >> 16, high=True),
+        0xE3A02002, 0xE58C2000, 0xE50C2020,  # source 2, invalidate old init result
+        arm_branch(COMBINED_WARM_ENTRY + 32, PARKED_LOADER, link=True),
+        0xE1A0D004,
+        mov_half(PARKED_RECORD & 0xFFFF, high=False),
+        mov_half(PARKED_RECORD >> 16, high=True),
+        0xE59C2010, 0xE3520001, 0xE8BD4013, 0x03A00000, 0x012FFF1E,
+        arm_branch(COMBINED_WARM_ENTRY + 68, AUTORUN_ENTRY, link=False),
+    )
+    if (len(loader) != COMBINED_LOADER_BYTES or
+            PARKED_LOADER + len(loader) != COMBINED_WARM_ENTRY or
+            COMBINED_WARM_ENTRY + len(handoff) != PARKED_END or
+            len(handoff) != 4 * len(expected) or
+            unpack_from('<18I', handoff) != expected):
+        raise ValueError('Combined handoff does not match the retained fresh-result contract')
 
 
 def verify_parked_profile(firmware: bytes) -> None:
@@ -74,5 +104,5 @@ def verify_settings_profile(firmware: bytes) -> None:
 
 
 def verify_combined_warm_span(firmware: bytes) -> None:
-    if any(firmware[COMBINED_WARM_ENTRY - MAIN_BASE:STORE_FINISH - MAIN_BASE]):
+    if any(firmware[COMBINED_WARM_ENTRY - MAIN_BASE:PARKED_END - MAIN_BASE]):
         raise ValueError("Expected the combined warm handoff span to be empty in stock MAIN")

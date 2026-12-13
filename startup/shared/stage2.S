@@ -789,6 +789,12 @@ lh_record:
     mov     r1, #0
 1:  cmp     r1, r2
     bhs     3f
+#ifdef FPL_PACKAGE_STOCK_BACKUPS
+    /* The packager has verified every admitted firmware section against
+     * the pinned original MAIN image. Retained live RAM may still hold
+     * last boot's instrumentation and is not an original-byte source. */
+    ldr     r3, [r4, r1]
+#else
 #ifdef FPL302_COLD
     bl      fpl_deferred
 #ifdef FPL_PARKED_BOOT
@@ -802,6 +808,7 @@ lh_record:
 #endif
 #else
     ldr     r3, [r0, r1]
+#endif
 #endif
     str     r3, [ip, r1]
     add     r1, r1, #4
@@ -846,6 +853,7 @@ fpl_deferred:
  * Called as vtbl[+0xC](obj, reason), from both lists, so possibly twice:
  * writing an original word back twice is harmless.  Position-independent: no
  * literal pool, every address a movw/movt. */
+
 lh_unhook:
     push    {r4, r5, r6, lr}
     mov     r6, sp

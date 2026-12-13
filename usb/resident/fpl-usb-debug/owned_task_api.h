@@ -2,8 +2,11 @@
 #define FPL_OWNED_TASK_API_H
 #include <stdatomic.h>
 #define FPL_OWNED_TASK_API_MAGIC 0x314b5354u
+#define FPL_OWNED_TASK_ZOOM_62K_MAGIC 0x354b5354u
 #define FPL_OWNED_TASK_HDR_MENU_MAGIC 0x334b5354u
 #define FPL_OWNED_TASK_HDR_STRENGTH_MAGIC 0x344b5354u
+#define FPL_OWNED_TASK_HDR_SETTINGS_MAGIC 0x364b5354u
+#define FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC 0x374b5354u
 #define FPL_RESIDENT_OBSERVER_ABI 3u
 #define FPL_RESIDENT_OBSERVER_ENTRIES 13u
 #define FPL_RESIDENT_OBSERVER_CALLBACKS 13u
@@ -17,6 +20,7 @@
 #define FPL_HDR_MENU_TIMING_WORDS 6u
 
 struct fpl_hdr_shared_selection;
+struct fpl_native_zoom_shared;
 typedef struct {
     struct fpl_hdr_shared_selection *selection;
     const uint8_t *asset;
@@ -26,6 +30,7 @@ typedef struct {
     int (*release_pages)(uint32_t address);
     int (*register_icons)(uint32_t app);
     atomic_uint *strength;
+    atomic_uint *jpeg_quality;
 } FplHdrMenuData;
 
 typedef struct {
@@ -38,5 +43,8 @@ typedef struct {
     const char *display_menu_name;
 #endif
     const FplHdrMenuData *hdr_menu;
+#ifdef FPL_NATIVE_ZOOM_SHARED_API
+    struct fpl_native_zoom_shared *native_zoom;
+#endif
 } FplOwnedTaskApi;
 #endif

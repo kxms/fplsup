@@ -1,5 +1,6 @@
 #include "observer_lifetime.h"
 
+
 _Atomic uint32_t fpl_resident_save_active;
 
 void fpl_resident_observer_open(struct fpl_resident_observer *observer,
@@ -106,8 +107,9 @@ struct fpl_resident_observer fpl_resident_scope = {{FPL_OBSERVER_CLOSED}, 0};
 static void dispatch_four(struct fpl_resident_observer *observer,
                           uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
-    if (!fpl_observer_enter(&observer->lifetime))
+    if (!fpl_observer_enter(&observer->lifetime)) {
         return;
+    }
     void (*callback)(uint32_t,uint32_t,uint32_t,uint32_t) =
         (void (*)(uint32_t,uint32_t,uint32_t,uint32_t))observer->callback;
     if (callback)
@@ -164,10 +166,15 @@ uint64_t fpl_resident_writer_callback(uint32_t a,uint32_t b,uint32_t caller)
 
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
 #include "hdr_geometry_report.h"
-struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_GEOMETRY_OBSERVERS] = {
+struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_RESIDENT_OBSERVERS] = {
     {{FPL_OBSERVER_CLOSED}, 0},
     {{FPL_OBSERVER_CLOSED}, 0},
     {{FPL_OBSERVER_CLOSED}, 0},
+    {{FPL_OBSERVER_CLOSED}, 0},
+    {{FPL_OBSERVER_CLOSED}, 0},
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+    {{FPL_OBSERVER_CLOSED}, 0},
+#endif
 };
 
 void fpl_resident_geometry_begin_callback(uint32_t frame, uint32_t context, uint32_t caller)
@@ -184,4 +191,25 @@ void fpl_resident_geometry_b_callback(uint32_t data, uint32_t bank, uint32_t req
 {
     fpl_resident_observer_dispatch(&fpl_resident_geometry[2], data, bank, request);
 }
+
+void fpl_resident_jpeg_quality_callback(uint32_t object, uint32_t stack)
+{
+    fpl_resident_observer_dispatch(&fpl_resident_geometry[3], object, stack, 0u);
+}
+
+static void dispatch_window(unsigned index, uint32_t object, uint32_t engine, uint32_t strip)
+{
+    fpl_resident_observer_dispatch(&fpl_resident_geometry[index], object, engine, strip);
+}
+void fpl_resident_bayer_window_callback(uint32_t object)
+{
+    dispatch_window(4u, object, 0u, 0u);
+}
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+void fpl_resident_bayer_special_callback(uint32_t object, uint32_t engine, uint32_t strip)
+{
+    dispatch_window(5u, object, engine, strip);
+}
+#endif
+
 #endif

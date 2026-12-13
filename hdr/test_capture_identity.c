@@ -5,7 +5,7 @@
 
 int main(void)
 {
-    /* Frame and main JPEG payload from the archived SDIM4438 write. */
+    /* Frame and main JPEG payload from the same capture. */
     const uint32_t frame = 0xc3522c4cu;
     const uint32_t jpeg = 0x67600680u;
     const uint32_t jpeg_bytes = 4641313u;

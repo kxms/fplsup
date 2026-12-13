@@ -443,15 +443,15 @@ int fpl_v4_boot_region_ready(void)
     return SL_OK;
 }
 
-int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
-                                int with_lut, const struct sl_row *row,
+int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
+                                int with_lut, const struct sl_row *rows, uint32_t row_count,
                                 const void *strings, uint32_t string_bytes)
 {
     struct state *st = (struct state *)svc;
     if (!st || !st->fpl_boot_allocation || !st->ui_home || st->svc.version ||
         !stage || (with_lut && (!stage->allocations[0] || !stage->allocations[1])) ||
-        (!with_lut && (stage->allocations[0] || stage->allocations[1] || !row)) ||
-        (row && (!strings || !string_bytes || string_bytes > 128u)))
+        (!with_lut && (stage->allocations[0] || stage->allocations[1] || !row_count)) ||
+        row_count > SL_PAGE_MAX || (row_count && (!rows || !strings || !string_bytes || string_bytes > 512u)))
         return SL_BADARG;
     /* Admit an empty arena or reuse ours after the upstream journal ran. */
     int result = fpl_v4_boot_region_ready();
@@ -472,18 +472,22 @@ int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *st
     svc->version = SL4_SVC_VERSION;
     if (with_lut)
         result = fpl_v4_apply_lut_pair(svc, stage);
-    if (result == SL_OK && row) {
-        /* The resident owns this built-in row for the lifetime of the home page. */
+    if (result == SL_OK && row_count) {
+        /* The resident owns these built-in rows for the lifetime of the home page. */
         result = svc->borrow(svc, strings, (const u8 *)strings + string_bytes);
         if (result == SL_OK) {
             const u32 previous = st->cur;
             result = fpl_v4_enter_owner(svc, st->ui_sup);
             if (result == SL_OK) {
-                const int index = svc->page_add(svc, row);
+                for (uint32_t i = 0; i < row_count; ++i) {
+                    const int index = svc->page_add(svc, rows + i);
+                    if (index < 0) {
+                        result = index;
+                        break;
+                    }
+                }
                 fpl_v4_leave_owner(svc);
                 st->cur = previous;
-                if (index < 0)
-                    result = index;
             }
         }
     }
@@ -492,6 +496,14 @@ int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *st
     if (result != SL_OK)
         svc->version = 0;
     return result;
+}
+
+int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
+                                int with_lut, const struct sl_row *row,
+                                const void *strings, uint32_t string_bytes)
+{
+    return fpl_v4_finish_features_boot(svc, stage, with_lut, row, row ? 1u : 0u,
+                                       strings, string_bytes);
 }
 
 int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)

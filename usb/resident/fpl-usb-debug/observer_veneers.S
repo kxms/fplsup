@@ -363,4 +363,86 @@ fpl_resident_geometry_b_entry:
     geometry_restore
     ldr pc,=0xc068fd38
 .size fpl_resident_geometry_b_entry,.-fpl_resident_geometry_b_entry
+
+.global fpl_resident_jpeg_quality_entry
+.type fpl_resident_jpeg_quality_entry,%function
+fpl_resident_jpeg_quality_entry:
+    push {r0-r5,r12,lr}
+    mrs r5, apsr
+    mov r0, r4
+    add r1, sp, #32
+    mov r4, sp
+    bic sp, sp, #7
+    bl fpl_resident_jpeg_quality_callback
+    mov sp, r4
+    msr APSR_nzcvq, r5
+    pop {r0-r5,r12,lr}
+    add r1, sp, #8
+    mov r0, r4
+    ldr pc, =0xc042ea54
+.size fpl_resident_jpeg_quality_entry,.-fpl_resident_jpeg_quality_entry
+
+.global fpl_resident_bayer_window_entry
+.type fpl_resident_bayer_window_entry,%function
+fpl_resident_bayer_window_entry:
+    push {r0-r5,r12,lr}
+    mrs r5, apsr
+    mov r0, r4
+    mov r4, sp
+    bic sp, sp, #7
+    bl fpl_resident_bayer_window_callback
+    mov sp, r4
+    msr APSR_nzcvq, r5
+    pop {r0-r5,r12,lr}
+    ldr pc, =fpl_resident_bayer_window_original
+.size fpl_resident_bayer_window_entry,.-fpl_resident_bayer_window_entry
+
+.thumb
+.balign 4
+.global fpl_resident_bayer_window_original
+.type fpl_resident_bayer_window_original,%function
+.thumb_func
+fpl_resident_bayer_window_original:
+    ldrb.w r1, [sp, #3]
+    strb.w r1, [r4, #0x128]
+    ldr.w pc, .Lbayer_window_continue
+    .balign 4
+.Lbayer_window_continue:
+    .word 0xc01a7769
+.size fpl_resident_bayer_window_original,.-fpl_resident_bayer_window_original
+.arm
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+.global fpl_resident_bayer_special_entry
+.type fpl_resident_bayer_special_entry,%function
+fpl_resident_bayer_special_entry:
+    push {r0-r5,r12,lr}
+    mrs r5, apsr
+    /* The original r5 (engine) was saved at sp+20. r7 is its private request. */
+    mov r0, r7
+    ldr r1, [sp, #20]
+    mov r2, r6
+    mov r4, sp
+    bic sp, sp, #7
+    bl fpl_resident_bayer_special_callback
+    mov sp, r4
+    msr APSR_nzcvq, r5
+    pop {r0-r5,r12,lr}
+    ldr pc, =fpl_resident_bayer_special_original
+.size fpl_resident_bayer_special_entry,.-fpl_resident_bayer_special_entry
+.thumb
+.balign 4
+.global fpl_resident_bayer_special_original
+.type fpl_resident_bayer_special_original,%function
+.thumb_func
+fpl_resident_bayer_special_original:
+    ldr.w r1, [r5, #0xf0]
+    ldrh r2, [r5, #2]
+    lsls r0, r6, #2
+    ldr.w pc, .Lbayer_special_continue
+    .balign 4
+.Lbayer_special_continue:
+    .word 0xc01b55c1
+.size fpl_resident_bayer_special_original,.-fpl_resident_bayer_special_original
+.arm
+#endif
 #endif

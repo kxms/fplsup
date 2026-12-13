@@ -28,10 +28,13 @@ def transform(script: str, *, delay_ms: int) -> str:
     handoff = next((i for i, line in enumerate(lines) if handoff_pattern.fullmatch(line)), None)
     if handoff is None or any("0xc042180c" in line.lower() for line in lines):
         raise ValueError("Expected an unmodified fp L cold-loader script")
-    if delay_ms not in (1000, 2000) or lines.count("ctrl sleep 2000") != 1:
-        raise ValueError("Expected one cold-loader delay and a 1000 or 2000 ms setting")
+    if delay_ms not in (0, 1000, 2000) or lines.count("ctrl sleep 2000") != 1:
+        raise ValueError("Expected one cold-loader delay and a 0, 1000 or 2000 ms setting")
 
-    lines[lines.index("ctrl sleep 2000")] = f"ctrl sleep {delay_ms}"
+    if delay_ms:
+        lines[lines.index("ctrl sleep 2000")] = f"ctrl sleep {delay_ms}"
+    else:
+        lines.remove("ctrl sleep 2000")
     patch = f"mem set 0x{site:08X} 0xE320F000"
     restore = f"mem set 0x{site:08X} 0xEB00005D"
     return "\n".join([patch, *lines[:handoff], *([restore] * 3), *lines[handoff:]]) + "\n"

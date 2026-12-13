@@ -71,8 +71,13 @@ int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage);
 int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
                                 int with_lut, const struct sl_row *row,
                                 const void *strings, uint32_t string_bytes);
+int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
+                                int with_lut, const struct sl_row *rows, uint32_t row_count,
+                                const void *strings, uint32_t string_bytes);
 void fpl_v4_discard_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage);
 int fpl_v4_open_row(struct sl_svc *svc, uint32_t index);
+/* Open the native photo settings page. MENU uses its Return transition. */
+int fpl_v4_show_home_group(struct sl_svc *svc, const struct sl_row *rows, uint32_t count);
 void fpl_v4_page_entered(struct sl_svc *svc, uint32_t go_value);
 uint32_t fpl_v4_string_owns(uint32_t reader, uint32_t pointer);
 uint32_t fpl_v4_string_remaining(uint32_t reader, uint32_t pointer);

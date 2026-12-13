@@ -293,41 +293,46 @@ static void save_hdr_preference(struct fpl_display_slots_platform *platform)
     }
 }
 
-static void load_saved_hdr_strength(struct fpl_display_slots_platform *platform)
+static void load_saved_hdr_settings(struct fpl_display_slots_platform *platform)
 {
     uint32_t words[FPL_HDR_STRENGTH_WORDS];
-    if (platform->hdr_strength && platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, false)) {
-        const unsigned saved = fpl_hdr_strength_decode(words);
-        if (saved < FPL_HDR_STRENGTH_COUNT)
-            platform->strength_saved = saved;
-    }
+    unsigned strength, quality;
+    if (platform->hdr_strength && platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, false) &&
+        fpl_hdr_settings_decode(words, &strength, &quality))
+        platform->hdr_settings_saved = strength * FPL_HDR_JPEG_QUALITY_COUNT + quality;
 }
 
-static void save_hdr_strength(struct fpl_display_slots_platform *platform)
+static void save_hdr_settings(struct fpl_display_slots_platform *platform)
 {
     if (!platform->hdr_strength)
         return;
-    const unsigned wanted = atomic_load_explicit(platform->hdr_strength, memory_order_acquire);
-    if (wanted >= FPL_HDR_STRENGTH_COUNT || wanted == platform->strength_saved)
+    const unsigned strength = atomic_load_explicit(platform->hdr_strength, memory_order_acquire);
+    const unsigned quality = platform->hdr_jpeg_quality ?
+        atomic_load_explicit(platform->hdr_jpeg_quality, memory_order_acquire) : FPL_HDR_JPEG_FINE;
+    const unsigned wanted = strength * FPL_HDR_JPEG_QUALITY_COUNT + quality;
+    if (strength >= FPL_HDR_STRENGTH_COUNT || quality >= FPL_HDR_JPEG_QUALITY_COUNT ||
+        wanted == platform->hdr_settings_saved)
         return;
-    if (wanted != platform->strength_last_attempted) {
-        platform->strength_last_attempted = wanted;
-        platform->strength_save_failures = 0u;
+    if (wanted != platform->hdr_settings_last_attempted) {
+        platform->hdr_settings_last_attempted = wanted;
+        platform->hdr_settings_save_failures = 0u;
     }
-    if (platform->strength_save_failures >= FPL_DISPLAY_SAVE_MAX_FAILURES ||
+    if (platform->hdr_settings_save_failures >= FPL_DISPLAY_SAVE_MAX_FAILURES ||
         platform_is_recording(platform))
         return;
 
     uint32_t words[FPL_HDR_STRENGTH_WORDS];
-    fpl_hdr_strength_encode(wanted, words);
+    unsigned read_strength, read_quality;
+    fpl_hdr_settings_encode(strength, quality, words);
     if (platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, true) &&
         platform_cfg_io(FPL_HDR_STRENGTH_PATH, words, false) &&
-        fpl_hdr_strength_decode(words) == wanted) {
-        platform->strength_saved = wanted;
-        platform->strength_save_failures = 0u;
+        fpl_hdr_settings_decode(words, &read_strength, &read_quality) &&
+        read_strength == strength && read_quality == quality) {
+        platform->hdr_settings_saved = wanted;
+        platform->hdr_settings_save_failures = 0u;
     } else {
-        platform->strength_saved = FPL_HDR_STRENGTH_COUNT;
-        ++platform->strength_save_failures;
+        platform->hdr_settings_saved = UINT32_MAX;
+        ++platform->hdr_settings_save_failures;
     }
 }
 #endif
@@ -394,20 +399,20 @@ void fpl_display_slots_task_entry(void *context)
     }
 #ifdef FPL_DISPLAY_HDR_QUALITY
     load_hdr_preference(platform);
-    load_saved_hdr_strength(platform);
+    load_saved_hdr_settings(platform);
 #endif
     (void)fpl_display_slots_load(&platform->slots);
     while (!atomic_load_explicit(platform->stopping, memory_order_acquire)) {
 #ifdef FPL_DISPLAY_HDR_QUALITY
         save_hdr_preference(platform);
-        save_hdr_strength(platform);
+        save_hdr_settings(platform);
 #endif
         fpl_display_slots_poll(&platform->slots);
         (void)((int (*)(uint32_t))(uintptr_t)FPL_TASK_DELAY_FN)(25u);
     }
 #ifdef FPL_DISPLAY_HDR_QUALITY
     save_hdr_preference(platform);
-    save_hdr_strength(platform);
+    save_hdr_settings(platform);
 #endif
     atomic_store_explicit(&platform->task_exited, true, memory_order_release);
     ((void (*)(void))(uintptr_t)FPL_TASK_EXIT_FN)();

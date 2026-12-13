@@ -24,6 +24,15 @@ struct display_entry_report {
 static struct display_entry_report picture_report, touch_report, gui_report;
 _Atomic uint32_t aux_resident_gui_pending;
 
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+static _Atomic uint32_t native_restore_gate_state;
+
+uint32_t aux_resident_native_restore_state(void)
+{
+    return atomic_load_explicit(&native_restore_gate_state, memory_order_acquire);
+}
+#endif
+
 static void record_entry(struct display_entry_report *report)
 {
 #ifdef FPL_OBSERVER_LOCAL_CORE
@@ -82,19 +91,48 @@ uint32_t aux_resident_picture_call(struct aux_resident_gate *gate,
         return 0;
     /* The dispatcher reaches this call after either picture preparation
      * path. r0 is the dispatcher; r1 addresses its local message pointer. */
-    if (call->origin == 0xc02ec378u && call->args[2] == 0) {
+    bool cached_picture = call->origin == 0xc02ec378u;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_BOOT
+    const bool direct_picture = call->origin == 0xc02ec7a0u || call->origin == 0xc02ec8bcu ||
+                                call->origin == 0xc02ec990u;
+    cached_picture |= direct_picture;
+#endif
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+    const bool resume = call->origin == FPL_DISPLAY_NATIVE_RESTORE && call->args[2] == 9u;
+#else
+    const bool resume = false;
+#endif
+    if ((cached_picture && call->args[2] == 0) || resume) {
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+        if (resume)
+            atomic_store_explicit(&native_restore_gate_state, 1u, memory_order_release);
+#endif
         record_entry(&picture_report);
         struct aux_resident_lease lease = {0};
         if (enter_display(gate, &lease, &picture_report)) {
             const uint32_t argument = call->args[1];
             const uint32_t message = picture_span(argument, 4)
                 ? *(const uint32_t *)(uintptr_t)argument : 0;
-            if (picture_span(message, 0xa4)) {
+            /* The frame-replacement route copies a stock type-2 message,
+             * sets its update flags to 2, then substitutes the new source. */
+            if (picture_span(message, resume ? 0xacu : 0xa4u) &&
+                *(const volatile uint32_t *)(uintptr_t)(message + 4u) == 2u &&
+                (!resume ||
+                 (*(const volatile uint32_t *)(uintptr_t)(message + 0xa4u) == 0u &&
+                  *(const volatile uint32_t *)(uintptr_t)(message + 0xa8u) == 2u))) {
                 struct aux_resident_call observed = *call;
                 observed.args[1] = message + 8;
-                observed.phase = 1;
+                observed.phase = resume ? FPL_DISPLAY_RESTORE_PICTURE : FPL_DISPLAY_PICTURE;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+                if (resume)
+                    atomic_store_explicit(&native_restore_gate_state, 3u, memory_order_release);
+#endif
                 (void)invoke_vfp(&lease, &observed);
             } else {
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+                if (resume)
+                    atomic_store_explicit(&native_restore_gate_state, 2u, memory_order_release);
+#endif
                 atomic_store_explicit(&picture_report.state, DISPLAY_INVALID_PICTURE,
                                       memory_order_release);
             }
@@ -140,3 +178,28 @@ uint32_t aux_resident_gui_call(struct aux_resident_gate *gate,
     }
     return 0;
 }
+
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+extern uint32_t aux_resident_lcd_fallback(const struct aux_resident_call *);
+
+uint32_t aux_resident_lcd_call(struct aux_resident_gate *gate,
+                               const struct aux_resident_call *call)
+{
+    if (!call || !picture_span(call->args[0], 0xac))
+        return aux_resident_lcd_fallback(call);
+    struct aux_resident_lease lease = {0};
+    if (!enter_display(gate, &lease, &picture_report))
+        return aux_resident_lcd_fallback(call);
+    struct aux_resident_call observed = *call;
+    observed.phase = FPL_DISPLAY_LCD_BEFORE;
+    const uint32_t observed_before = invoke_vfp(&lease, &observed);
+    const uint32_t result = aux_resident_lcd_fallback(call);
+    if (observed_before) {
+        observed.phase = FPL_DISPLAY_LCD_AFTER;
+        observed.args[1] = result;
+        (void)invoke_vfp(&lease, &observed);
+    }
+    aux_resident_gate_end(&lease);
+    return result;
+}
+#endif

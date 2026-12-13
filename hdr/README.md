@@ -23,7 +23,7 @@ cc -O2 -Wall -Wextra -Ihdr hdr/test_uhdr.c hdr/uhdr_gainmap.c hdr/uhdr_jpeg_enc.
 # Verify ImageIO / CoreImage HDR rendering on macOS
 clang -O2 -fobjc-arc -framework Foundation -framework ImageIO -framework CoreImage -framework CoreGraphics \
   -Ihdr hdr/verify_imageio.m hdr/uhdr_gainmap.c hdr/uhdr_jpeg_enc.c hdr/uhdr_mux.c -lm -o hdr/build/verify_imageio
-./hdr/build/verify_imageio samples/SDIM0072.JPG
+./hdr/build/verify_imageio samples/photo.jpg
 ```
 
 ## Composable Card Build (`compose` / `build_preview.py`)

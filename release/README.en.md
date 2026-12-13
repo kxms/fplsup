@@ -12,9 +12,17 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.
 3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
 
-## Ultra HDR Photos
+## Photo features
 
-Select Ultra HDR Photos in the card composer. In STILL, use 61 MP (9.5K, 3:2) and choose HDR for a JPEG or DNG+H for a JPEG plus a DNG. Both modes follow the camera’s lens correction.
+Choose Ultra HDR, Hybrid Zoom or both. The new photo options include both startup modes and all three display tools. Choose either LUT version and optionally add USB tools.
+
+- Use STILL, 3:2, 9.5K or 6.2K and set the camera’s own crop to 1.00×.
+- In Image Quality select HDR for a JPEG or DNG+H for a JPEG plus a DNG. Under SYSTEM → fpSup → HDR, choose Mild, Bright or Strong and Fine, Normal or Basic.
+- Under SYSTEM → fpSup → Hybrid Zoom (Photo), enable zoom and choose a 2× or 3× limit. You can delay cropping at the wide end and display the combined focal length. If touch focus clears the viewfinder crop, half-press the shutter to restore it.
+
+## Legacy Ultra HDR
+
+Select Ultra HDR alone, then choose Use legacy HDR. In STILL, use 61 MP (9.5K, 3:2) and choose HDR for a JPEG or DNG+H for a JPEG plus a DNG. Both modes follow the camera’s lens correction.
 
 Choose Mild, Bright or Strong under SYSTEM → fpSup → HDR Strength. The default is Mild.
 

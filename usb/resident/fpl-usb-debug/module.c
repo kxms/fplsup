@@ -1,9 +1,18 @@
+#include "boot_admission.h"
 #include "transport.h"
 #include "../fpl-usb-lifecycle/usb_lifecycle.h"
 #include "boot_original.h"
 #include "gui_snapshot.h"
 #include "plugin.h"
 #include "boot_timing.h"
+#include "boot_admission.h"
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+#include "native_still.h"
+struct fpl_native_zoom_shared native_zoom;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+extern uint32_t aux_resident_native_restore_state(void);
+#endif
+#endif
 #ifdef FPL_CONTINUOUS_DEBUG
 #include "test_engine.h"
 static struct fpl_test_engine test_engine;
@@ -26,8 +35,9 @@ static uint32_t ui_diagnostic_snapshot[32];
 extern _Atomic uint32_t fpl_hdr_diag[32] __asm__("fpl_module_diag");
 static uint32_t hdr_diagnostic_snapshot[32];
 #endif
-_Atomic uint32_t fpl_module_diag[32]={0x444d4846u};
+_Atomic uint32_t fpl_module_diag[64]={0x444d4846u};
 static struct fpl_usb_transport transport;
+
 static FplUsbLifecycle life;
 static uint32_t dma_desc[4],upload_desc[4];
 static struct fpl_usb_staging staging;
@@ -70,12 +80,20 @@ static uint32_t event_log[132]={0x31474c55u,1,0,0};
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
 #include "hdr_geometry_report.h"
 static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS +
-                               4u + FPL_HDR_GEOMETRY_REPORT_WORDS];
+                               4u + FPL_HDR_GEOMETRY_REPORT_WORDS
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+                               + 48u
+#endif
+                               ];
 _Static_assert(FPL_HDR_GEOMETRY_WINDOW_OFFSET == (132 + 32 + FPL_HDR_MENU_TIMING_WORDS) * 4u,
                "Unexpected USB geometry window offset");
 #else
 static uint32_t event_snapshot[132 + 32 + FPL_HDR_MENU_TIMING_WORDS];
 #endif
+#elif defined(FPL_RESIDENT_NATIVE_ZOOM_LCD)
+static uint32_t event_snapshot[132 + 32 + 32 + 16];
+#elif defined(FPL_RESIDENT_NATIVE_ZOOM_BOOT)
+static uint32_t event_snapshot[132 + 32 + 32];
 #else
 static uint32_t event_snapshot[132 + 32];
 #endif
@@ -98,7 +116,12 @@ static const char hdr_menu_name[] = "MV_fpL_HDRQuality";
 static struct fpl_hdr_shared_selection hdr_menu_selection;
 #ifdef FPL_RESIDENT_HDR_STRENGTH
 atomic_uint fpl_hdr_strength_selected;
-#define HDR_MENU_ABI FPL_OWNED_TASK_HDR_STRENGTH_MAGIC
+atomic_uint fpl_hdr_jpeg_quality_selected;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+#define HDR_MENU_ABI FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC
+#else
+#define HDR_MENU_ABI FPL_OWNED_TASK_HDR_SETTINGS_MAGIC
+#endif
 #else
 #define HDR_MENU_ABI FPL_OWNED_TASK_HDR_MENU_MAGIC
 #endif
@@ -112,6 +135,7 @@ static FplHdrMenuData hdr_menu_data = {
  .register_icons=hdr_register_icons,
 #ifdef FPL_RESIDENT_HDR_STRENGTH
  .strength=&fpl_hdr_strength_selected,
+ .jpeg_quality=&fpl_hdr_jpeg_quality_selected,
 #endif
 };
 #endif
@@ -124,7 +148,7 @@ static int hdr_register_icons(uint32_t app)
         return ready;
     const uint32_t bytes = (uintptr_t)fpl_card_hdr_icons_end - (uintptr_t)fpl_card_hdr_icons;
     uintptr_t pack = (uintptr_t)fpl_card_hdr_icons;
-    if (pack >= 0x44000000u && pack < 0x48000000u)
+    if (pack >= 0x44000000u && pack < 0x49000000u)
         pack += 0x80000000u;
     if ((pack & 3u) || pack < 0xc4000000u || !bytes || bytes > 32768u ||
         pack > 0xc8000000u - bytes || (app & 3u) || app < 0xc3000000u || app >= 0xc8000000u ||
@@ -151,7 +175,7 @@ static uint32_t hdr_allocate_pages(uint32_t bytes)
 {
  if(hdr_page_address||!bytes||bytes>0x300000u)return 0;
  const uintptr_t address=(uintptr_t)plugin_alloc(0,bytes,hdr_page_descriptor);
- if((address&3u)||address<0x44000000u||address>0x48000000u-bytes){
+ if((address&3u)||address<0x44000000u||address>0x49000000u-bytes){
   hdr_free_page_descriptor();
   return 0;
  }
@@ -459,6 +483,10 @@ static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,ui
  (void)c;
  struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+ a->vtable=FPL_OWNED_TASK_ZOOM_62K_MAGIC;
+ slot->owned_task_api.native_zoom=&native_zoom;
+#endif
 #ifdef FPL_RESIDENT_HDR_MENU
  a->vtable=HDR_MENU_ABI;
  slot->owned_task_api.hdr_menu=&hdr_menu_data;
@@ -603,16 +631,20 @@ static int plugin_read(void*c,uint32_t at,uint8_t*out,unsigned n){(void)c;if(!pl
 #ifdef FPL_RESIDENT_HDR_BOOT
 extern const uint8_t fpl_card_hdr_image[], fpl_card_hdr_image_end[];
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
-extern struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_GEOMETRY_OBSERVERS];
+extern struct fpl_resident_observer fpl_resident_geometry[FPL_HDR_RESIDENT_OBSERVERS];
 extern void fpl_resident_geometry_begin_entry(void), fpl_resident_geometry_a_entry(void),
-            fpl_resident_geometry_b_entry(void);
+            fpl_resident_geometry_b_entry(void), fpl_resident_jpeg_quality_entry(void),
+            fpl_resident_bayer_window_entry(void);
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+extern void fpl_resident_bayer_special_entry(void);
+#endif
 #endif
 
 static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
                                   const uint32_t *callbacks, uint32_t *entries)
 {
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
- if(abi!=FPL_HDR_GEOMETRY_ABI)return 0;
+ if(abi!=FPL_HDR_RESIDENT_ABI)return 0;
 #else
  if(abi!=5u)return 0;
 #endif
@@ -623,7 +655,7 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
     )||!hdr_plugins.used)return 0;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
- const unsigned extra=FPL_HDR_GEOMETRY_OBSERVERS;
+ const unsigned extra=FPL_HDR_RESIDENT_OBSERVERS;
 #else
  const unsigned extra=0;
 #endif
@@ -664,10 +696,14 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
    (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
  entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
- void (*const geometry_entries[FPL_HDR_GEOMETRY_OBSERVERS])(void)={
-  fpl_resident_geometry_begin_entry,fpl_resident_geometry_a_entry,fpl_resident_geometry_b_entry
+ void (*const geometry_entries[FPL_HDR_RESIDENT_OBSERVERS])(void)={
+  fpl_resident_geometry_begin_entry,fpl_resident_geometry_a_entry,fpl_resident_geometry_b_entry,
+  fpl_resident_jpeg_quality_entry, fpl_resident_bayer_window_entry,
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+  fpl_resident_bayer_special_entry,
+#endif
  };
- for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++){
+ for(unsigned i=0;i<FPL_HDR_RESIDENT_OBSERVERS;i++){
   fpl_resident_observer_open(&fpl_resident_geometry[i],
    (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS+1u+i]);
   entries[FPL_RESIDENT_OBSERVER_ENTRIES+1u+i]=(uint32_t)(uintptr_t)geometry_entries[i];
@@ -688,7 +724,7 @@ static int hdr_detach_observers(const FplLoaderApi *api)
   if(!fpl_resident_observer_detach(observer_state[i]))drained=false;
  if(!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
- for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+ for(unsigned i=0;i<FPL_HDR_RESIDENT_OBSERVERS;i++)
   if(!fpl_resident_observer_detach(&fpl_resident_geometry[i]))drained=false;
 #endif
  if(drained){
@@ -710,6 +746,10 @@ static int hdr_plugin_init(void *c, uint32_t entry, FplLoaderApi *a,
  (void)c;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+ a->vtable=FPL_OWNED_TASK_ZOOM_62K_MAGIC;
+ slot->owned_task_api.native_zoom=&native_zoom;
+#endif
 #ifdef FPL_RESIDENT_HDR_MENU
  a->vtable=HDR_MENU_ABI;
  slot->owned_task_api.hdr_menu=&hdr_menu_data;
@@ -738,6 +778,12 @@ static void start_card_hdr(void)
  attempted=true;
  const uint32_t bytes=(uintptr_t)fpl_card_hdr_image_end-(uintptr_t)fpl_card_hdr_image;
  (void)fpl_plugin_load_image(&hdr_plugins,fpl_card_hdr_image,bytes);
+#ifdef FPL_RESIDENT_ZOOM_MENU
+ /* The first display idle can precede capture-module admission. Reuse the
+    native GUI event once so a saved On setting applies without turning the ring. */
+ if(atomic_load_explicit(&native_zoom.armed,memory_order_acquire))
+  atomic_store_explicit(&aux_resident_gui_pending,1u,memory_order_release);
+#endif
 }
 
 static void stop_card_hdr(void)
@@ -752,7 +798,7 @@ static void stop_card_hdr(void)
    (void)atomic_load_explicit(&observer_state[i]->lifetime.state,memory_order_acquire);
   (void)atomic_load_explicit(&fpl_resident_bayer_submit.lifetime.state,memory_order_acquire);
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
-  for(unsigned i=0;i<FPL_HDR_GEOMETRY_OBSERVERS;i++)
+  for(unsigned i=0;i<FPL_HDR_RESIDENT_OBSERVERS;i++)
    (void)atomic_load_explicit(&fpl_resident_geometry[i].lifetime.state,memory_order_acquire);
 #endif
   slot->observer_stop_readback=1;
@@ -763,26 +809,93 @@ static void stop_card_hdr(void)
 }
 #endif
 
-static int service_drained(void*p){uint32_t out[4];fpl_plugin_status(&plugins,out);return fpl_usb_transport_drained(p)&&(!out[0]||out[1]==4)
+static _Atomic unsigned only_display_pending;
+static int service_drained(void*p){
+ uint32_t out[4];fpl_plugin_status(&plugins,out);
+ uint32_t blocked=(!fpl_usb_transport_drained(p))|((out[0]&&out[1]!=4u)<<1);
 #ifdef FPL_RESIDENT_HDR_BOOT
- &&(!hdr_plugins.used||hdr_plugins.slots[hdr_plugins.used-1].state==4)
+ blocked|=(hdr_plugins.used&&hdr_plugins.slots[hdr_plugins.used-1].state!=4u)<<2;
 #endif
 #ifdef FPL_CONTINUOUS_DEBUG
- &&atomic_load(&test_exit)
+ blocked|=(!atomic_load(&test_exit))<<3;
 #endif
- ;}
+ if(atomic_load_explicit(&transport.stop,memory_order_acquire)){
+  atomic_store_explicit(&only_display_pending,blocked==2u,memory_order_release);
+ }
+ return blocked==0u;
+}
 static unsigned patched;
 static const uint32_t sites[]={0xc0d03a24u,0xc003178cu,0xc01e3f84u};
 static const uint32_t originals[]={0x01010603u,0xeb129893u,0x4628d01eu};
 static const uint32_t replacements[]={0xffffff03u,0xe3a00000u,0x4628e01eu};
 static uint32_t word(uint32_t a){return *(volatile uint32_t*)(uintptr_t)a;}
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+/* PowerOffMgr serializes this callback. The short critical sections also keep
+ * stop claims/depth coherent with another native stop requester. No lock is
+ * held while waiting for the ordinary worker/GUI to drain. */
+static _Atomic unsigned early_depth,stop_claimed;
+static uint32_t poff_enter(void){return ((uint32_t(*)(void))0xc000ec14u)();}
+static void poff_leave(uint32_t mask){((void(*)(uint32_t))0xc000ec24u)(mask);}
+static void owned_poweroff_stop(void *ctx){
+ if(ctx!=&life)return;
+ uint32_t mask=poff_enter();const bool first=!atomic_load(&stop_claimed);
+ if(first)atomic_store(&stop_claimed,1u);poff_leave(mask);
+ if(first)fpl_usb_lifecycle_stop(ctx);
+ else {
+  life.ops.request_stop(life.ops.ctx);
+  if(!atomic_load(&early_depth))fpl_usb_lifecycle_resume(&life);
+ }
+}
+static int owned_poweroff_quiesced(void *ctx){
+ return ctx==&life && !atomic_load_explicit(&early_depth,memory_order_acquire) &&
+        fpl_usb_lifecycle_confirm(ctx)==1;
+}
+/* No new task or event: advance close work only on the current original GUI
+ * event that called the shared native display-stop preparation. */
+extern uint32_t fpl_gui_stop_progress_call(uint32_t callback,uint32_t context);
+static int poweroff_owner_step(void *context){
+ if(context!=&transport || !atomic_load_explicit(&early_depth,memory_order_acquire))return 0;
+ const uint32_t implementation=word(0xc3782aecu);
+ if((implementation&3u) || implementation<0xc3000000u || implementation>0xc8000000u-4u)return 0;
+ const uint32_t owner=word(implementation);
+ if(!owner || owner!=((uint32_t(*)(void))0xc0016b0cu)())return 0;
+ if(!plugins.used)return 0;
+ const struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1u];
+ if((slot->state!=2u && slot->state!=3u) || !plugin_span(slot,slot->diag,78u*4u) ||
+    word(slot->diag+59u*4u)!=0x43304451u || word(slot->diag+73u*4u)!=0x35504753u)return 0;
+ atomic_thread_fence(memory_order_acquire);
+ const uint32_t callback=word(slot->diag+72u*4u);
+ if((callback&3u) || !plugin_span(slot,callback,4u) ||
+    !plugin_span(slot,slot->api.stop_ctx,4u) || slot->api.stop_ctx!=slot->diag)return 0;
+ const uint32_t result=fpl_gui_stop_progress_call(callback,slot->api.stop_ctx);
+ if(result==3u && atomic_load_explicit(&only_display_pending,memory_order_acquire) &&
+    atomic_load_explicit(&aux_resident_gui_pending,memory_order_acquire))return 1;
+ return 0;
+}
+void fpl_poweroff_prepare(uint32_t manager){
+ if(manager!=0xc3075684u)return;
+ uint32_t mask=poff_enter();const unsigned depth=atomic_load(&early_depth);
+ atomic_store(&early_depth,depth+1u);poff_leave(mask);
+ poweroff_owner_step(&transport); /* GUI owner may restore before worker STOP */
+ owned_poweroff_stop(&life);
+ mask=poff_enter();atomic_store(&early_depth,atomic_load(&early_depth)-1u);poff_leave(mask);
+}
+#endif
 static uint32_t debug_word(void*c,uint32_t a){(void)c;return word(a);}
 static uint8_t debug_byte(void*c,uint32_t a){(void)c;return *(volatile uint8_t*)(uintptr_t)a;}
 static void publish(void){((void(*)(void))0xc000e91cu)();((void(*)(void))0xc000eabcu)();}
-static int restored(void){
- for(unsigned i=0;i<102;i++)if(word(0xc03fa090u+4*i)!=boot_original[i])return 0;
- for(unsigned i=0;i<20;i++)if(word(0xc03d9bb8u+4*i)!=echo_original[i])return 0;
- return word(0xc0bd2544u)==0xc03d9bb8u;
+static bool restored(void){
+ for(unsigned i=0;i<102;i++){
+  const uint32_t actual=word(0xc03fa090u+4*i);
+  if(actual!=boot_original[i])return false;
+ }
+ for(unsigned i=0;i<20;i++){
+  const uint32_t actual=word(0xc03d9bb8u+4*i);
+  if(actual!=echo_original[i])return false;
+ }
+ const uint32_t actual_slot=word(0xc0bd2544u);
+ if(actual_slot!=0xc03d9bb8u)return false;
+ return true;
 }
 static uint32_t now_ms(void){return ((uint32_t(*)(void))0xc0029320u)()/1000u;}
 static void record_boot_phase(unsigned phase){
@@ -832,6 +945,108 @@ pending_usb[16]=timing_flags;
 #endif
   }
  }
+#if defined(FPL_RESIDENT_NATIVE_ZOOM_BOOT) && !defined(FPL_RESIDENT_HDR_MENU)
+ if(hdr_plugins.used){
+  const struct fpl_plugin_slot *zoom=&hdr_plugins.slots[hdr_plugins.used-1];
+  if((zoom->state==2||zoom->state==3||zoom->state==4)&&plugin_span(zoom,zoom->diag,128u)&&
+     word(zoom->diag+120u)==
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+      FPL_NATIVE_ZOOM_62K_LIVE_DIAG
+#else
+      0x314d5a46u
+#endif
+      ){
+   uint32_t *out=event_snapshot+164u;
+   for(unsigned i=0;i<32u;i++)out[i]=word(zoom->diag+4u*i);
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
+   out[10]=atomic_load_explicit(&native_zoom.capture,memory_order_acquire);
+   out[11]=atomic_load_explicit(&native_zoom.completed,memory_order_acquire);
+   out[25]=atomic_load_explicit(&native_zoom.presented,memory_order_acquire);
+   out[26]=atomic_load_explicit(&native_zoom.resumed,memory_order_acquire);
+   out[27]=atomic_load_explicit(&native_zoom.resumed_origin,memory_order_relaxed);
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
+   out[6]=FPL_NATIVE_ZOOM_RESUME_REPORT;
+   out[7]=atomic_load_explicit(&native_zoom.first_native_resume,memory_order_acquire);
+   out[8]=atomic_load_explicit(&native_zoom.native_resume_count,memory_order_relaxed);
+   out[20]=atomic_load_explicit(&native_zoom.native_resume_result,memory_order_relaxed);
+   out[21]=aux_resident_native_restore_state();
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+   uint32_t *lcd=out+32u;
+   lcd[0]=0x314c5a46u;
+   const uint32_t begin=atomic_load_explicit(&native_zoom.lcd_sequence,memory_order_acquire);
+   lcd[1]=begin;
+   const _Atomic uint32_t *fields[]={
+    &native_zoom.lcd_capture,&native_zoom.lcd_origin,&native_zoom.lcd_before_size,
+    &native_zoom.lcd_before_origin,&native_zoom.lcd_after_size,&native_zoom.lcd_after_origin,
+    &native_zoom.lcd_result,&native_zoom.lcd_return,&native_zoom.lcd_first_capture,
+    &native_zoom.lcd_first_origin,&native_zoom.lcd_first_before,&native_zoom.lcd_first_after};
+   if(!(begin&1u)){
+    for(unsigned i=0;i<12u;i++)lcd[2u+i]=atomic_load_explicit(fields[i],memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    if(begin!=atomic_load_explicit(&native_zoom.lcd_sequence,memory_order_acquire))
+     lcd[1]=1u;
+   }
+#ifdef FPL_RESIDENT_ZOOM_MENU
+   lcd[14]=atomic_load_explicit(&native_zoom.settings,memory_order_acquire);
+   lcd[15]=0x31535a46u; /* FZS1 */
+#endif
+#endif
+#endif
+#endif
+  }
+ }
+#endif
+#if defined(FPL_RESIDENT_NATIVE_ZOOM_62K) && defined(FPL_RESIDENT_HDR_GEOMETRY)
+ if(hdr_plugins.used){
+  const struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
+  if((slot->state==2||slot->state==3||slot->state==4)&&plugin_span(slot,slot->diag,128u)&&
+     word(slot->diag+120u)==0x364d5a46u){
+   uint32_t *out=event_snapshot+FPL_HDR_PHOTO_ZOOM_WINDOW_OFFSET/4u;
+   out[0]=0x444d4846u;out[1]=word(slot->diag+4u);out[2]=word(slot->diag+8u);
+   out[3]=0x31444850u; /* PHD1: live settings and existing stage counters. */
+   out[4]=atomic_load_explicit(&hdr_menu_selection.value,memory_order_acquire);
+   out[5]=atomic_load_explicit(&fpl_hdr_strength_selected,memory_order_acquire);
+   out[9]=atomic_load_explicit(&fpl_hdr_jpeg_quality_selected,memory_order_acquire);
+   out[12]=word(slot->diag+3u*4u);
+   out[13]=word(slot->diag+4u*4u);
+   out[14]=word(slot->diag+5u*4u);
+   out[15]=word(slot->diag+9u*4u);
+   out[17]=word(slot->diag+10u*4u);
+   out[18]=word(slot->diag+11u*4u);
+   out[19]=word(slot->diag+12u*4u);
+   out[22]=word(slot->diag+13u*4u);
+   out[23]=word(slot->diag+14u*4u);
+   out[24]=word(slot->diag+15u*4u);
+   out[6]=FPL_NATIVE_ZOOM_RESUME_REPORT;
+   out[7]=atomic_load_explicit(&native_zoom.first_native_resume,memory_order_acquire);
+   out[8]=atomic_load_explicit(&native_zoom.native_resume_count,memory_order_relaxed);
+   out[10]=atomic_load_explicit(&native_zoom.capture,memory_order_acquire);
+   out[11]=atomic_load_explicit(&native_zoom.completed,memory_order_acquire);
+   out[20]=atomic_load_explicit(&native_zoom.native_resume_result,memory_order_relaxed);
+   out[21]=aux_resident_native_restore_state();
+   out[25]=atomic_load_explicit(&native_zoom.presented,memory_order_acquire);
+   out[26]=atomic_load_explicit(&native_zoom.resumed,memory_order_acquire);
+   out[27]=atomic_load_explicit(&native_zoom.resumed_origin,memory_order_relaxed);
+   out[30]=0x364d5a46u;
+   uint32_t *lcd=out+32u;
+   lcd[0]=0x314c5a46u;
+   const uint32_t begin=atomic_load_explicit(&native_zoom.lcd_sequence,memory_order_acquire);
+   lcd[1]=begin;
+   const _Atomic uint32_t *fields[]={
+    &native_zoom.lcd_capture,&native_zoom.lcd_origin,&native_zoom.lcd_before_size,
+    &native_zoom.lcd_before_origin,&native_zoom.lcd_after_size,&native_zoom.lcd_after_origin,
+    &native_zoom.lcd_result,&native_zoom.lcd_return,&native_zoom.lcd_first_capture,
+    &native_zoom.lcd_first_origin,&native_zoom.lcd_first_before,&native_zoom.lcd_first_after};
+   if(!(begin&1u)){
+    for(unsigned i=0;i<12u;i++)lcd[2u+i]=atomic_load_explicit(fields[i],memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    if(begin!=atomic_load_explicit(&native_zoom.lcd_sequence,memory_order_acquire))lcd[1]=1u;
+   }
+   lcd[14]=atomic_load_explicit(&native_zoom.settings,memory_order_acquire);
+   lcd[15]=0x31535a46u;
+  }
+ }
+#endif
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
  if(hdr_plugins.used){
   const struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
@@ -934,8 +1149,12 @@ static void start_card_display(void)
 #endif
 
 static int once(void *p){
+ static struct fpl_boot_restore_gate restore_gate;
+ /* Skip only boot and UI startup work on STOP. Same owner, cancellation,
+    plugin stop order and all drain predicates as the normal path. */
+ if(atomic_load_explicit(&transport.stop,memory_order_acquire))goto stop_work;
  if(!patched&&!atomic_load(&transport.stop)){
-  if(!restored())return 0;
+  if(!fpl_boot_restore_admit(&restore_gate,restored))return 0;
   record_boot_phase(FPL_BOOT_RESTORED);
 #ifdef FPL_RESIDENT_LUT_BOOT
   if(fpl_lut_boot_request() &&
@@ -972,9 +1191,13 @@ static int once(void *p){
 #ifdef FPL_RESIDENT_HDR_BOOT
  if(patched)start_card_hdr();
 #endif
+#if defined(FPL_RESIDENT_ZOOM_MENU) && !defined(FPL_PHOTO_HDR_ONLY)
+ if(!atomic_load_explicit(&transport.stop,memory_order_acquire))fpl_lut_boot_poll_zoom();
+#endif
 #ifdef FPL_UI_REGISTER_PROBE
  if(patched&&!atomic_load(&transport.stop)){extern void fpl_hdr_retry_install(void);fpl_hdr_retry_install();}
 #endif
+stop_work: ;
  int r=0;if(atomic_load(&transport.stop)){uint32_t out[4];(void)plugin_control(0,16,out);
 #ifdef FPL_RESIDENT_HDR_BOOT
   stop_card_hdr();
@@ -1036,11 +1259,15 @@ int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
 #endif
  plugins.ops=(struct fpl_plugin_ops){0,plugin_alloc,plugin_address,plugin_publish,plugin_init,plugin_stop_call,plugin_quiesce,plugin_restart_config};
  plugins.shutdown_journal=api->journal;
+#ifdef FPL_RESIDENT_ZOOM_MENU
+ atomic_init(&native_zoom.settings,FPL_ZOOM_DEFAULT);
+#endif
 #ifdef FPL_RESIDENT_HDR_MENU
  hdr_menu_data.asset_bytes=(uintptr_t)fpl_card_hdr_menu_asset_end-(uintptr_t)fpl_card_hdr_menu_asset;
  atomic_init(&hdr_menu_selection.value,0);
 #ifdef FPL_RESIDENT_HDR_STRENGTH
  atomic_init(&fpl_hdr_strength_selected,0);
+ atomic_init(&fpl_hdr_jpeg_quality_selected,0);
 #endif
 #endif
 #ifdef FPL_RESIDENT_HDR_BOOT
@@ -1064,6 +1291,12 @@ int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
  atomic_store(&transport.stop,1);
 #endif
 atomic_store(&fpl_module_diag[2],4);return 0;}
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+ life.owner_step=poweroff_owner_step;
+ api->stop_fn=(uint32_t)(uintptr_t)owned_poweroff_stop;
+ api->quiesce_fn=(uint32_t)(uintptr_t)owned_poweroff_quiesced;
+ publish();
+#endif
  atomic_store(&fpl_module_diag[4],(uint32_t)life.task_id);atomic_store(&fpl_module_diag[1],6);return 1;
 }
 

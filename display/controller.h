@@ -23,6 +23,9 @@ enum fpl_display_event {
 
 struct fpl_display_frame {
     uint32_t dispatch, generation;
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_62K
+    uint32_t origin;
+#endif
     uint8_t *descriptor;
     size_t size;
     enum fpl_preview_commit_result result;

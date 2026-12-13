@@ -3,9 +3,95 @@
 #include "fpl_v4_adapter.h"
 #include <stdatomic.h>
 
+/* Keep the shared capture ABI, but register and persist only selected controls. */
+#ifdef FPL_PHOTO_HDR_ONLY
+#undef FPL_RESIDENT_ZOOM_MENU
+#elif defined(FPL_PHOTO_HYBRID_ONLY)
+#undef FPL_RESIDENT_HDR_STRENGTH
+#endif
+
+#if defined(FPL_RESIDENT_ZOOM_MENU) && defined(FPL_RESIDENT_HDR_STRENGTH)
+/* One contiguous borrowed string arena for the shared fpSup page. */
+static const struct {
+    char group_title[2][24];
+    char title[4][24];
+    char off[4], on[3], x2[3], x3[3];
+    char strength_title[sizeof "HDR Strength"];
+    char quality_title[sizeof "HDR JPEG Quality"];
+    char strength[3][sizeof "Bright"];
+    char quality[3][sizeof "Normal"];
+} photo_settings_text = {
+    .group_title = {"HDR", "Hybrid Zoom (Photo)"},
+    .title = {"Hybrid Zoom", "Maximum Zoom", "Effect at Wide Angle", "Focal Length Display"},
+    .off = "Off", .on = "On", .x2 = "2x", .x3 = "3x",
+    .strength_title = "HDR Strength", .quality_title = "HDR JPEG Quality",
+    .strength = {"Mild", "Bright", "Strong"}, .quality = {"Fine", "Normal", "Basic"},
+};
+_Static_assert(sizeof photo_settings_text <= 512u, "Shared fpSup text arena");
+#define zoom_text photo_settings_text
+#define hdr_settings_text photo_settings_text
+#endif
+
+#ifdef FPL_RESIDENT_ZOOM_MENU
+#include "native_still.h"
+#include "settings.h"
+extern struct fpl_native_zoom_shared native_zoom;
+extern _Atomic uint32_t aux_resident_gui_pending;
+static const uint32_t zoom_bits[] = {
+    FPL_ZOOM_ENABLED, FPL_ZOOM_LIMIT_3X, FPL_ZOOM_KEEP_WIDE, FPL_ZOOM_SHOW_COMBINED,
+};
+static int zoom_get(void *arg)
+{
+    const unsigned index = (unsigned)(uintptr_t)arg;
+    if (index >= 4u)
+        return 0;
+    const bool bit = !!(atomic_load_explicit(&native_zoom.settings, memory_order_acquire) & zoom_bits[index]);
+    return index == 2u ? !bit : bit;
+}
+static int zoom_set(void *arg, int value)
+{
+    const unsigned index = (unsigned)(uintptr_t)arg;
+    if (index >= 4u || (unsigned)value > 1u)
+        return SL_BADARG;
+    /* All setters run on the GUI owner. Publish all preferences in one word. */
+    uint32_t settings = atomic_load_explicit(&native_zoom.settings, memory_order_relaxed);
+    const bool bit = index == 2u ? !value : value;
+    settings = (settings & ~zoom_bits[index]) | (bit ? zoom_bits[index] : 0u);
+    atomic_store_explicit(&native_zoom.settings, settings, memory_order_release);
+    atomic_store_explicit(&aux_resident_gui_pending, 1u, memory_order_release);
+    return SL_OK;
+}
+#ifndef FPL_RESIDENT_HDR_STRENGTH
+static const struct {
+    char group_title[2][24];
+    char title[4][24];
+    char off[4], on[3], x2[3], x3[3];
+} zoom_text = {
+    .group_title = {"HDR", "Hybrid Zoom (Photo)"},
+    .title = {"Hybrid Zoom", "Maximum Zoom", "Effect at Wide Angle", "Focal Length Display"},
+    .off = "Off", .on = "On", .x2 = "2x", .x3 = "3x",
+};
+#endif
+static const char *const zoom_on_off[] = {zoom_text.off, zoom_text.on};
+static const char *const zoom_limits[] = {zoom_text.x2, zoom_text.x3};
+static const struct sl_row zoom_rows[] = {
+    {.kind = SL_ROW_LIST, .n_choices = 2, .title = zoom_text.title[0],
+     .get = zoom_get, .set = zoom_set, .choices = zoom_on_off, .arg = (void *)0u},
+    {.kind = SL_ROW_LIST, .n_choices = 2, .title = zoom_text.title[1],
+     .get = zoom_get, .set = zoom_set, .choices = zoom_limits, .arg = (void *)1u},
+    {.kind = SL_ROW_LIST, .n_choices = 2, .title = zoom_text.title[2],
+     .get = zoom_get, .set = zoom_set, .choices = zoom_on_off, .arg = (void *)2u},
+    {.kind = SL_ROW_LIST, .n_choices = 2, .title = zoom_text.title[3],
+     .get = zoom_get, .set = zoom_set, .choices = zoom_on_off, .arg = (void *)3u},
+};
+static unsigned zoom_saved = FPL_ZOOM_DEFAULT, zoom_attempted = UINT32_MAX, zoom_failures;
+static uint32_t zoom_changed_at;
+#endif
+
 #ifdef FPL_RESIDENT_HDR_STRENGTH
 #include "strength.h"
 extern atomic_uint fpl_hdr_strength_selected;
+extern atomic_uint fpl_hdr_jpeg_quality_selected;
 
 static int hdr_strength_get(void *unused)
 {
@@ -22,25 +108,76 @@ static int hdr_strength_set(void *unused, int value)
     return SL_OK;
 }
 
+static int hdr_jpeg_quality_get(void *unused)
+{
+    (void)unused;
+    return (int)atomic_load_explicit(&fpl_hdr_jpeg_quality_selected, memory_order_acquire);
+}
+
+static int hdr_jpeg_quality_set(void *unused, int value)
+{
+    (void)unused;
+    if ((unsigned)value >= FPL_HDR_JPEG_QUALITY_COUNT)
+        return SL_BADARG;
+    atomic_store_explicit(&fpl_hdr_jpeg_quality_selected, (unsigned)value, memory_order_release);
+    return SL_OK;
+}
+
+#ifndef FPL_RESIDENT_ZOOM_MENU
 static const struct {
-    char title[sizeof "HDR Strength"];
-    char label[FPL_HDR_STRENGTH_COUNT][sizeof "Bright"];
-} hdr_strength_text = {
-    .title = "HDR Strength",
-    .label = {"Mild", "Bright", "Strong"},
+    char group_title[2][24];
+    char strength_title[sizeof "HDR Strength"];
+    char quality_title[sizeof "HDR JPEG Quality"];
+    char strength[FPL_HDR_STRENGTH_COUNT][sizeof "Bright"];
+    char quality[FPL_HDR_JPEG_QUALITY_COUNT][sizeof "Normal"];
+} hdr_settings_text = {
+    .group_title = {"HDR", "Hybrid Zoom (Photo)"},
+    .strength_title = "HDR Strength",
+    .quality_title = "HDR JPEG Quality",
+    .strength = {"Mild", "Bright", "Strong"},
+    .quality = {"Fine", "Normal", "Basic"},
 };
+#endif
 static const char *const hdr_strength_labels[FPL_HDR_STRENGTH_COUNT] = {
-    hdr_strength_text.label[0], hdr_strength_text.label[1], hdr_strength_text.label[2],
+    hdr_settings_text.strength[0], hdr_settings_text.strength[1], hdr_settings_text.strength[2],
+};
+static const char *const hdr_quality_labels[FPL_HDR_JPEG_QUALITY_COUNT] = {
+    hdr_settings_text.quality[0], hdr_settings_text.quality[1], hdr_settings_text.quality[2],
 };
 _Static_assert(FPL_HDR_STRENGTH_COUNT == SL_LIST_MAX, "fpSup popup choice count");
+_Static_assert(FPL_HDR_JPEG_QUALITY_COUNT == SL_LIST_MAX, "fpSup popup choice count");
 
-static const struct sl_row hdr_strength_row = {
-    .kind = SL_ROW_LIST,
-    .n_choices = FPL_HDR_STRENGTH_COUNT,
-    .title = hdr_strength_text.title,
-    .get = hdr_strength_get,
-    .set = hdr_strength_set,
-    .choices = hdr_strength_labels,
+static const struct sl_row hdr_settings_rows[] = {
+    {
+        .kind = SL_ROW_LIST,
+        .n_choices = FPL_HDR_STRENGTH_COUNT,
+        .title = hdr_settings_text.strength_title,
+        .get = hdr_strength_get,
+        .set = hdr_strength_set,
+        .choices = hdr_strength_labels,
+    },
+    {
+        .kind = SL_ROW_LIST,
+        .n_choices = FPL_HDR_JPEG_QUALITY_COUNT,
+        .title = hdr_settings_text.quality_title,
+        .get = hdr_jpeg_quality_get,
+        .set = hdr_jpeg_quality_set,
+        .choices = hdr_quality_labels,
+    },
+};
+#endif
+
+#if defined(FPL_RESIDENT_ZOOM_MENU) || defined(FPL_RESIDENT_HDR_STRENGTH)
+static int photo_group_open(void *arg);
+static const struct sl_row photo_settings_rows[] = {
+#ifdef FPL_RESIDENT_HDR_STRENGTH
+    {.kind=SL_ROW_JUMP, .title=hdr_settings_text.group_title[0],
+     .open=photo_group_open, .arg=(void *)1u},
+#endif
+#ifdef FPL_RESIDENT_ZOOM_MENU
+    {.kind=SL_ROW_JUMP, .title=zoom_text.group_title[1],
+     .open=photo_group_open, .arg=(void *)2u},
+#endif
 };
 #endif
 
@@ -62,7 +199,32 @@ enum boot_phase {
 };
 
 static _Atomic uint32_t boot_phase;
+/* Capture the LUT attempt before the display service can make its own attempt.
+ * Do not publish addresses or memory contents. The boot_phase release publishes
+ * the result. Only the failed phase has no ready timestamp. */
+static uint32_t first_gui_failure;
+static inline uint32_t gui_failure_report(uint32_t attempt, uint32_t error)
+{
+    const uint32_t count = attempt < 255u ? attempt : 255u;
+    const uint32_t reason = error < 255u ? error : 255u;
+    return 0x47490000u | (count << 8) | reason;
+}
 static struct sl_svc *service;
+#if defined(FPL_RESIDENT_ZOOM_MENU) || defined(FPL_RESIDENT_HDR_STRENGTH)
+static int photo_group_open(void *arg)
+{
+    switch ((unsigned)(uintptr_t)arg) {
+#ifdef FPL_RESIDENT_HDR_STRENGTH
+    case 1u: return fpl_v4_show_home_group(service, hdr_settings_rows, 2u);
+#endif
+#ifdef FPL_RESIDENT_ZOOM_MENU
+    case 2u: return fpl_v4_show_home_group(service, zoom_rows, 4u);
+#endif
+    default: return SL_BADARG;
+    }
+}
+#endif
+
 static struct fpl_v4_staged_pair staged;
 static uint32_t owner_core;
 static _Atomic int read_result = INT32_MIN, manager_result = INT32_MIN, region_result = INT32_MIN;
@@ -90,7 +252,7 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
     int region = fpl_v4_boot_region_ready();
     atomic_store_explicit(&region_result, region, memory_order_relaxed);
     const int with_lut = fpl_lut_boot_mode != BOOT_HOME_ONLY;
-#ifdef FPL_RESIDENT_HDR_STRENGTH
+#if defined(FPL_RESIDENT_HDR_STRENGTH) || defined(FPL_RESIDENT_ZOOM_MENU)
     int result = with_lut ? fpl_v4_prepare_boot(&service, &staged) :
                             fpl_v4_prepare_home_boot(&service, &staged);
 #else
@@ -107,10 +269,19 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
 #ifdef FPL_RESIDENT_HDR_STRENGTH
     if (result == SL_OK) {
         uint32_t words[FPL_HDR_STRENGTH_WORDS];
-        if (service->file_read(service, FPL_HDR_STRENGTH_PATH, words, sizeof words) == (int)sizeof words) {
-            const unsigned saved = fpl_hdr_strength_decode(words);
-            if (saved < FPL_HDR_STRENGTH_COUNT)
-                atomic_store_explicit(&fpl_hdr_strength_selected, saved, memory_order_release);
+        unsigned strength, quality;
+        if (service->file_read(service, FPL_HDR_STRENGTH_PATH, words, sizeof words) == (int)sizeof words &&
+            fpl_hdr_settings_decode(words, &strength, &quality)) {
+            atomic_store_explicit(&fpl_hdr_strength_selected, strength, memory_order_release);
+            atomic_store_explicit(&fpl_hdr_jpeg_quality_selected, quality, memory_order_release);
+        }
+    }
+#endif
+#ifdef FPL_RESIDENT_ZOOM_MENU
+    if (result == SL_OK) {
+        uint32_t words[FPL_ZOOM_CFG_WORDS], saved;
+        if (fpl_zoom_settings_io(words, false) && fpl_zoom_settings_decode(words, &saved)) {
+            zoom_saved = saved;
         }
     }
 #endif
@@ -123,6 +294,8 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
         return;
     }
     if (!aux_resident_install(journal, FPL_AUX_JOURNAL_BYTES)) {
+        first_gui_failure = gui_failure_report(aux_resident_install_diag[1],
+                                               aux_resident_install_diag[2]);
         fpl_v4_discard_boot(service, &staged);
         service = 0;
         atomic_store_explicit(&boot_phase, BOOT_GUI_INSTALL_FAILED, memory_order_release);
@@ -148,7 +321,8 @@ void fpl_lut_boot_report(uint32_t out[12])
     out[8] = 0x3254554cu;  /* LUT2 extension */
     out[9] = (uint32_t)atomic_load_explicit(&activation_result, memory_order_relaxed);
     out[10] = 0x3354554cu; /* LUT3 extension */
-    out[11] = out[1] == BOOT_ACTIVE ? atomic_load_explicit(&activation_tick, memory_order_relaxed) : 0;
+    out[11] = out[1] == BOOT_ACTIVE ? atomic_load_explicit(&activation_tick, memory_order_relaxed) :
+              out[1] == BOOT_GUI_INSTALL_FAILED ? first_gui_failure : 0;
 }
 
 int fpl_lut_boot_pending(uint32_t core)
@@ -163,8 +337,14 @@ int fpl_lut_boot_active(void)
 
 int fpl_lut_boot_finished(void)
 {
-    return fpl_lut_boot_mode == BOOT_DISABLED ||
-           atomic_load_explicit(&boot_phase, memory_order_acquire) >= BOOT_ACTIVE;
+    /* This predicate gates the two dependent photo features. Do not
+     * initialize against a discarded GUI service after an install failure.
+     * Preserve standalone configurations and successful preflight. */
+    if (fpl_lut_boot_mode == BOOT_DISABLED)
+        return 1;
+    const uint32_t phase = atomic_load_explicit(&boot_phase, memory_order_acquire);
+    return phase == BOOT_ACTIVE ||
+           (fpl_lut_boot_mode == BOOT_PREFLIGHT && phase == BOOT_PREFLIGHT_DONE);
 }
 
 uint32_t fpl_lut_boot_gui(void *context)
@@ -174,10 +354,23 @@ uint32_t fpl_lut_boot_gui(void *context)
         return 0;
     /* The GUI task can reenter its idle callback during a native publication. */
     atomic_store_explicit(&boot_phase, BOOT_APPLYING, memory_order_release);
-#ifdef FPL_RESIDENT_HDR_STRENGTH
-    int result = fpl_v4_finish_feature_boot(service, &staged, fpl_lut_boot_mode != BOOT_HOME_ONLY,
-                                            &hdr_strength_row, &hdr_strength_text,
-                                            sizeof hdr_strength_text);
+#if defined(FPL_RESIDENT_ZOOM_MENU) || defined(FPL_RESIDENT_HDR_STRENGTH)
+#ifdef FPL_RESIDENT_ZOOM_MENU
+    /* The card reader stages the preference only. Publish on the GUI owner
+     * before the first menu getter. Persistence remains inactive until BOOT_ACTIVE. */
+    atomic_store_explicit(&native_zoom.settings, zoom_saved, memory_order_release);
+#endif
+#if defined(FPL_RESIDENT_ZOOM_MENU) && defined(FPL_RESIDENT_HDR_STRENGTH)
+#define PHOTO_TEXT photo_settings_text
+#elif defined(FPL_RESIDENT_ZOOM_MENU)
+#define PHOTO_TEXT zoom_text
+#else
+#define PHOTO_TEXT hdr_settings_text
+#endif
+    int result = fpl_v4_finish_features_boot(service, &staged, fpl_lut_boot_mode != BOOT_HOME_ONLY,
+                        photo_settings_rows, sizeof photo_settings_rows / sizeof photo_settings_rows[0],
+                        &PHOTO_TEXT, sizeof PHOTO_TEXT);
+#undef PHOTO_TEXT
 #else
     int result = fpl_v4_finish_boot(service, &staged);
 #endif
@@ -192,3 +385,36 @@ uint32_t fpl_lut_boot_gui(void *context)
     }
     return 0;
 }
+
+#ifdef FPL_RESIDENT_ZOOM_MENU
+/* Existing settings worker only. Never perform card I/O on the GUI owner. */
+void fpl_lut_boot_poll_zoom(void)
+{
+    if (!fpl_lut_boot_active())
+        return;
+    const unsigned wanted = atomic_load_explicit(&native_zoom.settings, memory_order_acquire);
+    if (!fpl_zoom_settings_valid(wanted) || wanted == zoom_saved)
+        return;
+    const uint32_t now = ((uint32_t (*)(void))0xc0029320u)();
+    if (wanted != zoom_attempted) {
+        zoom_attempted = wanted;
+        zoom_changed_at = now;
+        zoom_failures = 0u;
+    }
+    if (now - zoom_changed_at < 500000u || zoom_failures >= 3u ||
+        atomic_load_explicit(&native_zoom.capture, memory_order_acquire) !=
+        atomic_load_explicit(&native_zoom.completed, memory_order_acquire))
+        return;
+    uint32_t words[FPL_ZOOM_CFG_WORDS], checked;
+    fpl_zoom_settings_encode(wanted, words);
+    if (fpl_zoom_settings_io(words, true) && fpl_zoom_settings_io(words, false) &&
+        fpl_zoom_settings_decode(words, &checked) && checked == wanted) {
+        zoom_saved = wanted;
+        zoom_failures = 0u;
+    } else {
+        zoom_saved = UINT32_MAX;
+        ++zoom_failures;
+        zoom_changed_at = now;
+    }
+}
+#endif

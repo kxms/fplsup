@@ -5,6 +5,7 @@ import argparse
 import json
 from hashlib import sha256
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -77,8 +78,64 @@ def check_no_aeabi_float_or_div(obj_path: Path, nm_bin: str) -> None:
         raise ValueError(f"{obj_path.name} has forbidden undefined helpers: {bad}")
 
 
+def verify_photo_flow_callbacks(plugin_object: Path, objdump: Path, preprocessed: str) -> dict:
+    """Check the real compiled adapters, without executing camera code."""
+    assembly = subprocess.check_output([str(objdump), "-dr", "--triple=armv7-none-eabi",
+                                        "--mcpu=cortex-a7", str(plugin_object)], text=True)
+    expected = {
+        "cb_scope": "fpl_photo_flow_select",
+        "cb_still": "fpl_photo_flow_process",
+        "cb_bayer_submit": "fpl_photo_flow_bayer",
+        "cb_bayer_window": "fpl_photo_flow_resolved",
+        "cb_jpeg_quality": "fpl_photo_flow_quality_verified",
+        "cb_encoder": "fpl_photo_flow_encoded",
+        "original_writer": "fpl_photo_flow_finish",
+    }
+    calls, counts, current = {}, {}, None
+    for line in assembly.splitlines():
+        label = re.match(r"^[0-9a-f]+ <([^>]+)>:$", line)
+        if label:
+            current = label[1]
+            calls[current], counts[current] = [], 0
+        elif current:
+            relocation = re.match(r"\s*[0-9a-f]+:\s+R_ARM_(?:CALL|JUMP24)\s+(\S+)", line)
+            if relocation:
+                calls[current].append(relocation[1])
+            elif re.match(r"\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+\S", line):
+                counts[current] += 1
+    for adapter, pure_state in expected.items():
+        if pure_state not in calls.get(adapter, []):
+            raise ValueError(f"The real {adapter} no longer calls {pure_state}")
+    if "fpl_photo_owner_matches" not in calls.get("cb_encoder", []):
+        raise ValueError("The actual encoder no longer validates the same frame/RAW/registry")
+    if "fpl_photo_processing_identity_matches" not in calls.get("cb_still", []):
+        raise ValueError("The processing task handoff no longer validates the exposure identity")
+    if "fpl_photo_flow_bind_encoder" not in calls.get("cb_encoder", []):
+        raise ValueError("The main JPEG worker must be bound through the photo identity contract")
+    for required in ("fpl_hdr_capture_geometry_special", "fpl_hdr_call_preserving_vfp"):
+        if required not in calls.get("cb_bayer_window", []):
+            raise ValueError(f"The native window adapter no longer calls {required}")
+    hook_body = preprocessed.split("static const struct hook_site HOOK_SITES[] = {", 1)[1].split("};", 1)[0]
+    sites = {int(value, 16) for value in re.findall(r"\{(0x[0-9a-f]+)u,", hook_body)}
+    previous_hdr_sites = {0xc042ea78, 0xc0424768, 0xc04247c8, 0xc04276b0, 0xc0698a68,
+                          0xc04276ec, 0xc039b170, 0xc068fc84, 0xc068fd30, 0xc042ea4c, 0xc01a7760, 0xc01b55b8}
+    if sites != previous_hdr_sites:
+        raise ValueError("Combined capture changed the audited HDR/window observer-site set")
+    return {
+        "real_adapter_to_tested_state": expected,
+        "processing_owner_check": "same frame/RAW/registry/file plan, then bind native processing task",
+        "encoder_owner_check": "fpl_photo_owner_matches (late native manager initialization allowed)",
+        "existing_observer_sites": [hex(site) for site in sorted(sites)],
+        "static_instruction_counts": {name: counts[name] for name in expected},
+        "instruction_count_scope": "function size, not runtime latency or a loop bound",
+        "second_capture_module": False,
+        "arm_or_ram_replay": False,
+    }
+
+
 def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_bin: str,
-                  quality_modes: bool = False, geometry_diagnostic: bool = False) -> dict:
+                  quality_modes: bool = False, geometry_diagnostic: bool = False,
+                  photo_zoom: bool = False) -> dict:
     hdr_dir = Path(__file__).resolve().parent
     obj_dir = out_dir / f"obj_{name}"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -87,9 +144,14 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
 
     # 1. Soft-float hook & runtime sources
     plugin_flags = SOFT_FLAGS + (("-DFPL_HDR_PROBE_ONLY",) if probe_only else ())
+    if photo_zoom:
+        if probe_only or not quality_modes or not geometry_diagnostic:
+            raise ValueError("Photo zoom requires one full HDR quality/geometry owner")
+        plugin_flags += ("-DFPL_HDR_PHOTO_ZOOM", "-DFPL_NATIVE_ZOOM_SHARED_API")
     if quality_modes:
         plugin_flags += ("-DFPL_HDR_QUALITY_MODES", "-DFPL_RESIDENT_DISPLAY_HOOKS")
-        for src in ("capture_modes.c", "capture_identity.c"):
+        for src in ("capture_modes.c", "capture_identity.c", "capture_geometry.c",
+                    *(("photo_capture_plan.c",) if photo_zoom else ())):
             obj = obj_dir / (Path(src).stem + ".o")
             subprocess.run([compiler, *SOFT_FLAGS, "-c", str(hdr_dir / src),
                             "-o", str(obj)], check=True)
@@ -108,6 +170,12 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
     subprocess.run([compiler, *plugin_flags, "-c", str(hdr_dir / "plugin_main.c"),
                     "-o", str(plugin_obj)], check=True)
     check_no_aeabi_float_or_div(plugin_obj, nm_bin)
+    combined_contract = None
+    if photo_zoom:
+        preprocessed = subprocess.check_output(
+            [compiler, *plugin_flags, "-E", "-P", str(hdr_dir / "plugin_main.c")], text=True)
+        combined_contract = verify_photo_flow_callbacks(plugin_obj,
+            Path(nm_bin).with_name("llvm-objdump"), preprocessed)
     objects.append(plugin_obj)
 
     runtime_obj = obj_dir / "runtime.o"
@@ -141,8 +209,10 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
             diag > len(image) - 128):
         raise ValueError(f"Invalid layout for {name}: bytes={len(image)}, entry={entry}, diag={diag}")
 
-    if geometry_diagnostic and image[diag + 128:diag + 136] != b"GEO1\x02\0\0\0":
+    if geometry_diagnostic and image[diag + 128:diag + 136] != b"GEO1\x04\0\0\0":
         raise ValueError("Missing geometry diagnostic header")
+    if photo_zoom and struct.unpack_from("<I", image, diag + 120)[0] != 0x364d5a46:
+        raise ValueError("Missing single-owner photo/HDR diagnostic identity")
     verify_loader_rebase_compat(image, metadata["relocations"])
 
     fixups = b"".join(
@@ -158,7 +228,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
     fpm_path.write_bytes(payload)
     (out_dir / f"{name}.symbols.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
-    return {
+    report = {
         "name": name,
         "fpm": str(fpm_path),
         "image_bytes": len(image),
@@ -169,7 +239,11 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
         "sha256": sha256(payload).hexdigest(),
         "quality_modes": quality_modes,
         "geometry_diagnostic": geometry_diagnostic,
+        "photo_zoom": photo_zoom,
+        **({"combined_capture_contract": combined_contract} if combined_contract else {}),
     }
+    (out_dir / f"{name}.build.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
 
 
 def main() -> None:
@@ -180,15 +254,19 @@ def main() -> None:
     parser.add_argument("--quality-modes", action="store_true",
                         help="Build the full HDR module for a resident with the quality menu binding")
     parser.add_argument("--geometry-diagnostic", action="store_true",
-                        help="Align the 61 MP HDR and DNG+H gain maps and publish a diagnostic report")
+                        help="Align HDR and DNG+H gain maps and report the native JPEG settings")
+    parser.add_argument("--photo-zoom", action="store_true",
+                        help="Combine photo hybrid zoom with HDR in one quality/geometry owner")
     args = parser.parse_args()
     if args.geometry_diagnostic and not args.quality_modes:
         parser.error("--geometry-diagnostic requires --quality-modes")
+    if args.photo_zoom and (not args.quality_modes or not args.geometry_diagnostic):
+        parser.error("--photo-zoom requires --quality-modes --geometry-diagnostic")
 
     args.out.mkdir(parents=True, exist_ok=True)
-    probe = build_variant("fpl_hdr_probe", args.out, True, args.compiler, args.nm)
+    probe = None if args.photo_zoom else build_variant("fpl_hdr_probe", args.out, True, args.compiler, args.nm)
     full = build_variant("fpl_hdr", args.out, False, args.compiler, args.nm,
-                         args.quality_modes, args.geometry_diagnostic)
+                         args.quality_modes, args.geometry_diagnostic, photo_zoom=args.photo_zoom)
     print(json.dumps({"probe": probe, "uhdr": full}, indent=2))
 
 

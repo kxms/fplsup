@@ -64,10 +64,22 @@
             <input type="checkbox" name="flip">
             <span><strong data-text="flip">屏幕镜像／翻转</strong><small data-text="flipDesc">镜像、旋转 180°，或同时应用两种效果。</small></span>
           </label>
-          <label class="option" id="hdr-option" hidden>
-            <input type="checkbox" name="hdr" disabled>
-            <span><strong data-text="hdr">Ultra HDR 照片</strong><small data-text="hdrDesc">支持 61 MP Fine。可只存 HDR JPG，或同时保存 DNG。</small></span>
+        </fieldset>
+        <fieldset class="panel" id="photo-options" hidden>
+          <legend data-text="photo">照片功能</legend>
+          <label class="option">
+            <input type="checkbox" name="hdr">
+            <span><strong data-text="hdr">Ultra HDR</strong><small data-text="hdrDesc"></small></span>
           </label>
+          <label class="option" id="hybrid-option" hidden>
+            <input type="checkbox" name="hybrid">
+            <span><strong data-text="hybrid">混合变焦</strong><small data-text="hybridDesc"></small></span>
+          </label>
+          <label class="option" id="legacy-option" hidden>
+            <input type="checkbox" name="legacy">
+            <span><strong data-text="legacy">使用旧版 HDR</strong><small data-text="legacyDesc"></small></span>
+          </label>
+          <p class="note" id="photo-note" data-text="photoNote" hidden></p>
         </fieldset>
         <label class="option optional-tools panel">
           <input type="checkbox" name="developer">

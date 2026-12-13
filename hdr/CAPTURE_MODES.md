@@ -4,8 +4,8 @@ Use the existing PR #2 gain calculation, JPEG muxer, and JPEG-based image indexi
 
 | Selection | Factory still capture format | Final files |
 | --- | --- | --- |
-| HDR | JPEG Fine with an in-memory sensor source | `SDIMxxxx.JPG` (Ultra HDR) |
-| DNG+H | DNG + JPEG Fine | `SDIMxxxx.JPG` (Ultra HDR), `SDIMxxxx.DNG` (factory RAW) |
+| HDR | JPEG with an in-memory sensor source | `SDIMxxxx.JPG` (Ultra HDR) |
+| DNG+H | DNG + JPEG | `SDIMxxxx.JPG` (Ultra HDR), `SDIMxxxx.DNG` (factory RAW) |
 
 ## Cache and ownership
 
@@ -15,15 +15,13 @@ Reuse the stock in-memory source while the factory image pipeline owns it. Run t
 
 In HDR mode, the selected factory file plan must have no DNG encode or write job. Never encode a temporary DNG and delete it to implement this mode. In HDR + DNG, only the factory DNG is written; the HDR calculation uses the same in-memory inputs as in HDR mode.
 
-## Existing evidence
+## Photo Kit
 
-- The current PR has already delivered an Ultra HDR JPEG together with its original DNG in DNG + JPEG capture. The stored DNG is not an input to its gain calculation.
-- Earlier v188 physical records show that factory JPEG-only capture does allocate a Bayer-sized buffer and frees it before file creation. The verified JPEG-only sample was taken at medium resolution. The DNG + JPEG sample in that run used a full-size RAW buffer and wrote about 68 MB of DNG in 0.87 seconds. This is a single historical write measurement, not a prediction of the savings for the current scene.
-- v189 continued past the lifetime check. `SDIM4440.JPG` was a 4768 × 3168 JPEG-only shot, with a 298 × 198 RAW12 grid captured from memory in 136 ms, with zero DNG reads and 32/32 independent probes matching. That grid and the stock JPEG also produced a decodable Ultra HDR prototype on the host. Final Ultra HDR creation and catalogue visibility were not verified on camera in that experiment.
-- v190 `SDIM4441` compared a cached 59,004-sample RAW14 grid against its saved DNG. All 59,004 samples matched. This established cache fidelity for DNG + JPEG at the sampled positions; it is not the JPEG-only result.
-- `SDIM6382.JPG` establishes that the unmodified PR #2 module can take the 61 MP JPEG Fine path, sample a same-capture RAW12 buffer and write a single Ultra HDR JPEG on camera. USB reported one JPEG writer call and one HDR mux, with a full-frame 9520 × 6328 source and 7,552,512 bytes of grid workspace. SD inspection found no same-stem DNG. ImageIO and Core Image verified a 2384 × 1584 embedded gain image. The sample's gain-map maximum was +1.578 EV. This verifies the single-shot file path; it does not establish equivalence of RAW12 and RAW14 highlight rendering.
+Both modes support 9.5K and 6.2K at 3:2. The HDR menu selects the JPEG preset
+(Fine, Normal or Basic) and strength independently. The capture plan uses the
+same exposure and crop window for RAW sampling and JPEG output.
 
-## Menu integration checks
+## Standalone HDR menu integration
 
 Use the proven JPEG Fine path for HDR and the existing DNG + JPEG path for HDR + DNG. Gate HDR per exposure so that selecting an ordinary factory JPEG format restores ordinary SDR capture. Verify the two file sets, normal playback and the menu switch back. A paired highlight chart still has value if RAW12 quality is in question; no further buffer lifetime probe is needed for basic routing.
 
@@ -80,11 +78,3 @@ Both HDR and DNG+H read the selection at the start of each 61 MP Fine shot.
 The setting is stored on the card independently of the selected image quality.
 The gain map uses the same quantization and filtering for all three choices.
 Scene brightness still limits the gain represented by the map.
-
-## Hardware verification
-
-Use 61 MP (9.5K, 3:2) and JPEG Fine for both HDR selections. Select single HDR from Main, check that QS agrees, and shoot once. Confirm a single Ultra HDR JPEG with a 2384 × 1584 gain map and a same-shot capture quality diagnostic. Select DNG+H from QS, check Main, and shoot once. Confirm the Ultra HDR JPEG and a same-stem factory DNG. With the same card, verify that COLOR opens and the selected LUT remains active.
-
-## JPEG compatibility follow-up
-
-The current HDR capture mode is limited to 61 MP Fine. The remaining resolutions, JPEG quality levels and feature combinations need separate verification. Compare the image and embedded map dimensions at 6.2K and 4.8K before enabling them. Check each file for a decodable gain map, matched highlight geometry and the expected file count. Keep normal camera size and compression controls intact. The 2384 × 1584 requirement applies to 61 MP; the original algorithm derives the grid from the actual image size in other modes.

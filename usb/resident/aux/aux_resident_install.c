@@ -14,10 +14,17 @@ extern struct aux_resident_gate aux_resident_picture_gate,aux_resident_touch_gat
 extern struct aux_resident_gate aux_resident_gui_gate;
 extern void aux_resident_picture_entry(void),aux_resident_touch_entry(void),aux_resident_gui_entry(void);
 #endif
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+extern void aux_resident_lcd_entry(void);
+extern void fpl_early_poweroff_entry(void);
+#endif
 #ifdef FPL_RESIDENT_COLOR_FILE_VIEWS
 extern void fv_entry(void);
 #endif
 enum { INSTALL_SITE_COUNT = 4
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+ + 2
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
  + 1
 #endif
@@ -31,6 +38,9 @@ enum { INSTALL_SITE_COUNT = 4
 volatile uint32_t aux_resident_install_diag[8]={0x31495341u};
 static const uint32_t sites[INSTALL_SITE_COUNT]={
  0xc0189720u,0xc0194c78u,0xc0149550u,0xc01b4f38u,
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+ 0xc00dbcd8u,0xc0023dd8u,
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
  0xc01f570cu,
 #endif
@@ -44,6 +54,9 @@ static const uint32_t sites[INSTALL_SITE_COUNT]={
 static const uint32_t stock[INSTALL_SITE_COUNT][2]={
  {0x4bf0e92du,0x903db0d1u},{0x4ff0e92du,0x4604b0d2u},
  {0x45f0e92du,0x460c4605u},{0x4ff0e92du,0xf64ab0a8u},
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+ {0x4bf0e92du,0x4604b0dau},{0xe92d4030u,0xe1a04000u},
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
  {0xe92d0010u,0xe28d4004u},
 #endif
@@ -56,6 +69,9 @@ static const uint32_t stock[INSTALL_SITE_COUNT][2]={
 };
 static const uint32_t branches[INSTALL_SITE_COUNT]={
  0xf000f8dfu,0xf000f8dfu,0xf000f8dfu,0xf000f8dfu,
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+ 0xf000f8dfu,0xe51ff004u,
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
  0xe51ff004u,
 #endif
@@ -75,23 +91,40 @@ static uint32_t site_bytes(unsigned index)
 #endif
  return 8u;
 }
+/* Only error classification and offsets. No saved instructions or addresses. */
+volatile uint32_t aux_resident_journal_diag[6];
+enum journal_reason {
+ JOURNAL_OK, JOURNAL_SPAN, JOURNAL_HEADER, JOURNAL_EMPTY_LENGTH,
+ JOURNAL_LENGTH_ALIGNMENT, JOURNAL_OVERRUN, JOURNAL_SITE_START,
+ JOURNAL_SITE_LENGTH, JOURNAL_DUPLICATE, JOURNAL_CONTENT_FIRST,
+ JOURNAL_CONTENT_SECOND, JOURNAL_MISSING_SITE, JOURNAL_DISPLAY_RECORD
+};
+static int journal_result(unsigned reason,uint32_t offset,uint32_t bytes,
+                          uint32_t length,unsigned site)
+{
+ aux_resident_journal_diag[1]=offset;
+ aux_resident_journal_diag[2]=bytes;
+ aux_resident_journal_diag[3]=length;
+ aux_resident_journal_diag[4]=site;
+ aux_resident_journal_diag[0]=reason;
+ return reason==JOURNAL_OK;
+}
 static int journal_covers(uint32_t address,uint32_t bytes)
 {
- if((address&3u)||address<0x40000000u||!bytes||bytes>8192u||address>0x80000000u-bytes)return 0;
+ aux_resident_journal_diag[5]=0u;
+ if((address&3u)||address<0x40000000u||!bytes||bytes>8192u||address>0x80000000u-bytes)return journal_result(JOURNAL_SPAN,0,bytes,0,255);
  const uint32_t *p=(const uint32_t *)(uintptr_t)address;uint32_t at=0,found=0;
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
  int trampoline_covered=0;
 #endif
  while(bytes-at>=4u){
   uint32_t dest=p[at/4u];
-  if(!dest)return found==((1u<<INSTALL_SITE_COUNT)-1u)
-#ifdef FPL_RESIDENT_DISPLAY_HOOKS
-                 && trampoline_covered
-#endif
-                 ;
-  if(bytes-at<8u)return 0;
+  if(!dest)break;
+  if(bytes-at<8u)return journal_result(JOURNAL_HEADER,at,bytes,0,255);
   uint32_t n=p[at/4u+1];
-  if(!n||(n&3u)||n>bytes-at-8u)return 0;
+  if(!n)return journal_result(JOURNAL_EMPTY_LENGTH,at,bytes,n,255);
+  if(n&3u)return journal_result(JOURNAL_LENGTH_ALIGNMENT,at,bytes,n,255);
+  if(n>bytes-at-8u)return journal_result(JOURNAL_OVERRUN,at,bytes,n,255);
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
   if(dest==0xc03fa090u&&n==408u&&
      p[at/4u+2u+6u]==0xe5901004u&&p[at/4u+2u+7u]==0xe28d0010u)
@@ -100,23 +133,33 @@ static int journal_covers(uint32_t address,uint32_t bytes)
   for(unsigned i=0;i<INSTALL_SITE_COUNT;i++){
    const uint32_t size=site_bytes(i);
    if((uint64_t)dest+n<=sites[i]||dest>=sites[i]+size)continue;
-   if(dest!=sites[i]||n!=size||(found&(1u<<i))||
-      p[at/4u+2]!=stock[i][0]||(size==8u&&p[at/4u+3]!=stock[i][1]))return 0;
+   if(dest!=sites[i])return journal_result(JOURNAL_SITE_START,at,bytes,n,i);
+   if(n!=size)return journal_result(JOURNAL_SITE_LENGTH,at,bytes,n,i);
+   if(found&(1u<<i))return journal_result(JOURNAL_DUPLICATE,at,bytes,n,i);
+   if(p[at/4u+2]!=stock[i][0]){
+    aux_resident_journal_diag[5]=(p[at/4u+2]==branches[i])?1u:0u;
+    return journal_result(JOURNAL_CONTENT_FIRST,at,bytes,n,i);
+   }
+   if(size==8u&&p[at/4u+3]!=stock[i][1])return journal_result(JOURNAL_CONTENT_SECOND,at,bytes,n,i);
    found|=1u<<i;
   }
   at+=8u+n;
  }
- return found==((1u<<INSTALL_SITE_COUNT)-1u)
+ for(unsigned i=0;i<INSTALL_SITE_COUNT;i++)
+  if(!(found&(1u<<i)))return journal_result(JOURNAL_MISSING_SITE,at,bytes,0,i);
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
-        && trampoline_covered
+ if(!trampoline_covered)return journal_result(JOURNAL_DISPLAY_RECORD,at,bytes,0,255);
 #endif
-        ;
+ return journal_result(JOURNAL_OK,at,bytes,0,255);
 }
 int aux_resident_install(uint32_t journal,uint32_t journal_bytes)
 {
  uint32_t targets[INSTALL_SITE_COUNT]={(uint32_t)(uintptr_t)aux_resident_list_entry,
   (uint32_t)(uintptr_t)aux_resident_hw_entry,(uint32_t)(uintptr_t)aux_resident_converter_entry,
   (uint32_t)(uintptr_t)aux_resident_context_entry,
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+  (uint32_t)(uintptr_t)aux_resident_lcd_entry,(uint32_t)(uintptr_t)fpl_early_poweroff_entry,
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
   (uint32_t)(uintptr_t)aux_resident_wait_entry,
 #endif
@@ -131,6 +174,9 @@ int aux_resident_install(uint32_t journal,uint32_t journal_bytes)
  };
  struct aux_resident_gate *gates[INSTALL_SITE_COUNT]={&aux_resident_list_gate,&aux_resident_hw_gate,
   &aux_resident_converter_gate,&aux_resident_context_gate,
+#ifdef FPL_RESIDENT_NATIVE_ZOOM_LCD
+  &aux_resident_picture_gate,0, /* permanent owner, verified by root quiescence */
+#endif
 #ifdef FPL_RESIDENT_AUX_WAIT_INSTALL
   &aux_resident_wait_gate,
 #endif

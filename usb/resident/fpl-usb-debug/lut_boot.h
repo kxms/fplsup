@@ -12,5 +12,8 @@ int fpl_lut_boot_finished(void);
 int fpl_lut_boot_active(void);
 uint32_t fpl_lut_boot_gui(void *context);
 void fpl_lut_boot_report(uint32_t out[12]);
+#ifdef FPL_RESIDENT_ZOOM_MENU
+void fpl_lut_boot_poll_zoom(void);
+#endif
 
 #endif

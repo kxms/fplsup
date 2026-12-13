@@ -136,7 +136,7 @@ def card_members(build, mode, lut, display_boot, hdr_boot=None, quality=None, ic
     return files
 
 
-def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr_strength_menu=False):
+def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr_strength_menu=False, photo=None):
     if language == "zh":
         text = [
             "# fpLSup",
@@ -150,7 +150,13 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
             text.append("把 .cube 直接放进 SD 卡根目录下的 `fpSup/LUT/`，没有 LUT 文件夹就新建。开机后在「系统 → fpSup → LUT Manager」开启并等待转换，再从 COLOR 选用。包内附带暖黄色测试滤镜 Amber17Unit.cube，输入范围预设为 0–1。")
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
-        if hdr:
+        if photo:
+            text.append("使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。")
+            if photo in ("hdr", "both"):
+                text.append("画质选 HDR 只存 JPG，选 DNG+H 另存 DNG。在「系统 → fpSup → HDR」调节强度和 JPEG 画质。")
+            if photo in ("hybrid", "both"):
+                text.append("在「系统 → fpSup → Hybrid Zoom (Photo)」开启混合变焦，设置 2× 或 3× 上限、广角端保护和焦距显示。")
+        elif hdr:
             text.append("在 STILL 使用 61 MP（9.5K、3:2），从画质菜单选 HDR（只写 JPG）或 DNG+H（另存 DNG）。两种模式都采用原厂畸变对齐。")
         if hdr_strength_menu:
             text.append("在「系统 → fpSup → HDR Strength」选 Mild、Bright 或 Strong，默认 Mild。")
@@ -175,7 +181,13 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
             text.append("Put .cube files directly in `fpSup/LUT/` on the SD card. Create the LUT folder if it is missing. On the camera, enable the file in SYSTEM → fpSup → LUT Manager, wait for conversion, then select the LUT in COLOR. The package includes Amber17Unit.cube, a warm yellow test LUT preset to a 0–1 input range.")
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
-        if hdr:
+        if photo:
+            text.append("Use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.")
+            if photo in ("hdr", "both"):
+                text.append("Choose HDR for a JPEG or DNG+H to also save a DNG. Open SYSTEM → fpSup → HDR for strength and JPEG quality.")
+            if photo in ("hybrid", "both"):
+                text.append("Enable Hybrid Zoom (Photo) under SYSTEM → fpSup for the 2× or 3× limit, wide-angle behavior and focal length display.")
+        elif hdr:
             text.append("In STILL, use 61 MP (9.5K, 3:2) and choose HDR for an Ultra HDR JPEG or DNG+H for the JPEG plus a DNG. Both modes follow the camera’s lens correction.")
         if hdr_strength_menu:
             text.append("Choose Mild, Bright or Strong under SYSTEM → fpSup → HDR Strength. The default is Mild.")
@@ -245,7 +257,7 @@ def compile_card(args, work, mode, lut_profile, features, display, hdr_boot=None
                         hdr_strength_menu=bool(hdr_strength_menu))
 
 
-def package_card(path, card, mode, lut_profile, features, developer, hdr=False, hdr_strength_menu=False):
+def package_card(path, card, mode, lut_profile, features, developer, hdr=False, hdr_strength_menu=False, photo=None):
     files = dict(card)
     if lut_profile != "none":
         files[f"SD/fpSup/LUT/{LUT_EXAMPLE.name}"] = LUT_EXAMPLE.read_bytes()
@@ -256,7 +268,7 @@ def package_card(path, card, mode, lut_profile, features, developer, hdr=False, 
             files[f"Tools/{name}"] = (ROOT / "usb" / name).read_bytes()
     for suffix, language in (("zh-CN", "zh"), ("en", "en")):
         files[f"README.{suffix}.md"] = instructions(
-            mode, lut_profile, features, developer, language, hdr=hdr, hdr_strength_menu=hdr_strength_menu)
+            mode, lut_profile, features, developer, language, hdr=hdr, hdr_strength_menu=hdr_strength_menu, photo=photo)
     write_download(path, files)
 
 
