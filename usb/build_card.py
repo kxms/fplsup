@@ -49,7 +49,8 @@ def assemble(source, defines, compiler):
 
 
 def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hooks=False, file_views=False,
-              *, instant_start=False, settings_fast_start=False, lcd_restore=False, hdr_geometry=False):
+              *, instant_start=False, settings_fast_start=False, lcd_restore=False, hdr_geometry=False,
+              extended_exposure=False):
     combined = instant_start and settings_fast_start
     parked = instant_start or settings_fast_start
     if sha256(firmware).hexdigest() != FPL_HASH:
@@ -70,7 +71,7 @@ def make_card(firmware, owned, shared, compiler, display_hooks=False, color_hook
         return firmware[offset:offset + size]
 
     restore_sites, journal_bytes = restore_profile(display_hooks, color_hooks, file_views, lcd_restore,
-                                                   hdr_geometry=hdr_geometry)
+                                                   hdr_geometry=hdr_geometry, extended_exposure=extended_exposure)
     occupied = []
     for address, size in restore_sites:
         stock(address, size)
@@ -396,7 +397,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                                            bool(fpsup), instant_start=instant_start,
                                            settings_fast_start=settings_fast_start,
                                            lcd_restore=resident.get("native_zoom_lcd", False),
-                                           hdr_geometry=resident.get("hdr_geometry_diagnostic", False))
+                                           hdr_geometry=resident.get("hdr_geometry_diagnostic", False),
+                                           extended_exposure=resident.get("photo_zoom_capture", False))
         files.update(lut_files)
         files.update(home_files)
         for name, data in files.items():

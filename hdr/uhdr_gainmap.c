@@ -1019,12 +1019,9 @@ static const uint8_t UHDR_LOG2_FRAC_Q8[256] = {
 
 static inline int32_t fast_log2_q8(const uint8_t l2_lut[256], uint32_t x)
 {
-    if (x == 0u)
-        return 0;
-    int32_t k = 31 - __builtin_clz(x);
-    uint32_t mant = (k >= 8) ? ((x >> (uint32_t)(k - 8)) & 255u)
-                             : ((x << (uint32_t)(8 - k)) & 255u);
-    return (k << 8) + (int32_t)l2_lut[mant];
+    /* Both gain inputs include the 256 bias, so normalization only shifts right. */
+    unsigned shift = 23u - (unsigned)__builtin_clz(x);
+    return (int32_t)(((shift + 8u) << 8) | l2_lut[(x >> shift) & 255u]);
 }
 
 struct hires_row_cfg {
@@ -1237,13 +1234,9 @@ static inline uint32_t ycbcr_q14_hluma(const uint16_t eotf_q14[256], int32_t y,
     return (218u * luma + 38u * mx) >> 8; /* 0.85 * luma + 0.15 * max in Q14 */
 }
 
-static inline uint8_t hires_eval_bright_px(const uint16_t eotf_q14[256],
-                                           const uint8_t l2_lut[256],
-                                           const uint16_t smooth_q8[48],
-                                           int32_t y, int32_t ro, int32_t go, int32_t bo,
-                                           uint16_t h_raw, uint32_t scale_q16)
+static inline uint8_t gain_from_linear(uint32_t sq, const uint8_t *l2_lut, const uint16_t *smooth_q8,
+                                       uint16_t h_raw, uint32_t scale_q16)
 {
-    uint32_t sq = ycbcr_q14_hluma(eotf_q14, y, ro, go, bo);
     if (sq <= 2949u)
         return 0u;
     uint32_t hq = (uint32_t)(((uint64_t)h_raw * (uint64_t)scale_q16) >> 16);
@@ -1255,8 +1248,22 @@ static inline uint8_t hires_eval_bright_px(const uint16_t eotf_q14[256],
     uint32_t b = (w_ev_q8 + 2u) >> 2;
     return (b > 255u) ? 255u : (uint8_t)b;
 }
+static inline uint8_t hires_eval_bright_px(const uint16_t eotf_q14[256], const uint8_t l2_lut[256],
+                                           const uint16_t smooth_q8[48], int32_t y, int32_t ro,
+                                           int32_t go, int32_t bo, uint16_t h_raw, uint32_t scale_q16)
+{
+    uint32_t sq = ycbcr_q14_hluma(eotf_q14, y, ro, go, bo);
+    return gain_from_linear(sq, l2_lut, smooth_q8, h_raw, scale_q16);
+}
 
 #ifdef __ARM_NEON
+static inline void store_rgb_channel(uint8_t *dst, int16x8_t even, int16x8_t odd, int16x8_t offset)
+{
+    uint8x8x2_t pair;
+    pair.val[0] = vqmovun_s16(vaddq_s16(even, offset));
+    pair.val[1] = vqmovun_s16(vaddq_s16(odd, offset));
+    vst2_u8(dst, pair);
+}
 static inline uint8x16_t neon_quant_u8(uint8x16_t v, uint8x16_t v_cap, uint16x8_t v_mul)
 {
     v = vminq_u8(v, v_cap);
@@ -1310,10 +1317,10 @@ static void hires_horiz_smooth_u8(const uint8_t *src, uint8_t *dst,
     }
 }
 
-static void hires_vert_smooth_u8(const uint8_t *src, uint8_t *dst,
-                                 uint32_t gm_w, uint32_t gm_h)
+static inline void vertical_row(const uint8_t *src, uint8_t *dst, uint32_t gm_w, uint32_t gm_h,
+                                uint32_t y)
 {
-    for (uint32_t y = 0u; y < gm_h; ++y) {
+    {
         const uint8_t *r0 = src + (size_t)(y > 0u ? y - 1u : 0u) * gm_w;
         const uint8_t *r1 = src + (size_t)y * gm_w;
         const uint8_t *r2 = src + (size_t)(y + 1u < gm_h ? y + 1u : gm_h - 1u) * gm_w;
@@ -1328,8 +1335,7 @@ static void hires_vert_smooth_u8(const uint8_t *src, uint8_t *dst,
         }
 #endif
         for (; x < gm_w; ++x) {
-            drow[x] = (uint8_t)(((uint32_t)r0[x] + (uint32_t)r1[x] * 2u +
-                                 (uint32_t)r2[x] + 2u) >> 2);
+            drow[x] = (uint8_t)(((uint32_t)r0[x] + (uint32_t)r1[x] * 2u + (uint32_t)r2[x] + 2u) >> 2);
         }
     }
 }
@@ -1499,36 +1505,43 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
         uint64x2_t d64 = vreinterpretq_u64_u8(dark);
         if ((vgetq_lane_u64(d64, 0) & vgetq_lane_u64(d64, 1)) == ~0ULL) {
             vst1q_u8(ev_u8 + idx, vzero);
-            hist[0] += 16u;
+
             continue;
         }
-        const uint8_t *blk_yuv = yuv_inout + idx * 2u;
-        for (size_t k = 0u; k < 16u; k += 2u) {
-            const uint8_t *p = blk_yuv + k * 2u;
-            int32_t y0 = (int32_t)p[0];
-            int32_t y1 = (int32_t)p[2];
-            int32_t d = (int32_t)p[1] - 128;
-            int32_t e = (int32_t)p[3] - 128;
-            int32_t ro = (359 * e + 128) >> 8;
-            int32_t go = -((88 * d + 183 * e + 128) >> 8);
-            int32_t bo = (454 * d + 128) >> 8;
-            int32_t max_off = ro > go ? ro : go;
-            if (bo > max_off) max_off = bo;
-            if (0 > max_off) max_off = 0;
-
-            uint8_t b0 = (y0 + max_off <= 116)
-                         ? 0u
-                         : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
-                                                y0, ro, go, bo, hdr_u16[idx + k], scale_q16);
-            ev_u8[idx + k] = b0;
-            hist[b0]++;
-
-            uint8_t b1 = (y1 + max_off <= 116)
-                         ? 0u
-                         : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
-                                                y1, ro, go, bo, hdr_u16[idx + k + 1u], scale_q16);
-            ev_u8[idx + k + 1u] = b1;
-            hist[b1]++;
+        int16x8_t d = vreinterpretq_s16_u16(
+            vsubl_u8(vget_low_u8(vuzpq_u8(yuv.val[1], yuv.val[1]).val[0]), vdup_n_u8(128)));
+        int16x8_t e = vreinterpretq_s16_u16(
+            vsubl_u8(vget_low_u8(vuzpq_u8(yuv.val[1], yuv.val[1]).val[1]), vdup_n_u8(128)));
+        uint8_t red[16], green[16], blue[16];
+        uint8x8x2_t yy = vuzp_u8(vget_low_u8(yuv.val[0]), vget_high_u8(yuv.val[0]));
+        int16x8_t y0 = vreinterpretq_s16_u16(vmovl_u8(yy.val[0]));
+        int16x8_t y1 = vreinterpretq_s16_u16(vmovl_u8(yy.val[1]));
+        int16x4_t ul = vget_low_s16(d), uh = vget_high_s16(d);
+        int16x4_t vl = vget_low_s16(e), vh = vget_high_s16(e);
+        int16x8_t ro =
+            vcombine_s16(vrshrn_n_s32(vmull_n_s16(vl, 359), 8), vrshrn_n_s32(vmull_n_s16(vh, 359), 8));
+        int16x8_t go =
+            vnegq_s16(vcombine_s16(vrshrn_n_s32(vmlal_n_s16(vmull_n_s16(ul, 88), vl, 183), 8),
+                                   vrshrn_n_s32(vmlal_n_s16(vmull_n_s16(uh, 88), vh, 183), 8)));
+        int16x8_t bo =
+            vcombine_s16(vrshrn_n_s32(vmull_n_s16(ul, 454), 8), vrshrn_n_s32(vmull_n_s16(uh, 454), 8));
+        store_rgb_channel(red, y0, y1, ro);
+        store_rgb_channel(green, y0, y1, go);
+        store_rgb_channel(blue, y0, y1, bo);
+        for (unsigned k = 0; k < 16; k++) {
+            unsigned r = red[k], g = green[k], b = blue[k];
+            unsigned mx = r > g ? r : g;
+            if (b > mx)
+                mx = b;
+            uint8_t bin = 0;
+            if (mx > 116) {
+                unsigned l = (54u * eotf_q14[r] + 183u * eotf_q14[g] + 19u * eotf_q14[b]) >> 8;
+                unsigned sq = (218u * l + 38u * eotf_q14[mx]) >> 8;
+                bin = gain_from_linear(sq, l2_lut, smooth_q8, hdr_u16[idx + k], scale_q16);
+            }
+            ev_u8[idx + k] = bin;
+            if (bin)
+                hist[bin]++;
         }
     }
 #endif
@@ -1548,7 +1561,7 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
         if (y0 + max_off <= 116 && y1 + max_off <= 116) {
             ev_u8[idx] = 0u;
             ev_u8[idx + 1u] = 0u;
-            hist[0] += 2u;
+
             continue;
         }
 
@@ -1557,14 +1570,14 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
                      : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
                                             y0, ro, go, bo, hdr_u16[idx], scale_q16);
         ev_u8[idx] = b0;
-        hist[b0]++;
+        if(b0)hist[b0]++;
 
         uint8_t b1 = (y1 + max_off <= 116)
                      ? 0u
                      : hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
                                             y1, ro, go, bo, hdr_u16[idx + 1u], scale_q16);
         ev_u8[idx + 1u] = b1;
-        hist[b1]++;
+        if(b1)hist[b1]++;
     }
     if (idx < n) {
         const uint8_t *p = yuv_inout + idx * 2u;
@@ -1576,9 +1589,12 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
         uint8_t b = hires_eval_bright_px(eotf_q14, l2_lut, smooth_q8,
                                          (int32_t)p[0], ro, go, bo, hdr_u16[idx], scale_q16);
         ev_u8[idx] = b;
-        hist[b]++;
+        if(b)hist[b]++;
     }
 
+    // Reconstruct the dominant zero bin without a serial read/modify/write.
+    hist[0]=(uint32_t)n;
+    for(unsigned b=1;b<256;b++)hist[0]-=hist[b];
     /* Pass 3: Adaptive 99.9th-percentile gain_max, fused NEON Q8 quantize,
      * 5x5 binomial smooth (two 3x3 separable passes), and neutral-chroma YUYV422 output. */
     uint32_t target_cnt = (uint32_t)(n - (n / 1000u));
@@ -1601,73 +1617,64 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
     const uint8x16_t v_cap = vdupq_n_u8((uint8_t)m_cap);
     const uint16x8_t v_mul = vdupq_n_u16(q_mul_q8);
 #endif
-    for (uint32_t y = 0u; y < gm_h; ++y) {
-        const uint8_t *src = ev_u8 + (size_t)y * gm_w;
-        uint8_t *dst = tmp_u8 + (size_t)y * gm_w;
-        uint32_t x = 0u;
+    // Reuse a row only after its last consumer. Drain three delayed rows.
+    for (uint32_t y = 0; y < gm_h + 3; y++) {
+        if (y < gm_h) {
+            const uint8_t *src = ev_u8 + (size_t)y * gm_w;
+            uint8_t *dst = tmp_u8 + (size_t)y * gm_w;
+            uint32_t x = 0u;
 #ifdef __ARM_NEON
-        if (gm_w >= 32u) {
-            uint8x16_t cur_q = neon_quant_u8(vld1q_u8(src), v_cap, v_mul);
-            uint8x16_t prev_q = vdupq_lane_u8(vget_low_u8(cur_q), 0);
-            for (; x + 32u <= gm_w; x += 16u) {
-                uint8x16_t next_q = neon_quant_u8(vld1q_u8(src + x + 16u), v_cap, v_mul);
-                uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
-                uint8x16_t right = vextq_u8(cur_q, next_q, 1);
-                vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
-                prev_q = cur_q;
-                cur_q = next_q;
+            if (gm_w >= 32u) {
+                uint8x16_t cur_q = neon_quant_u8(vld1q_u8(src), v_cap, v_mul);
+                uint8x16_t prev_q = vdupq_lane_u8(vget_low_u8(cur_q), 0);
+                for (; x + 32u <= gm_w; x += 16u) {
+                    uint8x16_t next_q = neon_quant_u8(vld1q_u8(src + x + 16u), v_cap, v_mul);
+                    uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
+                    uint8x16_t right = vextq_u8(cur_q, next_q, 1);
+                    vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
+                    prev_q = cur_q;
+                    cur_q = next_q;
+                }
+                if (x + 16u == gm_w) {
+                    uint8x16_t next_q = vdupq_lane_u8(vget_high_u8(cur_q), 7);
+                    uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
+                    uint8x16_t right = vextq_u8(cur_q, next_q, 1);
+                    vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
+                    x += 16u;
+                }
             }
-            if (x + 16u == gm_w) {
-                uint8x16_t next_q = vdupq_lane_u8(vget_high_u8(cur_q), 7);
-                uint8x16_t left = vextq_u8(prev_q, cur_q, 15);
-                uint8x16_t right = vextq_u8(cur_q, next_q, 1);
-                vst1q_u8(dst + x, vrhaddq_u8(vrhaddq_u8(left, right), cur_q));
-                x += 16u;
-            }
-        }
 #endif
-        for (; x < gm_w; ++x) {
-            uint32_t xm = (x > 0u) ? (x - 1u) : 0u;
-            uint32_t xp = (x + 1u < gm_w) ? (x + 1u) : (gm_w - 1u);
-            uint32_t qm = scalar_quant_u8(src[xm], m_cap, q_mul_q8);
-            uint32_t qc = scalar_quant_u8(src[x],  m_cap, q_mul_q8);
-            uint32_t qp = scalar_quant_u8(src[xp], m_cap, q_mul_q8);
-            dst[x] = (uint8_t)((qm + qc * 2u + qp + 2u) >> 2);
+            for (; x < gm_w; ++x) {
+                uint32_t xm = (x > 0u) ? (x - 1u) : 0u;
+                uint32_t xp = (x + 1u < gm_w) ? (x + 1u) : (gm_w - 1u);
+                uint32_t qm = scalar_quant_u8(src[xm], m_cap, q_mul_q8);
+                uint32_t qc = scalar_quant_u8(src[x], m_cap, q_mul_q8);
+                uint32_t qp = scalar_quant_u8(src[xp], m_cap, q_mul_q8);
+                dst[x] = (uint8_t)((qm + qc * 2u + qp + 2u) >> 2);
+            }
         }
+        if (y >= 1 && y <= gm_h)
+            vertical_row(tmp_u8, ev_u8, gm_w, gm_h, y - 1);
+        if (y >= 2 && y <= gm_h + 1) {
+            size_t off = (size_t)(y - 2) * gm_w;
+            hires_horiz_smooth_u8(ev_u8 + off, tmp_u8 + off, gm_w, 1);
+        }
+        if (y >= 3)
+            vertical_row(tmp_u8, ev_u8, gm_w, gm_h, y - 3);
     }
-
-    /* Pass 3b: Vertical [1, 2, 1]/4 smooth (tmp_u8 -> ev_u8) */
-    hires_vert_smooth_u8(tmp_u8, ev_u8, gm_w, gm_h);
-
-    /* Pass 3c: Second horizontal [1, 2, 1]/4 smooth (ev_u8 -> tmp_u8) */
-    hires_horiz_smooth_u8(ev_u8, tmp_u8, gm_w, gm_h);
-
-    /* Pass 3d: Second vertical [1, 2, 1]/4 smooth + neutral-chroma YUYV422 output (tmp_u8 -> yuv_inout) */
-    for (uint32_t y = 0u; y < gm_h; ++y) {
-        const uint8_t *r0 = tmp_u8 + (size_t)(y > 0u ? y - 1u : 0u) * gm_w;
-        const uint8_t *r1 = tmp_u8 + (size_t)y * gm_w;
-        const uint8_t *r2 = tmp_u8 + (size_t)(y + 1u < gm_h ? y + 1u : gm_h - 1u) * gm_w;
-        uint8_t *dst = yuv_inout + (size_t)y * gm_w * 2u;
-        uint32_t x = 0u;
+    size_t pixel = 0;
 #ifdef __ARM_NEON
-        uint8x16_t v128_out = vdupq_n_u8(128u);
-        for (; x + 16u <= gm_w; x += 16u) {
-            uint8x16_t a = vld1q_u8(r0 + x);
-            uint8x16_t b = vld1q_u8(r1 + x);
-            uint8x16_t c = vld1q_u8(r2 + x);
-            uint8x16x2_t out_pair;
-            out_pair.val[0] = vrhaddq_u8(vrhaddq_u8(a, c), b);
-            out_pair.val[1] = v128_out;
-            vst2q_u8(dst + (size_t)x * 2u, out_pair);
-        }
-#endif
-        for (; x < gm_w; ++x) {
-            uint8_t v = (uint8_t)(((uint32_t)r0[x] + (uint32_t)r1[x] * 2u + (uint32_t)r2[x] + 2u) >> 2);
-            dst[x * 2u + 0u] = v;
-            dst[x * 2u + 1u] = 128u;
-        }
+    for (; pixel + 16 <= n; pixel += 16) {
+        uint8x16x2_t yuv;
+        yuv.val[0] = vld1q_u8(ev_u8 + pixel);
+        yuv.val[1] = vdupq_n_u8(128);
+        vst2q_u8(yuv_inout + 2 * pixel, yuv);
     }
-
+#endif
+    for (; pixel < n; pixel++) {
+        yuv_inout[2 * pixel] = ev_u8[pixel];
+        yuv_inout[2 * pixel + 1] = 128;
+    }
     const float scaled_gain = gain_max * strengths[strength].scale;
     float out_max = scaled_gain < apl_cap ? scaled_gain : apl_cap;
     if (out_max < 0.5f)

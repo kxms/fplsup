@@ -113,8 +113,16 @@ LCD_RESTORE_SITE = (0xc00dbcd8, 8)
 EARLY_POFF_SITE = (0xc0023dd8, 8)
 
 
+# Original instruction pairs, bulb timer constant and menu getter for M/B.
+EXPOSURE_RESTORE_SITES = (
+    (0xc031c660, 8), (0xc0214290, 8), (0xc0910c98, 4), (0xc0737658, 4),
+)
+
+
 def restore_profile(display_hooks=False, color_hooks=False, color_file_views=False, lcd_restore=False,
-                    *, hdr_geometry=False):
+                    *, hdr_geometry=False, extended_exposure=False):
+    if extended_exposure and not (display_hooks and hdr_geometry and lcd_restore):
+        raise ValueError("Extended exposure requires the combined photo profile")
     if lcd_restore and not display_hooks:
         raise ValueError("LCD restore requires the display resident")
     if hdr_geometry and not display_hooks:
@@ -131,5 +139,6 @@ def restore_profile(display_hooks=False, color_hooks=False, color_file_views=Fal
     file_sites = (COLOR_FILE_VIEW_SITE,) if color_file_views else ()
     hdr_sites = HDR_GEOMETRY_RESTORE_SITES if hdr_geometry else ()
     sites = (base[:-3] + DISPLAY_RESTORE_SITES + ((LCD_RESTORE_SITE,) if lcd_restore else ()) +
-             color_sites + file_sites + hdr_sites + ((EARLY_POFF_SITE,) if lcd_restore else ()) + base[-3:])
+             color_sites + file_sites + hdr_sites + ((EARLY_POFF_SITE,) if lcd_restore else ()) +
+             (EXPOSURE_RESTORE_SITES if extended_exposure else ()) + base[-3:])
     return sites, 4 + sum(8 + size for _, size in sites)

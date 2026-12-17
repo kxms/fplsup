@@ -1,5 +1,7 @@
 # fpLSup
 
+照片功能包包含实验性长曝光，M 挡与 B 门上限为 500 秒。实际积分时长尚待实机验证。请先用 M 挡、固定 ISO 100、单张 DNG 测试 40 秒，核对拍摄时长和 EXIF。回滚前请把快门调回 30 秒以内。
+
 **[在线卡包组合器](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
 勾选所需功能即可下载可写卡的 ZIP。

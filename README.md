@@ -13,6 +13,7 @@ For **SIGMA fp L firmware 3.02** · [简体中文](release/README.zh-CN.md) · [
 | LUT Manager | 导入、转换和管理 `.cube`，在 COLOR 里选用。新版支持影调、对比度、锐度和饱和度<br>Import, convert and manage `.cube` files. Select a LUT in COLOR. The new LUT version supports tone, contrast, sharpness and saturation adjustments. |
 | [Ultra HDR](hdr/README.md) | 主菜单和 QS 可选 HDR（只存 JPG）或 DNG+H（JPG 和 DNG），支持镜头畸变对齐和画质记忆<br>Choose HDR (JPEG only) or DNG+H (JPEG and DNG) in the main menu or QS. The gain map follows lens distortion correction, and the camera remembers your selection. |
 | HDR 设置 / HDR Settings | Mild、Bright、Strong 三档强度，可选 Fine、Normal、Basic 三档 JPEG 画质<br>Choose Mild, Bright or Strong for HDR strength and Fine, Normal or Basic for JPEG quality. |
+| 长曝光 / Long exposure | 照片卡包实验功能，M 挡与 B 门上限 500 秒，实际曝光时长待实机验证。<br>Experimental 500-second limit in M and Bulb for photo packages. Actual duration needs camera verification. |
 | 混合变焦 / Hybrid Zoom (Photo) | 拧镜头变焦环连续裁切，取景与 JPG 共用倍率。可选 2× 或 3× 上限、广角端保护和等效焦距显示<br>Turn the zoom ring to vary the crop continuously. Live view and JPEG use the same zoom ratio. Choose a 2× or 3× limit, delay cropping at the wide end or display the effective focal length. |
 | 反挤压 / Desqueeze | 取景可选 1.33×、1.6×、2×，保留原始拍摄比例<br>Preview at 1.33×, 1.6× or 2× while keeping the original squeeze in recorded files. |
 | 触屏放大 / Tap Zoom | 单指轻点放大取景画面<br>Tap the screen with one finger to magnify live view. |

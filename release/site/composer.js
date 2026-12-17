@@ -3,7 +3,7 @@
   const labels = {
     zh: {
       photo: "照片功能", hybrid: "混合变焦", hybridDesc: "拧动变焦环连续裁切，取景和 JPG 同步。可选 2× 或 3× 上限。",
-      photoNote: "照片功能包含两种启动方式，请保留一种 LUT。取景工具可自由选择。",
+      photoNote: "照片功能包含两种启动方式，请保留一种 LUT。取景工具可自由选择。包含实验性 M 挡和 B 门 500 秒上限。",
       photoHelp: "使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。",
       hdrSetup: "在画质菜单选 HDR 或 DNG+H，在「系统 → fpSup → HDR」调节强度和画质。",
       hybridSetup: "在「系统 → fpSup → Hybrid Zoom (Photo)」开启混合变焦，设置广角端保护和焦距显示。",
@@ -33,7 +33,7 @@
     },
     en: {
       photo: "Photo features", hybrid: "Hybrid Zoom", hybridDesc: "Turn the zoom ring for matching live view and JPEG framing. Choose a 2× or 3× limit.",
-      photoNote: "Photo features include both startup modes and require one LUT version. Display tools are optional.",
+      photoNote: "Photo features include both startup modes and require one LUT version. Display tools are optional. Includes the experimental 500-second limit for M and Bulb.",
       photoHelp: "Use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.",
       hdrSetup: "Select HDR or DNG+H in Image Quality and adjust strength and quality under SYSTEM → fpSup → HDR.",
       hybridSetup: "Enable Hybrid Zoom (Photo) under SYSTEM → fpSup and choose wide-angle behavior and focal length display.",

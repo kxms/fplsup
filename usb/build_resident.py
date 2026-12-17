@@ -333,7 +333,7 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
                                       not hdr_menu_icons.startswith(b"NBR\0\x01\x05")):
         raise ValueError("Invalid HDR image pack")
     _, profile_journal = restore_profile(display_hooks, color_hooks, bool(file_views), native_zoom_lcd,
-                                         hdr_geometry=hdr_geometry)
+                                         hdr_geometry=hdr_geometry, extended_exposure=photo_zoom)
     output = output.resolve()
     if output.exists():
         raise ValueError("Choose a new output directory")

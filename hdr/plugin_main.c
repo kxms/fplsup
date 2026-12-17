@@ -28,6 +28,9 @@ extern uint64_t fpl_hdr_writer_original(uint32_t save_obj, uint32_t arg1);
 #include "../usb/resident/fpl-usb-debug/hdr_geometry_report.h"
 #include "../display/hdr_quality_profile.h"
 #include "geometry_alignment.h"
+#include "geometry_control.h"
+#include "fused_bayer.h"
+static bool g_fused_grid;
 #include "capture_geometry.h"
 static struct fpl_hdr_capture_geometry g_source_geometry;
 static bool g_bayer_pending;
@@ -703,6 +706,14 @@ static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
         return false;
     }
 
+    if (g_fused_grid) {
+        if (mw != 2384u || mh != 1584u || w != 9520u || h != 6328u)
+            return false;
+        report->alignment_status = FPL_HDR_ALIGNMENT_APPLIED;
+        report->alignment_us = 0; /* Included in the Bayer stage. */
+        return true;
+    }
+
     uint32_t start = fw_micros();
     fw_dcache_clean_inv();
     report->alignment_status = fpl_hdr_call_preserving_vfp(to_cached_fn(geometry_align_grid), report);
@@ -971,7 +982,23 @@ static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
     g_bayer_job.oy = geometry.source_y;
     const uint32_t started = fw_micros();
     fw_dcache_clean_inv();
-    if (fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &g_bayer_job))
+    /* Sample the distortion-corrected grid while the native RAW is owned.
+     * Other frame sizes and unsupported profiles keep the two-pass path. */
+    const struct hires_bayer_job *j = &g_bayer_job;
+    const struct fpl_hdr_geometry_report *r = &g_geometry_shot;
+    g_fused_grid = false;
+    if (r->frame == g_shot_frame && r->sequence[FPL_GEOMETRY_A] && r->sequence[FPL_GEOMETRY_B] &&
+        r->bank[0] == STILL_ISP_BANK && r->bank[1] == STILL_ISP_BANK &&
+        fpl_hdr_decode_forward_control(r->table_a[0], NULL) &&
+        fpl_hdr_capture_geometry_valid(&geometry) && j->gm_w == 2384u && j->gm_h == 1584u &&
+        j->raw_w == 9536u && j->raw_h == 6344u && g_full_w == 9520u && g_full_h == 6328u &&
+        g_work_buf && g_work_bytes >= 2384u * 1584u * 2u) {
+        struct fused_args args = {j->raw, j->hdr_u16, r->table_b, j->raw_fmt,
+                                  j->gm_w, j->gm_h, j->raw_w, j->raw_h,
+                                  j->out_w, j->out_h, j->ox, j->oy};
+        g_fused_grid = fpl_hdr_call_preserving_vfp(to_cached_fn(hdr_fused), &args) != 0;
+    }
+    if (g_fused_grid || fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &g_bayer_job))
         g_geometry_shot.source_read = 2u;
     g_hdr_us = fw_micros() - started;
     fpl_plugin_diag[24] = g_hdr_us;

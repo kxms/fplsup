@@ -1219,6 +1219,10 @@ stop_work: ;
  if(service_drained(p))atomic_store(&life.stop,1);
  return r;
 }
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+#include "exposure_500.h"
+#endif
+
 /* Retain allocations through OS reset. No GUI, photo, settings or file IO. */
 int fpl_module_init(FplLoaderApi *api,void *base,uint32_t bytes,uint32_t *desc){
  (void)desc;atomic_store(&fpl_module_diag[1],1);
@@ -1296,6 +1300,9 @@ atomic_store(&fpl_module_diag[2],4);return 0;}
  api->stop_fn=(uint32_t)(uintptr_t)owned_poweroff_stop;
  api->quiesce_fn=(uint32_t)(uintptr_t)owned_poweroff_quiesced;
  publish();
+#endif
+#ifdef FPL_RESIDENT_PHOTO_ZOOM
+ install_exposure_limits();
 #endif
  atomic_store(&fpl_module_diag[4],(uint32_t)life.task_id);atomic_store(&fpl_module_diag[1],6);return 1;
 }

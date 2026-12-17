@@ -1,5 +1,7 @@
 # fpLSup
 
+Photo packages include an experimental 500-second limit for manual stills and Bulb. Actual integration time needs camera verification. Start with a single 40-second DNG in M at ISO 100 and check elapsed time and EXIF. Set the shutter to 30 seconds or less before rollback.
+
 **[在线卡包组合器 / Online card composer](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
 
 Choose your tools to download a ready-to-copy SD card ZIP.

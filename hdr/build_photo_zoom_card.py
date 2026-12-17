@@ -37,7 +37,7 @@ def build(main, services, home_card, tools, menu, icons, output, features='both'
     receipt = json.loads((card / 'card-build.json').read_text())
     component = json.loads((card / 'component.json').read_text())
     resident = json.loads((card / 'resident-build/build.json').read_text())
-    if receipt['startup_variant'] != 'combined' or receipt['layout']['journal_bytes'] != 1576:
+    if receipt['startup_variant'] != 'combined' or receipt['layout']['journal_bytes'] != 1632:
         raise ValueError('Both starts and all existing HDR/LCD restore entries are required')
     if not all(resident.get(key) for key in
                ('photo_zoom_capture', 'native_zoom_lcd', 'hdr_geometry_diagnostic',

@@ -151,6 +151,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if lut_profile == "lut-adjustments":
             text.append("新版 LUT 会在 COLOR 详情页按支保存对比度、锐度和饱和度。切换时保持旧色，直到新 LUT 就绪。")
         if photo:
+            text.append("本预览版为 M 挡和 B 门加入实验性 500 秒上限。请先用单张 DNG、M 挡和固定 ISO 100 测试 40 秒，核对实际时长及 EXIF。500 秒实际积分时长尚未验证。回滚前将快门调回 30 秒以内。")
             text.append("使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。")
             if photo in ("hdr", "both"):
                 text.append("画质选 HDR 只存 JPG，选 DNG+H 另存 DNG。在「系统 → fpSup → HDR」调节强度和 JPEG 画质。")
@@ -182,6 +183,7 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
         if lut_profile == "lut-adjustments":
             text.append("The new LUT version saves contrast, sharpness and saturation per LUT in COLOR. It holds the previous look until the new LUT is ready.")
         if photo:
+            text.append("This preview adds an experimental 500-second limit for M and Bulb. First test a single DNG in M at ISO 100 for 40 seconds. Check elapsed time and EXIF. Actual 500-second integration is unverified. Return to 30 seconds or less before rollback.")
             text.append("Use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.")
             if photo in ("hdr", "both"):
                 text.append("Choose HDR for a JPEG or DNG+H to also save a DNG. Open SYSTEM → fpSup → HDR for strength and JPEG quality.")

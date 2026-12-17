@@ -166,6 +166,11 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
                         str(hdr_dir / "geometry_alignment.c"), "-o", str(geometry_obj)], check=True)
         check_no_aeabi_float_or_div(geometry_obj, nm_bin)
         objects.append(geometry_obj)
+        fused_obj = obj_dir / "fused_bayer.o"
+        subprocess.run([compiler, *NEON_FLAGS, "-fno-math-errno", "-c",
+                        str(hdr_dir / "fused_bayer.c"), "-o", str(fused_obj)], check=True)
+        check_no_aeabi_float_or_div(fused_obj, nm_bin)
+        objects.append(fused_obj)
     plugin_obj = obj_dir / "plugin_main.o"
     subprocess.run([compiler, *plugin_flags, "-c", str(hdr_dir / "plugin_main.c"),
                     "-o", str(plugin_obj)], check=True)

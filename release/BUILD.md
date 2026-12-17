@@ -57,3 +57,7 @@ python3 release/add_photo_options.py SITE BUILD MENU ICONS FEATURES
 The first command builds an update for cards with LUT installed. The second packages
 both LUT variants with the selected controls and optional USB tools. Repeat for each
 feature selection and all eight display subsets with separate BUILD directories.
+
+### Long exposure in photo packages
+
+The combined 3.02 photo build includes the M and Bulb limit changes for both LUT profiles. The resident checks the original instructions and getter before applying the changes. The card journal includes four additional restore entries (56 bytes). Builds without the combined photo module keep the previous journal. No diagnostic hot-load slot is needed.
