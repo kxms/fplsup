@@ -108,10 +108,17 @@ static inline void fw_dcache_clean_inv(void)
     ((void (*)(void))(uintptr_t)0xc000e91cu)();
 }
 
+/* Standalone developer plugins retain profiling. The combined photo card
+ * keeps the geometry ABI and capture checks but never publishes a shot trace. */
+#ifndef FPL_HDR_PHOTO_ZOOM
+#define FPL_HDR_TELEMETRY
+#endif
+#ifdef FPL_HDR_TELEMETRY
 static inline uint32_t fw_micros(void)
 {
     return ((uint32_t (*)(void))(uintptr_t)0xc0029320u)();
 }
+#endif
 
 static inline void fw_sleep_ms(uint32_t ms)
 {
@@ -259,11 +266,13 @@ static uint32_t g_scale;
 static uint32_t g_hdr_active;
 static uint32_t g_hdr_ready;
 static uint32_t g_expected_jpeg_buf;
+#ifdef FPL_HDR_TELEMETRY
 static uint32_t g_hdr_us;
 static uint32_t g_sdr_us;
 static uint32_t g_fin_us;
 static uint32_t g_enc_us;
 static uint32_t g_gain_max_milli_ev;
+#endif
 
 #ifndef FPL_HDR_PROBE_ONLY
 static uhdr_gm_ctx_t g_gm_ctx;
@@ -596,7 +605,9 @@ static void cb_geometry_begin(uint32_t frame, uint32_t context, uint32_t caller)
     g_geometry_pending = (struct fpl_hdr_geometry_report){
         .frame = frame, .context = context, .task = task, .factory_quality = quality
     };
+#ifdef FPL_HDR_TELEMETRY
     g_geometry_pending.sequence[FPL_GEOMETRY_BEGIN] = ++g_geometry_sequence;
+#endif
 }
 
 static void geometry_stock_submit(unsigned table, uint32_t packed, uint32_t bank, uint32_t request)
@@ -619,7 +630,9 @@ static void geometry_stock_submit(unsigned table, uint32_t packed, uint32_t bank
     uint32_t *copy = table ? pending->table_b : pending->table_a;
     for (unsigned i = 0; i < words; ++i)
         copy[i] = native[i];
+#ifdef FPL_HDR_TELEMETRY
     pending->request[table] = request;
+#endif
     pending->bank[table] = bank;
     pending->sequence[FPL_GEOMETRY_A + table] = ++g_geometry_sequence;
 }
@@ -655,10 +668,15 @@ static void geometry_at_bayer(uint32_t raw_id, uint32_t raw_width, uint32_t raw_
     /* Freeze the tables immediately before stock starts this JPEG's Bayer job. */
     g_geometry_pending.context = 0u;
     g_geometry_shot.raw_id = raw_id;
+#ifdef FPL_HDR_TELEMETRY
     g_geometry_shot.raw_width = raw_width;
     g_geometry_shot.raw_height = raw_height;
     g_geometry_shot.jpeg_quality = (uint32_t)g_shot_jpeg_quality;
     g_geometry_shot.sequence[FPL_GEOMETRY_BAYER] = ++g_geometry_sequence;
+#else
+    (void)raw_width;
+    (void)raw_height;
+#endif
     g_geometry_claimed = true;
 }
 
@@ -681,14 +699,18 @@ static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
         return false;
     }
     report->jpeg_id = jpeg;
+#ifdef FPL_HDR_TELEMETRY
     report->jpeg_w = w;
     report->jpeg_h = h;
+#endif
     report->map_w = mw;
     report->map_h = mh;
+#ifdef FPL_HDR_TELEMETRY
     report->crop[0] = x;
     report->crop[1] = y;
     report->crop[2] = cw;
     report->crop[3] = ch;
+#endif
     if (!report->sequence[FPL_GEOMETRY_A] || !report->sequence[FPL_GEOMETRY_B] ||
         report->bank[0] != STILL_ISP_BANK || report->bank[1] != STILL_ISP_BANK) {
         return false;
@@ -710,14 +732,20 @@ static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
         if (mw != 2384u || mh != 1584u || w != 9520u || h != 6328u)
             return false;
         report->alignment_status = FPL_HDR_ALIGNMENT_APPLIED;
+#ifdef FPL_HDR_TELEMETRY
         report->alignment_us = 0; /* Included in the Bayer stage. */
+#endif
         return true;
     }
 
+#ifdef FPL_HDR_TELEMETRY
     uint32_t start = fw_micros();
+#endif
     fw_dcache_clean_inv();
     report->alignment_status = fpl_hdr_call_preserving_vfp(to_cached_fn(geometry_align_grid), report);
+#ifdef FPL_HDR_TELEMETRY
     report->alignment_us = fw_micros() - start;
+#endif
     if (report->alignment_status != FPL_HDR_ALIGNMENT_APPLIED)
         return report->alignment_status == FPL_HDR_ALIGNMENT_IDENTITY;
 
@@ -735,6 +763,7 @@ static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
     return true;
 }
 
+#ifdef FPL_HDR_TELEMETRY
 static uint32_t geometry_jpeg_number(const char *filename)
 {
     const struct fpl_hdr_geometry_report *report = &g_geometry_shot;
@@ -775,6 +804,7 @@ static void geometry_jpeg_saved(uint32_t file_number)
     atomic_store_explicit(&report->phase, FPL_GEOMETRY_SAVED, memory_order_relaxed);
     atomic_store_explicit(&report->publication_sequence, sequence + 2u, memory_order_release);
 }
+#endif
 #endif
 
 #ifdef FPL_HDR_PROBE_ONLY
@@ -831,11 +861,13 @@ static void reset_shot_state(void)
 #endif
     g_gm_jpg_len = 0u;
     g_expected_jpeg_buf = 0u;
+#ifdef FPL_HDR_TELEMETRY
     g_hdr_us = 0u;
     g_sdr_us = 0u;
     g_fin_us = 0u;
     g_enc_us = 0u;
     g_gain_max_milli_ev = 0u;
+#endif
 }
 
 #ifndef FPL_HDR_PROBE_ONLY
@@ -968,6 +1000,7 @@ static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
     }
     g_bayer_pending = false;
     g_source_geometry = geometry;
+#ifdef FPL_HDR_TELEMETRY
     g_geometry_shot.source_crop[0] = geometry.source_x;
     g_geometry_shot.source_crop[1] = geometry.source_y;
     g_geometry_shot.source_crop[2] = geometry.source_width;
@@ -975,12 +1008,15 @@ static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
     g_geometry_shot.source_percent = geometry.crop_percent;
     g_geometry_shot.source_rows = 1u << ((native[0x7cu / 4u]) & 0xffffu);
     g_geometry_shot.source_sequence = ++g_geometry_sequence;
+#endif
     g_geometry_shot.source_read = 1u;
     g_bayer_job.out_w = geometry.source_width;
     g_bayer_job.out_h = geometry.source_height;
     g_bayer_job.ox = geometry.source_x;
     g_bayer_job.oy = geometry.source_y;
+#ifdef FPL_HDR_TELEMETRY
     const uint32_t started = fw_micros();
+#endif
     fw_dcache_clean_inv();
     /* Sample the distortion-corrected grid while the native RAW is owned.
      * Other frame sizes and unsupported profiles keep the two-pass path. */
@@ -1000,8 +1036,10 @@ static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
     }
     if (g_fused_grid || fpl_hdr_call_preserving_vfp(to_cached_fn(vfp_read_bayer_hires), &g_bayer_job))
         g_geometry_shot.source_read = 2u;
+#ifdef FPL_HDR_TELEMETRY
     g_hdr_us = fw_micros() - started;
     fpl_plugin_diag[24] = g_hdr_us;
+#endif
 }
 #ifdef FPL_HDR_PHOTO_ZOOM
 static void cb_bayer_window_special(uint32_t object, uint32_t engine, uint32_t strip)
@@ -1027,7 +1065,9 @@ static uint32_t vfp_build_hires_yuyv(void *arg)
     struct hires_yuyv_job *hj = (struct hires_yuyv_job *)arg;
     uhdr_hires_build_yuyv_with_strength(hj->hdr_u16, hj->yuv_inout, hj->gm_w, hj->gm_h,
                                        hj->white_sub, hj->strength, &g_gm_meta);
+#ifdef FPL_HDR_TELEMETRY
     g_gain_max_milli_ev = uhdr_gm_meta_max_milli_ev(&g_gm_meta);
+#endif
     return 1u;
 }
 
@@ -1046,7 +1086,9 @@ struct encoder_job {
 static uint32_t vfp_build_gainmap(void *arg)
 {
     struct encoder_job *e = (struct encoder_job *)arg;
+#ifdef FPL_HDR_TELEMETRY
     uint32_t t0 = fw_micros();
+#endif
     if (e->is_isp_scaled) {
         uhdr_gm_set_sdr_yuv422_cropped_scaled(&g_gm_ctx, e->yuv, e->total_w * 2u,
                                               e->crop_x, e->crop_y,
@@ -1055,21 +1097,29 @@ static uint32_t vfp_build_gainmap(void *arg)
         uhdr_gm_set_sdr_yuv422(&g_gm_ctx, e->yuv, e->total_w, e->total_h,
                                e->total_w * 2u, 0);
     }
+#ifdef FPL_HDR_TELEMETRY
     uint32_t t1 = fw_micros();
+#endif
     uhdr_gm_finalize(&g_gm_ctx, &g_gm_meta);
+#ifdef FPL_HDR_TELEMETRY
     uint32_t t2 = fw_micros();
+#endif
     size_t out_len = 0;
     int rc = uhdr_jpeg_encode_gray8(g_gm_ctx.gm_u8, g_gm_ctx.gm_w, g_gm_ctx.gm_h,
                                     g_gm_ctx.gm_w, 92, e->gm_jpg_out, g_gm_jpg_cap,
                                     &out_len);
+#ifdef FPL_HDR_TELEMETRY
     uint32_t t3 = fw_micros();
     g_sdr_us = t1 - t0;
     g_fin_us = t2 - t1;
     g_enc_us = t3 - t2;
+#endif
     if (rc != 0 || out_len < 64u)
         return 0u;
     g_gm_jpg_len = out_len;
+#ifdef FPL_HDR_TELEMETRY
     g_gain_max_milli_ev = uhdr_gm_meta_max_milli_ev(&g_gm_meta);
+#endif
     return 1u;
 }
 
@@ -1221,12 +1271,14 @@ static void run_encoder_gainmap(uint32_t yuv_cpu, uint32_t total_w, uint32_t tot
     g_hdr_active = 0u;
     if (ok) {
         g_hdr_ready = 1u;
+#ifdef FPL_HDR_TELEMETRY
         fpl_plugin_diag[24] = g_hdr_us;
         fpl_plugin_diag[25] = g_sdr_us;
         fpl_plugin_diag[26] = g_fin_us;
         fpl_plugin_diag[27] = g_enc_us;
         fpl_plugin_diag[28] = (uint32_t)g_gm_jpg_len;
         fpl_plugin_diag[29] = g_gain_max_milli_ev;
+#endif
     }
 }
 #endif
@@ -1341,11 +1393,15 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             }
 #endif
 
+#ifdef FPL_HDR_TELEMETRY
             uint32_t t0 = fw_micros();
+#endif
             fw_dcache_clean_inv();
             int res_rc = fw_hw_resize_yuv422(yuv_cpu, total_w, total_h,
                                              (uint32_t)(uintptr_t)g_yuv_buf, hw_w, hw_h);
+#ifdef FPL_HDR_TELEMETRY
             uint32_t t1 = fw_micros();
+#endif
             if (res_rc != 0) {
                 reset_shot_state();
                 return;
@@ -1362,7 +1418,7 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
                 .strength = g_shot_strength,
 #endif
             };
-#ifdef FPL_HDR_GEOMETRY_DIAG
+#if defined(FPL_HDR_GEOMETRY_DIAG) && defined(FPL_HDR_TELEMETRY)
             if (g_geometry_claimed && g_geometry_shot.jpeg_id == jpeg_buf)
                 g_geometry_shot.sequence[FPL_GEOMETRY_GAIN] = ++g_geometry_sequence;
 #endif
@@ -1371,7 +1427,9 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
                 reset_shot_state();
                 return;
             }
+#ifdef FPL_HDR_TELEMETRY
             uint32_t t2 = fw_micros();
+#endif
             free_work_buf();
             g_hires_active = 0u;
             g_hdr_active = 0u;
@@ -1383,9 +1441,12 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
                                                   (uint32_t)(uintptr_t)g_gm_jpg_buf,
                                                   (uint32_t)g_gm_jpg_cap, 90u, ch,
                                                   &g_gm_jpg_len);
+#ifdef FPL_HDR_TELEMETRY
             uint32_t t3 = fw_micros();
+#endif
             free_yuv_buf();
 
+#ifdef FPL_HDR_TELEMETRY
             g_sdr_us = t1 - t0;
             g_fin_us = t2 - t1;
             g_enc_us = t3 - t2;
@@ -1393,10 +1454,13 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             fpl_plugin_diag[25] = g_sdr_us;
             fpl_plugin_diag[26] = g_fin_us;
             fpl_plugin_diag[27] = g_enc_us;
+#endif
             if (jpg_rc == 0 && g_gm_jpg_len >= 64u) {
                 g_hdr_ready = 1u;
+#ifdef FPL_HDR_TELEMETRY
                 fpl_plugin_diag[28] = (uint32_t)g_gm_jpg_len;
                 fpl_plugin_diag[29] = g_gain_max_milli_ev;
+#endif
             }
         } else if (total_w == g_full_w && total_h == g_full_h) {
             g_expected_jpeg_buf = jpeg_buf;
@@ -1460,8 +1524,10 @@ static void cb_jpeg_quality(uint32_t object, uint32_t native_stack, uint32_t unu
             (void)fpl_photo_flow_quality_verified(&g_photo_flow, g_photo_flow.exposure,
                                                    g_shot_jpeg_quality);
 #endif
+#ifdef FPL_HDR_TELEMETRY
         if (g_geometry_claimed && g_geometry_shot.frame == g_shot_frame)
             g_geometry_shot.jpeg_target_bytes = target;
+#endif
     }
 
 }
@@ -1786,14 +1852,14 @@ static uint64_t cb_writer(uint32_t save_obj, uint32_t arg1, uint32_t caller)
                         spliced[k].next = &spliced[k + 1u];
                     spliced[out_n - 1u].next = NULL;
 
-#ifdef FPL_HDR_GEOMETRY_DIAG
+#if defined(FPL_HDR_GEOMETRY_DIAG) && defined(FPL_HDR_TELEMETRY)
                     uint32_t geometry_file_number = geometry_jpeg_number(fname);
 #endif
                     *sg_head_ptr = &spliced[0];
                     fw_dcache_clean_inv();
                     uint64_t res = original_writer(save_obj, arg1, caller, true);
                     *sg_head_ptr = orig_head;
-#ifdef FPL_HDR_GEOMETRY_DIAG
+#if defined(FPL_HDR_GEOMETRY_DIAG) && defined(FPL_HDR_TELEMETRY)
                     geometry_jpeg_saved(geometry_file_number);
 #endif
                     fpl_plugin_diag[11]++;
@@ -1905,7 +1971,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
 #endif
                         fpl_plugin_diag[31] = g_work_bytes;
 
+#ifdef FPL_HDR_TELEMETRY
                         uint32_t t0 = fw_micros();
+#endif
                         fw_dcache_clean_inv();
                         struct hires_bayer_job hbj = {
                             .raw = (const uint8_t *)to_cached_dram((void *)(uintptr_t)raw_cpu),
@@ -1929,7 +1997,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                         g_hdr_us = fw_micros() - t0;
                         fpl_plugin_diag[24] = g_hdr_us;
 #endif
+#ifdef FPL_HDR_TELEMETRY
                         (void)t0;
+#endif
                         return;
                     }
                 }
@@ -1958,7 +2028,9 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
 #endif
                 fpl_plugin_diag[31] = g_work_bytes;
 
+#ifdef FPL_HDR_TELEMETRY
                 uint32_t t0 = fw_micros();
+#endif
                 fw_dcache_clean_inv();
                 struct bayer_job bj = {
                     .raw = (const uint8_t *)to_cached_dram((void *)(uintptr_t)raw_cpu),
@@ -1977,8 +2049,10 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                     g_hdr_active = 0u;
                     free_work_buf();
                 }
+#ifdef FPL_HDR_TELEMETRY
                 g_hdr_us = fw_micros() - t0;
                 fpl_plugin_diag[24] = g_hdr_us;
+#endif
             }
         }
     }

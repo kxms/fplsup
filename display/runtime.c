@@ -510,7 +510,11 @@ static uint32_t dispatch_locked(struct fpl_display_runtime *runtime, unsigned ev
             return 0;
         frame->generation = snapshot.generation;
 #ifdef FPL_DISPLAY_HYBRID_ZOOM_PREVIEW
-        if (!runtime->controller.tap_zoom_enabled && runtime->controller.options.squeeze == 1 &&
+        /* A newly selected display preset can be neutral while the previous
+         * preset still owns LCD and touch rotation. Let the normal restore
+         * path release them before zoom can consume a frame. */
+        if (!runtime->lcd_orientation_mask && !runtime->controller.tap_zoom_enabled &&
+            runtime->controller.options.squeeze == 1 &&
             !runtime->controller.options.mirror && !runtime->controller.options.rotate180) {
             uint8_t panel, output;
             frame->stage = FPL_DISPLAY_FRAME_UPDATE;
