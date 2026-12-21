@@ -11,6 +11,7 @@
 #include "uhdr_mux.h"
 #ifdef FPL_HDR_PHOTO_ZOOM
 #include "photo_capture_plan.h"
+#include "../features/policy.h"
 #include "native_bayer_outputs.h"
 #include "../zoom/native_still.h"
 #endif
@@ -439,6 +440,7 @@ static void photo_scope(uint32_t registry, uint32_t source_descriptor, uint32_t 
     if (!g_photo_flow.finished)
         return; /* Repeated scopes cannot replace an in-flight exposure. */
     const enum fpl_hdr_capture_mode mode = fpl_hdr_shared_selection_get(g_shared_quality, factory);
+    if (mode != FPL_HDR_CAPTURE_STOCK && !fpl_hdr_curve_policy) return;
     if ((mode == FPL_HDR_CAPTURE_STOCK && !fpl_native_zoom_jpeg_quality(factory)) ||
         (mode == FPL_HDR_CAPTURE_JPEG && factory != FPL_302_JPEG_FINE) ||
         (mode == FPL_HDR_CAPTURE_WITH_DNG && factory != FPL_302_DNG_JPEG_FINE))
@@ -2239,7 +2241,7 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         return 0;
 #if defined(FPL_HDR_QUALITY_MODES) && !defined(FPL_HDR_PROBE_ONLY)
 #ifdef FPL_HDR_PHOTO_ZOOM
-    if (api->vtable != FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
+    if (api->vtable != FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC && api->vtable != FPL_HDR_V4_MAGIC)
         return 0;
 #else
     if (api->vtable != FPL_OWNED_TASK_HDR_MENU_MAGIC && api->vtable != FPL_OWNED_TASK_HDR_STRENGTH_MAGIC &&
@@ -2251,12 +2253,14 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         return 0;
     g_shared_quality = menu->selection;
     if (api->vtable == FPL_OWNED_TASK_HDR_STRENGTH_MAGIC || api->vtable == FPL_OWNED_TASK_HDR_SETTINGS_MAGIC ||
-        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
+        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC || api->vtable == FPL_HDR_V4_MAGIC)
         g_shared_strength = menu->strength;
     if (api->vtable == FPL_OWNED_TASK_HDR_SETTINGS_MAGIC ||
-        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC)
+        api->vtable == FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC || api->vtable == FPL_HDR_V4_MAGIC)
         g_shared_jpeg_quality = menu->jpeg_quality;
 #ifdef FPL_HDR_PHOTO_ZOOM
+    if (api->vtable == FPL_HDR_V4_MAGIC)
+        fpl_hdr_curve_policy = (fpl_hdr_fn)(uintptr_t)menu->curve_policy;
     g_shared_zoom = ((const FplOwnedTaskApi *)api)->native_zoom;
     if (!g_shared_zoom || !g_shared_strength || !g_shared_jpeg_quality)
         return 0;

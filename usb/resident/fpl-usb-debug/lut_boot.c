@@ -1,7 +1,12 @@
+#include <stdatomic.h>
 #include "lut_boot.h"
 #include "aux_resident_install.h"
 #include "fpl_v4_adapter.h"
-#include <stdatomic.h>
+#include "chain_service.h"
+#include "features_v4.h"
+#include "usb_policy.h"
+static _Atomic unsigned usb_choice;
+unsigned fpl_usb_choice(void) { return atomic_load_explicit(&usb_choice,memory_order_acquire); }
 
 /* Keep the shared capture ABI, but register and persist only selected controls. */
 #ifdef FPL_PHOTO_HDR_ONLY
@@ -179,6 +184,17 @@ static const struct sl_row photo_settings_rows[] = {
      .open=photo_group_open, .arg=(void *)2u},
 #endif
 };
+
+static uint32_t start_photo_features(struct sl_svc *svc)
+{
+    start_features(svc);
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < sizeof photo_settings_rows / sizeof *photo_settings_rows; ++i) {
+        uint32_t id = photo_settings_rows[i].arg == (void *)1u ? 0x34524448u : 0x5a425948u;
+        if (fpl_feature_policy(id)) mask |= 1u << i;
+    }
+    return mask;
+}
 #endif
 
 /* Supplied separately by the offline build. USB startup remains independent. */
@@ -251,13 +267,21 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
         return;
     int region = fpl_v4_boot_region_ready();
     atomic_store_explicit(&region_result, region, memory_order_relaxed);
-    const int with_lut = fpl_lut_boot_mode != BOOT_HOME_ONLY;
 #if defined(FPL_RESIDENT_HDR_STRENGTH) || defined(FPL_RESIDENT_ZOOM_MENU)
+    const int with_lut = fpl_lut_boot_mode != BOOT_HOME_ONLY;
     int result = with_lut ? fpl_v4_prepare_boot(&service, &staged) :
                             fpl_v4_prepare_home_boot(&service, &staged);
 #else
     int result = fpl_v4_prepare_boot(&service, &staged);
+    const int with_lut = staged.allocations[0] != 0;
 #endif
+    /* Register before the first Sup entry; the registry belongs to this boot. */
+    if (result == SL_OK)
+        result = fpl_publish_chains(service);
+    uint8_t choice[5];
+    int count = result==SL_OK ? service->file_read(service,"\\FPLUSB.CFG",choice,sizeof choice) : -1;
+    atomic_store_explicit(&usb_choice,fpl_usb_opt_in(choice,count)?1u:2u,memory_order_release);
+    if (result==SL_OK && fpl_lut_boot_mode!=BOOT_PREFLIGHT) stage_features(service);
     int manager = INT32_MIN;
     atomic_store_explicit(&read_result, result, memory_order_relaxed);
     if (result == SL_OK && with_lut) {
@@ -369,7 +393,7 @@ uint32_t fpl_lut_boot_gui(void *context)
 #endif
     int result = fpl_v4_finish_features_boot(service, &staged, fpl_lut_boot_mode != BOOT_HOME_ONLY,
                         photo_settings_rows, sizeof photo_settings_rows / sizeof photo_settings_rows[0],
-                        &PHOTO_TEXT, sizeof PHOTO_TEXT);
+                        &PHOTO_TEXT, sizeof PHOTO_TEXT, start_photo_features);
 #undef PHOTO_TEXT
 #else
     int result = fpl_v4_finish_boot(service, &staged);
@@ -380,6 +404,9 @@ uint32_t fpl_lut_boot_gui(void *context)
         service = 0;
         fpl_lut_boot_task_failed();
     } else {
+#if !defined(FPL_RESIDENT_ZOOM_MENU) && !defined(FPL_RESIDENT_HDR_STRENGTH)
+        start_features(service);
+#endif
         atomic_store_explicit(&activation_tick, ((uint32_t (*)(void))0xc0029320u)(), memory_order_relaxed);
         atomic_store_explicit(&boot_phase, BOOT_ACTIVE, memory_order_release);
     }

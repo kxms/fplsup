@@ -388,6 +388,18 @@ static int prepare_card_boot(struct sl_svc **service, struct fpl_v4_staged_pair 
     struct state *st = (struct state *)svc;
     st->fpl_boot_allocation = allocation;
     int result = fpl_v4_bind_journal(svc, owned + size, JOURNAL_BYTES);
+#ifdef FPL_OPTIONAL_LUT
+    /* Only an explicit off marker suppresses the LUT pair. A broken pair
+     * must still fail the normal staging checks. */
+    if (result == SL_OK && with_lut) {
+        uint8_t flag[5];
+        if (svc->file_read(svc, "\\FPLLUT.CFG", flag, sizeof flag) == 4 &&
+            flag[0]=='O' && flag[1]=='F' && flag[2]=='F' && flag[3]=='1') {
+            *service = svc;
+            return SL_OK;
+        }
+    }
+#endif
     if (result == SL_OK && with_lut)
         result = fpl_v4_stage_lut_pair(svc, "COL-Share_v0.0.1test.BIN", "LUT_v0.1.10test.BIN", stage);
     if (result == SL_OK)
@@ -445,12 +457,20 @@ int fpl_v4_boot_region_ready(void)
 
 int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage,
                                 int with_lut, const struct sl_row *rows, uint32_t row_count,
-                                const void *strings, uint32_t string_bytes)
+                                const void *strings, uint32_t string_bytes,
+                                uint32_t (*start)(struct sl_svc *))
 {
     struct state *st = (struct state *)svc;
-    if (!st || !st->fpl_boot_allocation || !st->ui_home || st->svc.version ||
+#ifdef FPL_OPTIONAL_LUT
+    const int tools_only = st && !st->ui_home && with_lut && !row_count && stage &&
+                           !stage->allocations[0] && !stage->allocations[1];
+    if (tools_only) with_lut = 0;
+#else
+    const int tools_only = 0;
+#endif
+    if (!st || !st->fpl_boot_allocation || (!st->ui_home && !tools_only) || st->svc.version ||
         !stage || (with_lut && (!stage->allocations[0] || !stage->allocations[1])) ||
-        (!with_lut && (stage->allocations[0] || stage->allocations[1] || !row_count)) ||
+        (!with_lut && !tools_only && (stage->allocations[0] || stage->allocations[1] || !row_count)) ||
         row_count > SL_PAGE_MAX || (row_count && (!rows || !strings || !string_bytes || string_bytes > 512u)))
         return SL_BADARG;
     /* Admit an empty arena or reuse ours after the upstream journal ran. */
@@ -461,9 +481,15 @@ int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *s
     if (result != SL_OK)
         return result;
     st->fpl_owns_cave = 1;
-    wr32(CAVE_BUMP, CAVE_ARENA);
+    /* Without home hooks no veneer allocation will align the initial bump.
+     * Reserve the marker and satisfy the warm restart alignment check. */
+    wr32(CAVE_BUMP, tools_only ? ((CAVE_ARENA + 7u) & ~7u) : CAVE_ARENA);
     wr32(CAVE_ARENA, FPL_CAVE_ACTIVE);
     publish();
+    if (tools_only) {
+        svc->version = SL4_SVC_VERSION;
+        return SL_OK;
+    }
     result = fpl_v4_install_home_hooks(svc);
     if (result != SL_OK) {
         wr32(CAVE_BUMP, 0);
@@ -472,7 +498,8 @@ int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *s
     svc->version = SL4_SVC_VERSION;
     if (with_lut)
         result = fpl_v4_apply_lut_pair(svc, stage);
-    if (result == SL_OK && row_count) {
+    const uint32_t enabled = result == SL_OK && start ? start(svc) : ~0u;
+    if (result == SL_OK && row_count && enabled) {
         /* The resident owns these built-in rows for the lifetime of the home page. */
         result = svc->borrow(svc, strings, (const u8 *)strings + string_bytes);
         if (result == SL_OK) {
@@ -480,6 +507,7 @@ int fpl_v4_finish_features_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *s
             result = fpl_v4_enter_owner(svc, st->ui_sup);
             if (result == SL_OK) {
                 for (uint32_t i = 0; i < row_count; ++i) {
+                    if (start && (i >= 32 || !(enabled & (1u << i)))) continue;
                     const int index = svc->page_add(svc, rows + i);
                     if (index < 0) {
                         result = index;
@@ -503,7 +531,7 @@ int fpl_v4_finish_feature_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *st
                                 const void *strings, uint32_t string_bytes)
 {
     return fpl_v4_finish_features_boot(svc, stage, with_lut, row, row ? 1u : 0u,
-                                       strings, string_bytes);
+                                       strings, string_bytes, 0);
 }
 
 int fpl_v4_finish_boot(struct sl_svc *svc, struct fpl_v4_staged_pair *stage)

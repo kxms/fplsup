@@ -200,7 +200,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
     if not probe_only:
         for src in ("uhdr_gainmap.c", "uhdr_jpeg_enc.c", "uhdr_mux.c"):
             obj = obj_dir / (Path(src).stem + ".o")
-            subprocess.run([compiler, *NEON_FLAGS, "-c", str(hdr_dir / src),
+            subprocess.run([compiler, *NEON_FLAGS, *(("-DFPL_EXTERNAL_FEATURES",) if photo_zoom else ()), "-c", str(hdr_dir / src),
                             "-o", str(obj)], check=True)
             check_no_aeabi_float_or_div(obj, nm_bin)
             objects.append(obj)

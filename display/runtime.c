@@ -586,10 +586,14 @@ static uint32_t dispatch_locked(struct fpl_display_runtime *runtime, unsigned ev
                 status_rotation_profile(options) && fpl_display_status_origin_ready())
                 snapshot.lcd_handoff_layers &= 0x28u;
 #endif
-            for (unsigned layer = 0; layer < 6; ++layer) {
+            if (runtime->flip_mask)
+                lcd_mask = runtime->flip_mask(snapshot.lcd_handoff_layers, options.rotate180);
+#ifndef FPL_EXTERNAL_FEATURES
+            else for (unsigned layer = 0; layer < 6; ++layer) {
                 if (snapshot.lcd_handoff_layers & (1u << layer))
                     lcd_mask |= (options.rotate180 ? 3u : 1u) << (4 * layer);
             }
+#endif
         }
         if (runtime->lcd_orientation_mask &&
             (lcd_mask != runtime->lcd_orientation_mask ||

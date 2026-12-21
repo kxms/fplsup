@@ -18,7 +18,7 @@
       zoom: "放大", zoomDesc: "单指轻点放大取景画面。",
       flip: "屏幕镜像／翻转", flipDesc: "镜像、旋转 180°，或同时应用两种效果。",
       hdr: "Ultra HDR 照片",
-      usb: "USB 开发工具", devDesc: "查看槽位状态、热加载模块、卸载并回收槽位。",
+      usb: "USB 开发工具", devDesc: "启用热加载，暂停 USB 照片传输。",
       package: "所选卡包", download: "下载 ZIP", unavailable: "卡包暂不可用",
       chooseStartup: "请选择一种启动方式",
       install: "安装", installOne: "先确认相机是 SIGMA fp L，固件版本 3.02，并备份 SD 卡上的原有文件。",
@@ -29,7 +29,7 @@
       instantNote: "首次从 SD 卡加载。正常关机再开机后，才使用瞬间启动。",
       fastNote: "首次成功启动后正常关机，保存冷启动缓存。需要恢复时，包内提供对应步骤。",
       bothNote: "首次成功开机后正常关机，为热启动和冷启动做好准备。",
-      readme: "完整说明", preview: "本地发布预览", upstream: "基于 fpSup 上游项目",
+      readme: "完整说明", preview: "预览版说明", source: "对应源码 ZIP", upstream: "基于 fpSup 上游项目",
     },
     en: {
       photo: "Photo features", hybrid: "Hybrid Zoom", hybridDesc: "Turn the zoom ring for matching live view and JPEG framing. Choose a 2× or 3× limit.",
@@ -48,7 +48,7 @@
       zoom: "Tap to Zoom", zoomDesc: "Tap the screen with one finger to magnify live view.",
       flip: "Screen Mirror / Flip", flipDesc: "Mirror the display, rotate it 180°, or apply both.",
       hdr: "Ultra HDR Photos",
-      usb: "USB developer tools", devDesc: "Check slots, hot-load modules, and unload and reclaim slots.",
+      usb: "USB developer tools", devDesc: "Enable hot-loading and suspend USB photo transfer.",
       package: "Your package", download: "Download ZIP", unavailable: "Package unavailable",
       chooseStartup: "Choose a startup mode",
       install: "Install", installOne: "Confirm SIGMA fp L firmware 3.02 and back up the files already on your SD card.",
@@ -59,7 +59,7 @@
       instantNote: "The first boot loads from the SD card. Instant Start takes effect on a normal power-switch restart.",
       fastNote: "Shut down normally after the first successful boot to save the cold-start cache. Recovery steps are included.",
       bothNote: "Shut down normally after the first successful boot to prepare both startup paths.",
-      readme: "Full instructions", preview: "Local release preview", upstream: "Based on fpSup",
+      readme: "Full instructions", preview: "Preview notes", source: "Corresponding source ZIP", upstream: "Based on fpSup",
     },
   };
   const form = document.querySelector("#composer");
@@ -82,6 +82,48 @@
   let previous;
   let automaticLut = false;
   let language = "zh";
+
+  let selected;
+  let job;
+  const status = document.createElement("p");
+  status.className = "note";
+  status.setAttribute("role", "status");
+  status.hidden = true;
+  button.after(status);
+
+  button.addEventListener("click", async event => {
+    const pkg = selected;
+    if (!pkg?.entries) return;
+    event.preventDefault();
+    if (job) return;
+    const token = job = {};
+    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-busy", "true");
+    status.hidden = false;
+    status.textContent = language === "zh" ? "正在组包并校验…" : "Building and verifying ZIP…";
+    try {
+      const blob = await window.assembleCard(pkg);
+      if (job !== token) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = pkg.file;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      status.hidden = true;
+    } catch (error) {
+      if (job !== token) return;
+      console.error(error);
+      status.textContent = language === "zh" ? "组包或校验失败，请重新下载。" : "Build or verification failed. Please retry.";
+    } finally {
+      if (job === token) {
+        job = null;
+        button.removeAttribute("aria-busy");
+        button.setAttribute("aria-disabled", "false");
+      }
+    }
+  });
 
   function update(event) {
     const hdr = hasPhoto && hdrBox.checked;
@@ -115,7 +157,7 @@
     const lutLabel = {lut: t.lutOriginal, "lut-adjustments": t.lutAdjustments}[lutKey];
     const prefix = mode ? `photo-${mode}` : boot;
     const key = [prefix, lutKey, display.join("-") || "none", ...(developer ? ["dev"] : [])].join("-");
-    const pkg = available[key];
+    const pkg = available[key]?.entries ? available[key] : null;
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     document.querySelectorAll("[data-text]").forEach((el) => { el.textContent = t[el.dataset.text]; });
     document.querySelectorAll("[data-lang]").forEach((el) => {
@@ -133,15 +175,21 @@
     }));
     document.querySelector("#file-name").textContent = pkg ? pkg.file : "";
     document.querySelector("#file-size").textContent = pkg ? `${Math.ceil(pkg.bytes / 1024)} KB` : "";
-    if (pkg) {
-      button.href = `downloads/${pkg.file}`;
-      button.download = pkg.file;
+    if (selected !== pkg) {
+      selected = pkg;
+      job = null;
+      status.hidden = true;
+      button.removeAttribute("aria-busy");
+    }
+    if (pkg?.entries) {
+      button.href = "#download";
+      button.removeAttribute("download");
     } else {
       button.removeAttribute("href");
       button.removeAttribute("download");
       button.textContent = boot ? t.unavailable : t.chooseStartup;
     }
-    button.setAttribute("aria-disabled", String(!pkg));
+    button.setAttribute("aria-disabled", String(!pkg || !!job));
     document.querySelector("#mode-note").textContent = t[`${boot}Note`] || "";
     document.querySelector("#display-help").hidden = !display.length;
     document.querySelector("#display-help").textContent = t.displayHelp;

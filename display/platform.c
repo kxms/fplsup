@@ -1,6 +1,7 @@
 #include "runtime.h"
 #ifdef FPL_DISPLAY_HYBRID_ZOOM_SETTINGS
 #include "../zoom/hybrid_zoom.h"
+#include "../features/policy.h"
 #endif
 
 #ifdef FPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU
@@ -148,8 +149,30 @@ void fpl_display_platform_zoom_focal(struct fpl_display_runtime *r,uint16_t perc
         r->focal_native_type=((uint32_t (*)(const void *,uint32_t))0xc06c3900u)(0,r->focal_native_value);
         r->focal_native_valid=true;
     }
-    if(want && (!stable || !wide || wide>=tele || optical<wide || optical>tele ||
-                 !fpl_zoom_display_focal(optical,percent,settings,&value)))want=false;
+    /* The LCD submission can lag lens telemetry while the ring moves.
+     * Use the same lens snapshot for both terms of the displayed length. */
+#ifdef FPL_EXTERNAL_FEATURES
+    if (!fpl_display_policies.zoom) want=false;
+#endif
+    bool valid=stable && wide && wide<tele && tele<=UINT16_MAX &&
+               optical>=wide && optical<=tele;
+    if (want && valid && fpl_display_policies.zoom) {
+        uint16_t ratio;
+        valid=fpl_display_policies.zoom(optical,wide,tele,settings,&ratio);
+        if (valid) percent=fpl_hybrid_zoom_native_percent(ratio);
+    }
+    if (want && !valid && r->focal_owned && r->focal_misses<3u) {
+        /* Reassert the last complete pair even if stock just overwrote it.
+         * A disconnected lens must not leave a stale reading indefinitely. */
+        r->focal_misses++;
+        optical=r->focal_last_optical;
+        percent=r->focal_last_percent;
+        value=r->focal_last_value;
+    } else {
+        r->focal_misses=0;
+        if (want && (!valid || !fpl_zoom_display_focal(optical,percent,settings,&value)))
+            want=false;
+    }
     if(!want){
         r->focal_reassert=false;
         if(!r->focal_owned)goto done;

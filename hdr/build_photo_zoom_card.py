@@ -6,6 +6,7 @@ Build locally without accessing the camera or writing to the card.
 import argparse
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import zipfile
@@ -17,7 +18,7 @@ def run(*arguments):
     subprocess.run([str(x) for x in arguments], cwd=ROOT, check=True)
 
 
-def build(main, services, home_card, tools, menu, icons, output, features='both'):
+def build(main, services, home_card, tools, menu, icons, output, features='both', components_only=False):
     output = output.resolve()
     if output.exists():
         raise ValueError('Choose a new output directory')
@@ -32,13 +33,25 @@ def build(main, services, home_card, tools, menu, icons, output, features='both'
         '--instant-start', '--settings-fast-start', '--display-boot', display / 'display.fpm',
         '--hdr-boot', capture / 'fpl_hdr.fpm', '--hdr-menu-asset', menu / 'quality-pages.hqr',
         '--hdr-menu-icons', icons, '--hdr-fpsup-menu', services, home_card,
-        '--zoom-fpsup-menu', services, home_card, '--zoom-retain-card-lut', '--photo-features', features)
+        '--zoom-fpsup-menu', services, home_card, '--zoom-retain-card-lut', '--photo-features', features,
+        *(['--components-only'] if components_only else []))
 
     receipt = json.loads((card / 'card-build.json').read_text())
     component = json.loads((card / 'component.json').read_text())
     resident = json.loads((card / 'resident-build/build.json').read_text())
-    if receipt['startup_variant'] != 'combined' or receipt['layout']['journal_bytes'] != 1632:
+    if receipt['startup_variant'] != 'combined' or receipt['layout']['journal_bytes'] != 1644:
         raise ValueError('Both starts and all existing HDR/LCD restore entries are required')
+    # The presenter pointer must be restored on both warm and cold restarts.
+    image = (card / 'FPLBOTH.BIN').read_bytes()
+    end = 16 + 8 * struct.unpack_from('<I', image, 4)[0]
+    pos = end
+    saved = []
+    for address, length in struct.iter_unpack('<II', image[16:end]):
+        if address == 0xc2e058c4:
+            saved.append(image[pos:pos+length])
+        pos += length
+    if saved != [struct.pack('<I', 0xc059ad60)]:
+        raise ValueError('Missing or incorrect live-view focal presenter restore entry')
     if not all(resident.get(key) for key in
                ('photo_zoom_capture', 'native_zoom_lcd', 'hdr_geometry_diagnostic',
                 'hdr_strength_menu', 'zoom_menu')):
@@ -62,6 +75,11 @@ def build(main, services, home_card, tools, menu, icons, output, features='both'
             raise ValueError('The update must not replace LUTs, caches or preferences')
     if 'FPLBOTH.BIN' not in component['files']:
         raise ValueError('Combined start payload is missing')
+    if components_only:
+        if b'ctrl sleep ' in (card / 'fast-autorun.txt').read_bytes():
+            raise ValueError('Unexpected startup delay')
+        print(card / 'fast-receipt.json')
+        return
     for name in ('standard.zip', 'fast.zip'):
         with zipfile.ZipFile(card / name) as archive:
             if archive.testzip():
@@ -78,6 +96,7 @@ if __name__ == '__main__':
     for name in ('main', 'services', 'home_card', 'tools', 'menu', 'icons', 'output'):
         parser.add_argument(name, type=lambda path: Path(path).resolve())
     parser.add_argument('--features', choices=('hdr', 'hybrid', 'both'), default='both')
+    parser.add_argument("--components-only", action="store_true")
     args = parser.parse_args()
     try:
         build(**vars(args))

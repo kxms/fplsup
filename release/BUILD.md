@@ -1,19 +1,16 @@
 # Build the fpLSup card composer
 
-The composer is static HTML, CSS, and JavaScript. Build it locally with Python, Clang, a local fp L 3.02 MAIN image, and the validated fpSup inputs:
+The full site uses six compiled cores for 240 selections. Three ordinary cores cover Instant Start, Fast Start and both together. Three photo cores cover HDR, Hybrid Zoom and both together. Photo cores always support both startup modes.
 
-```sh
-python3 release/build_preview.py FPL_MAIN.bin dist --upstream FPSUP_CHECKOUT \
-  --lut-offline SERVICES RUNTIME EMPTY_LIBRARY COLSHARE HOME_CARD MANAGER
-```
+The browser fetches only the selected components, generates `SHA256.json`, assembles the ZIP and verifies the complete archive before downloading it. No card ZIPs are stored on the site.
 
-The compiler uses your local firmware image to generate the original menu and restore data needed by the card. See [SIGMA fp L firmware](https://www.sigma-global.com/en/support/firmware/fpl/) for the official update.
+## Inputs
 
-The composer builds the display menu from the pinned fpSup remapper for each selection. Prepare the LUT inputs with the builders in `lut/`.
+Run from the project root with Python 3, Clang, a local SIGMA fp L 3.02 MAIN image and the pinned upstream inputs. Prepare the following inputs with the builders in `lut/`.
 
 | Input | Builder |
 | --- | --- |
-| `SERVICES` | `build_loader_services.py` |
+| `SERVICES` | `build_loader_services.py --optional-lut` |
 | `RUNTIME` | `prepare_upstream_runtime.py` with LUT `0.1.10test` and the upstream CinemaDNG gain rule |
 | `EMPTY_LIBRARY` | `build_runtime_fixture.py`, with no cube options |
 | `COLSHARE` | `build_upstream_colshare.py` |
@@ -22,42 +19,32 @@ The composer builds the display menu from the pinned fpSup remapper for each sel
 
 See [source attribution](../THIRD_PARTY_NOTICES.md) for the upstream revisions. Some LUT builders also need local Sigma fp 5.02 MAIN and fp L 3.02 DATA images. The stock file-view input to `build_upstream_colshare.py` comes from the matching pinned fpSup source tree.
 
-To include the new LUT option, build a second pair with
-`--independent-mode` passed to both `prepare_upstream_runtime.py` and
-`build_upstream_colshare.py`. Use the second runtime to build its empty library,
-then supply those six inputs under `--lut-adjustments-offline` in addition to the
-regular `--lut-offline` inputs. The composer allows either LUT version or
-neither and defaults to the original version.
+Build both LUT profiles. For the adjustable profile use `--independent-mode` with both the runtime and COL-Share builders, then build its own empty library. Both profiles use the same ordinary SERVICES directory. The ordinary loader accepts the exact four-byte marker `OFF1` in `FPLLUT.CFG` to skip LUT and home setup. The other profiles still require a valid LUT pair.
 
-The output contains the composer and its ZIP downloads. Serve only the output directory to preview it. Keep the local firmware, camera data, and intermediate builds outside the site. Offline checks verify the downloads.
+Build PHOTO_SERVICES separately without `--optional-lut`. Generate `PHOTO_SERVICES/photo-home.bin` with `lut/build_photo_pages.py`. Use the HDR menu rebased against the full shared Tools pool and the matching NBR quality icons. Keep all inputs outside the output directory.
 
-To add Ultra HDR, also pass `--hdr-menu-inputs DONOR QS_DONOR INDEX ICONS`.
-Use the local seven-choice quality resources, the single-overlay QS donor, the
-fp L 3.02 page index and the NBR from `hdr/build_quality_icons.py`.
-The builder rebases the HDR pages into the shared string pool for each display
-selection. Use `--hdr-only` to build the HDR additions for an existing composer.
-Pass `--hdr-fpsup-menu SERVICES HOME_CARD` to include HDR Strength.
-Rebuild SERVICES with the current `lut/build_loader_services.py` and use the same
-SERVICES and HOME_CARD for both LUT profiles when supplying LUT inputs.
-
-Some feature combinations still need camera testing.
-
-## Photo options
-
-Build TOOLS with `display/build_tools_menu_candidate.py --shared-pool --photo-pool` and the selected display flags. Reuse MENU rebased against the full Tools pool.
-Generate `SERVICES/photo-home.bin` with `lut/build_photo_pages.py` using the fpSup checkout,
-fp MAIN, fp L MAIN, baseline home resource and output path. Set FEATURES to `hdr`, `hybrid` or `both`. Start with a fresh composer
-that includes both LUT variants without legacy HDR. Keep BUILD outside the site.
+## Build
 
 ```sh
-python3 hdr/build_photo_zoom_card.py MAIN SERVICES HOME_CARD TOOLS MENU ICONS BUILD --features FEATURES
-python3 release/add_photo_options.py SITE BUILD MENU ICONS FEATURES
+python3 release/build_preview.py FPL_MAIN.bin dist --upstream FPSUP_CHECKOUT \
+  --lut-offline SERVICES RUNTIME EMPTY_LIBRARY COLSHARE HOME_CARD MANAGER \
+  --lut-adjustments-offline SERVICES ADJ_RUNTIME ADJ_LIBRARY ADJ_COLSHARE HOME_CARD MANAGER \
+  --photo PHOTO_SERVICES HOME_CARD HDR_MENU ICONS
 ```
 
-The first command builds an update for cards with LUT installed. The second packages
-both LUT variants with the selected controls and optional USB tools. Repeat for each
-feature selection and all eight display subsets with separate BUILD directories.
+Omit `--photo` for the 144 ordinary recipes. The builder generates the full Tools menu once, with edits for every subset. The loader activates the rows supplied by the BINs on the card. A photo-only update needs one full Tools build per changed photo core. Use `hdr/build_photo_zoom_card.py --components-only` followed by `release/add_photo_options.py SITE BUILD HDR_MENU ICONS FEATURES` to refresh all 32 recipes for that core.
 
-### Long exposure in photo packages
+## Verify and stage
 
-The combined 3.02 photo build includes the M and Bulb limit changes for both LUT profiles. The resident checks the original instructions and getter before applying the changes. The card journal includes four additional restore entries (56 bytes). Builds without the combined photo module keep the previous journal. No diagnostic hot-load slot is needed.
+Serve the output over HTTPS or localhost. Serve `.deflate` parts as opaque binary files without a Content-Encoding override. The browser regression requires Google Chrome and Node.js. It downloads all 240 selections to a temporary directory, checks the ZIPs with Python, and removes the downloads.
+
+```sh
+work=$(mktemp -d)
+npm install --prefix "$work" playwright-core
+cp release/test_dynamic.mjs "$work/"
+node "$work/test_dynamic.mjs" dist release/verify_downloads.py
+```
+
+For a release, include the corresponding source archive referenced by `index.html`, the license and third-party notices. Use a clean staging directory. Keep source firmware, card backups, logs and test downloads outside it. Upload referenced components before switching the manifest. Preserve parts needed by cached manifests during deployment.
+
+Hardware checks include cold and warm restarts with LUT disabled and enabled, USB photo transfer, developer USB mode, menu changes when a module is removed or renamed, and focal length display while turning the zoom ring.

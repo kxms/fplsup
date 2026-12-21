@@ -1,3 +1,8 @@
+#include "../features/policy.h"
+#ifndef FPL_EXTERNAL_FEATURES
+#include "../features/HDR.c"
+#endif
+fpl_hdr_fn fpl_hdr_curve_policy;
 #include "uhdr_gainmap.h"
 #include "uhdr_math.h"
 
@@ -1348,16 +1353,16 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
     if (!hdr_u16 || !yuv_inout || !out_meta || gm_w < 4u || gm_h < 4u || white_minus_black == 0u)
         return;
 
-    static const struct {
-        float k, scale, ceiling_ev;
-    } strengths[FPL_HDR_STRENGTH_COUNT] = {
-        [FPL_HDR_STRENGTH_MILD] = {0.80f, 1.00f, 2.60f},
-        [FPL_HDR_STRENGTH_BRIGHT] = {1.20f, 1.50f, 3.30f},
-        [FPL_HDR_STRENGTH_STRONG] = {1.50f, 2.00f, 4.00f},
-    };
-    if ((unsigned)strength >= FPL_HDR_STRENGTH_COUNT)
-        strength = FPL_HDR_STRENGTH_MILD;
-    const float ceiling_ev = strengths[strength].ceiling_ev;
+    struct fpl_hdr_curve curve;
+    if (fpl_hdr_curve_policy)
+        fpl_hdr_curve_policy((unsigned)strength, &curve);
+    else
+#ifdef FPL_EXTERNAL_FEATURES
+        return;
+#else
+        fpl_hdr_curve((unsigned)strength, &curve);
+#endif
+    const float ceiling_ev = curve.ceiling_ev;
     const size_t n = (size_t)gm_w * (size_t)gm_h;
 
     uint16_t eotf_q14[256];
@@ -1417,7 +1422,7 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
         float pf = (float)apl_bright / (float)apl_total;
         float qf = (float)apl_clip / (float)apl_bright;
         float omp1 = 2.0f - pf;
-        apl_cap = uhdr_clampf(strengths[strength].k * (omp1 * omp1 - 2.0f * qf),
+        apl_cap = uhdr_clampf(curve.k * (omp1 * omp1 - 2.0f * qf),
                              0.50f, ceiling_ev);
     }
 
@@ -1675,7 +1680,7 @@ void uhdr_hires_build_yuyv_with_strength(uint16_t *hdr_u16, uint8_t *yuv_inout,
         yuv_inout[2 * pixel] = ev_u8[pixel];
         yuv_inout[2 * pixel + 1] = 128;
     }
-    const float scaled_gain = gain_max * strengths[strength].scale;
+    const float scaled_gain = gain_max * curve.scale;
     float out_max = scaled_gain < apl_cap ? scaled_gain : apl_cap;
     if (out_max < 0.5f)
         out_max = 0.5f;

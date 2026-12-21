@@ -1,3 +1,4 @@
+#include "../features/policy.h"
 #include "gui_zoom_state.h"
 #include "runtime.h"
 #include "menu_settings.h"
@@ -7,7 +8,18 @@
 #endif
 #ifdef FPL_DISPLAY_MENU_NATIVE
 #include "menu_native.h"
-extern const uint8_t fpl_display_menu_page[], fpl_display_menu_page_end[];
+extern uint8_t fpl_display_menu_page[], fpl_display_menu_page_end[];
+#if defined(FPL_EXTERNAL_FEATURES) && defined(FPL_DISPLAY_MENU_FEATURES)
+#include "menu_variants.h"
+extern const uint8_t tools_edits[], tools_edits_end[];
+static uint32_t active_tools;
+static bool tools_prepared;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+static bool hdr_available;
+#endif
+#else
+#define active_tools FPL_DISPLAY_MENU_FEATURES
+#endif
 extern const uint8_t fpl_display_menu_pool[], fpl_display_menu_pool_end[];
 int fpl_plugin_display_menu_select(void *, uint32_t, uint32_t);
 #endif
@@ -115,6 +127,7 @@ static int set_color_files(void *context, uint32_t enabled)
 static int (*request_gui)(const FplLoaderApi *);
 static const char *flip_menu_name, *tap_menu_name;
 static uint32_t resident_menu_names[6];
+static uint32_t (*flip_mask)(uint32_t, uint32_t);
 #ifdef FPL_ICON_STATE_PROBE
 static uint32_t resident_icon_query[3];
 static uint32_t resident_icon_bytes;
@@ -282,7 +295,7 @@ static bool setup_native_menu(void *base, uint32_t size)
         .module_base = (uint32_t)(uintptr_t)base,
         .module_bytes = size,
 #ifdef FPL_DISPLAY_MENU_FEATURES
-        .stable_desqueeze_name = (FPL_DISPLAY_MENU_FEATURES & (1u << FPL_DISPLAY_MENU_DESQUEEZE)) ?
+        .stable_desqueeze_name = (active_tools & (1u << FPL_DISPLAY_MENU_DESQUEEZE)) ?
                                  resident->display_menu_name : 0,
 #else
         .stable_desqueeze_name = resident->display_menu_name,
@@ -304,6 +317,16 @@ static bool setup_native_menu(void *base, uint32_t size)
 #endif
     };
     fpl_display_menu_native_init(&native_menu, &api);
+#if defined(FPL_EXTERNAL_FEATURES) && defined(FPL_DISPLAY_MENU_FEATURES) && defined(FPL_DISPLAY_HDR_QUALITY)
+    if (!hdr_available) {
+        native_menu.api.quality_pages_start = 0;
+        native_menu.api.quality_pages_stop = 0;
+        native_menu.api.stable_quality_name = 0;
+        native_menu.api.quality_select = 0;
+        native_menu.api.quality_sync = 0;
+        native_menu.quality_pages_finished = true;
+    }
+#endif
     return true;
 }
 
@@ -584,6 +607,11 @@ static void apply_menu_settings_on_frame(void)
     if (!fpl_display_menu_bridge_read(&menu_bridge, applied_menu_sequence,
                                       &sequence, &config))
         return;
+#ifdef FPL_EXTERNAL_FEATURES
+    if (!flip_mask) config.flags &= ~3u;
+    if (!fpl_display_policies.tap) config.flags &= ~4u;
+    if (!fpl_display_policies.desqueeze) config.squeeze_milli = 1000;
+#endif
     const struct fpl_display_settings settings = {
         .options = {config.squeeze_milli / 1000.0,
                     (config.flags & 1u) != 0, (config.flags & 2u) != 0},
@@ -1234,9 +1262,10 @@ static uint32_t gui_owned_step(void)
         }
         fpl_plugin_diag[DISPLAY_MENU_INSTALL_STATE] = result == 0 ? DISPLAY_MENU_INSTALLED :
             result == 1 ? DISPLAY_MENU_DEFERRED : DISPLAY_MENU_FAILED;
-        uint32_t expected_subscriptions = tap_menu_name ? 7u : flip_menu_name ? 3u : 1u;
+        uint32_t expected_subscriptions = (native_menu.api.stable_desqueeze_name ? 1u : 0u) |
+            (flip_menu_name ? 2u : 0u) | (tap_menu_name ? 4u : 0u);
 #ifdef FPL_DISPLAY_HDR_QUALITY
-        expected_subscriptions |= 1u << FPL_DISPLAY_MENU_QUALITY_SLOT;
+        if (native_menu.api.stable_quality_name) expected_subscriptions |= 1u << FPL_DISPLAY_MENU_QUALITY_SLOT;
 #endif
         fpl_plugin_diag[DISPLAY_MENU_INSTALL_FLAGS] =
             (native_menu.prepared ? 1u : 0u) |
@@ -1482,6 +1511,9 @@ static int restart_config(void *context, const uint8_t *data, uint32_t bytes)
 #endif
 
     runtime = (struct fpl_display_runtime){0};
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    runtime.flip_mask = flip_mask;
+#endif
     for(unsigned i=40;i<59;i++)fpl_plugin_diag[i]=0u;
     fpl_display_platform_bind(&runtime);
     fpl_display_menu_bridge_init(&menu_bridge, &config);
@@ -1582,7 +1614,10 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         request_zoom_gui = (int (*)(const FplLoaderApi *))(uintptr_t)zoom_gui_query[2];
 #endif
 #ifdef FPL_DISPLAY_MENU_NATIVE
-    if (!request_zoom_gui || !resident->display_menu_name)
+#ifdef FPL_DISPLAY_HYBRID_ZOOM_EVENT
+    if (!request_zoom_gui) return 0;
+#endif
+    if (!resident->display_menu_name)
         return 0;
 #ifdef FPL_DISPLAY_MENU_FEATURES
     const bool with_tap = FPL_DISPLAY_MENU_FEATURES & (1u << FPL_DISPLAY_MENU_TAP_ZOOM);
@@ -1606,6 +1641,15 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         !resident_menu_names[2])
         return 0;
     request_gui = (int (*)(const FplLoaderApi *))(uintptr_t)resident_menu_names[2];
+    static uint32_t policy_query[4];
+    policy_query[0]=0x34504c50u;
+    if (((int (*)(const FplLoaderApi *, const uint32_t *, uint32_t *))
+         (uintptr_t)resident->register_display)(api, 0, policy_query) &&
+        policy_query[0]==0x34504c50u) {
+        fpl_display_policies.tap=(fpl_tap_fn)(uintptr_t)policy_query[1];
+        fpl_display_policies.desqueeze=(fpl_ratio_fn)(uintptr_t)policy_query[2];
+        fpl_display_policies.zoom=(fpl_zoom_fn)(uintptr_t)policy_query[3];
+    }
 #ifdef FPL_DISPLAY_COLOR_RESOURCES
     if (!resident_menu_names[4])
         return 0;
@@ -1615,12 +1659,35 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
         if (!resident_menu_names[1])
             return 0;
         flip_menu_name = (const char *)(uintptr_t)resident_menu_names[1];
+        resident_menu_names[0] = 0x34504c46u;
+        if (((int (*)(const FplLoaderApi *, const uint32_t *, uint32_t *))
+             (uintptr_t)resident->register_display)(api, 0, resident_menu_names) &&
+             resident_menu_names[1] == 0x34504c46u && (resident_menu_names[0] & 1u))
+            flip_mask = (uint32_t (*)(uint32_t,uint32_t))(uintptr_t)resident_menu_names[0];
     }
     if (with_tap) {
         if (!resident_menu_names[3])
             return 0;
         tap_menu_name = (const char *)(uintptr_t)resident_menu_names[3];
     }
+#if defined(FPL_EXTERNAL_FEATURES) && defined(FPL_DISPLAY_MENU_FEATURES)
+    const unsigned available = FPL_DISPLAY_MENU_FEATURES &
+        ((flip_mask ? 1u : 0u) | (fpl_display_policies.desqueeze ? 2u : 0u) |
+         (fpl_display_policies.tap ? 4u : 0u));
+    if (tools_prepared && active_tools != available) return 0;
+    if (!tools_prepared && !tools_compact(fpl_display_menu_page, menu_page_bytes(),
+            tools_edits, tools_edits_end-tools_edits, available)) return 0;
+    tools_prepared = true;
+    active_tools = available;
+    if (!(available & 1u)) flip_menu_name = 0;
+    if (!(available & 4u)) tap_menu_name = 0;
+#ifdef FPL_DISPLAY_HDR_QUALITY
+    policy_query[0] = 0x34524448u;
+    hdr_available = ((int (*)(const FplLoaderApi *, const uint32_t *, uint32_t *))
+        (uintptr_t)resident->register_display)(api, 0, policy_query) &&
+        policy_query[1] == 0x34524448u && (policy_query[0] & 1u);
+#endif
+#endif
 #ifdef FPL_LUT_RUNTIME
     if (!resident_menu_names[5] || resident_menu_names[5] > 8192 || !resident->api.journal)
         return 0;
@@ -1649,6 +1716,9 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     (void)base; (void)size;
 #endif
     runtime = (struct fpl_display_runtime){0};
+#if defined(FPL_DISPLAY_MENU_NATIVE) && !defined(FPL_DISPLAY_OBSERVE_ONLY)
+    runtime.flip_mask = flip_mask;
+#endif
     for(unsigned i=40;i<59;i++)fpl_plugin_diag[i]=0u;
     fpl_display_platform_bind(&runtime);
     struct fpl_display_menu_settings config;
@@ -1660,7 +1730,7 @@ int fpl_plugin_init(FplLoaderApi *api, void *base, uint32_t size, uint32_t descr
     {
         const uint32_t feature_mask =
 #ifdef FPL_DISPLAY_MENU_FEATURES
-            FPL_DISPLAY_MENU_FEATURES;
+            active_tools;
 #else
             (1u << FPL_DISPLAY_MENU_DESQUEEZE) |
             (with_flip ? (1u << FPL_DISPLAY_MENU_FLIP) : 0u) |

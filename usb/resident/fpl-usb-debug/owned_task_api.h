@@ -7,6 +7,7 @@
 #define FPL_OWNED_TASK_HDR_STRENGTH_MAGIC 0x344b5354u
 #define FPL_OWNED_TASK_HDR_SETTINGS_MAGIC 0x364b5354u
 #define FPL_OWNED_TASK_HDR_PHOTO_ZOOM_MAGIC 0x374b5354u
+#define FPL_HDR_V4_MAGIC 0x384b5354u
 #define FPL_RESIDENT_OBSERVER_ABI 3u
 #define FPL_RESIDENT_OBSERVER_ENTRIES 13u
 #define FPL_RESIDENT_OBSERVER_CALLBACKS 13u
@@ -31,6 +32,7 @@ typedef struct {
     int (*register_icons)(uint32_t app);
     atomic_uint *strength;
     atomic_uint *jpeg_quality;
+    uint32_t curve_policy;
 } FplHdrMenuData;
 
 typedef struct {

@@ -1,4 +1,9 @@
 #include "preview.h"
+#include "../features/policy.h"
+#ifndef FPL_EXTERNAL_FEATURES
+#include "../features/Desqueeze.c"
+#endif
+
 
 #include <float.h>
 #ifdef FPL_DISPLAY_HYBRID_ZOOM_PREVIEW
@@ -191,15 +196,14 @@ static bool fit_native_window(struct fpl_picture_rect window, double squeeze, st
 {
     if (!(squeeze > 0 && squeeze <= DBL_MAX) || !round_rect(picture_area(window), window, out))
         return false;
-    if (squeeze >= 1) {
-        const double height = out->height / squeeze;
-        out->y += (out->height - height) / 2;
-        out->height = height;
-    } else {
-        const double width = out->width * squeeze;
-        out->x += (out->width - width) / 2;
-        out->width = width;
-    }
+    if (fpl_display_policies.desqueeze)
+        fpl_display_policies.desqueeze(out, squeeze);
+    else
+#ifdef FPL_EXTERNAL_FEATURES
+        return squeeze == 1.0;
+#else
+        fpl_desqueeze(out, squeeze);
+#endif
     return true;
 }
 
@@ -722,8 +726,16 @@ static bool hybrid_zoom_target(const struct fpl_preview_reader *reader, uint16_t
     const uint32_t focal = read_word(sample);
     const uint32_t wide = read_word(sample + 4);
     const uint32_t tele = read_word(sample + 8);
-    if (configured)
+    if (configured && fpl_display_policies.zoom)
+        return fpl_display_policies.zoom(focal, wide, tele, settings, target);
+    if (configured) {
+#ifdef FPL_EXTERNAL_FEATURES
+        *target = FPL_HYBRID_ZOOM_ONE;
+        return true;
+#else
         return fpl_hybrid_zoom_configured_ratio(focal, wide, tele, settings, target);
+#endif
+    }
     *target = fpl_hybrid_zoom_18_40(focal, wide, tele);
     return *target != 0;
 }

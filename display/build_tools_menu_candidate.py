@@ -528,7 +528,24 @@ def main() -> int:
         page, pool, manifest = build(args.main.read_bytes(), args.fpsup_root,
                                      args.with_flip, args.reserve_color_label, args.with_tap,
                                      not args.without_desqueeze, shared_pool=args.shared_pool, photo_pool=args.photo_pool)
+        if args.photo_pool:
+            from menu_variants import encode
+            selected = args.with_flip | ((not args.without_desqueeze) << 1) | (args.with_tap << 2)
+            variants = {selected: page}
+            main_data = args.main.read_bytes()
+            for mask in range(8):
+                if mask == selected or mask & ~selected:
+                    continue
+                variant, strings, _ = build(main_data, args.fpsup_root, with_flip=bool(mask & 1),
+                    with_desqueeze=bool(mask & 2), with_tap=bool(mask & 4), shared_pool=True, photo_pool=True)
+                if strings != pool:
+                    raise ValueError("Tools subset changed shared string offsets")
+                variants[mask] = variant
+            edits = encode(page, variants)
+            manifest["candidate"]["variants_sha256"] = sha256(edits).hexdigest()
         args.output.mkdir(parents=True)
+        if args.photo_pool:
+            (args.output / "tools-variants.bin").write_bytes(edits)
         (args.output / "tools-page.resource").write_bytes(page)
         (args.output / "ui-strings.resource").write_bytes(pool)
         (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

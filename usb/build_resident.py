@@ -341,6 +341,12 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
     inputs = {p.relative_to(source).as_posix(): p.read_bytes()
               for p in sorted(source.rglob("*")) if p.suffix in (".c", ".h", ".S")}
     if native_zoom_62k:
+        if photo_zoom and (firmware is None or
+                struct.unpack_from("<I", firmware, 0x2e058c4)[0] != 0xc059ad60 or
+                sha256(firmware[0x59ad60:0x59adc0]).hexdigest() !=
+                "46a167b053a3c119b3ffd83b7e0aa41d508686d00ac6738949ea38e3843f35c7"):
+            raise ValueError("Live-view focal presenter signature mismatch")
+        inputs["fpl-usb-debug/hybrid_zoom.h"] = (source.parents[1] / "zoom/hybrid_zoom.h").read_bytes()
         inputs["fpl-usb-debug/native_still.h"] = (
             source.parents[1] / "zoom/native_still.h").read_bytes()
         inputs["fpl-usb-debug/settings.h"] = (source.parents[1] / "zoom/settings.h").read_bytes()
@@ -434,6 +440,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
                 service_receipt.get("object_sha256") != sha256(lut_service_object).hexdigest()):
             raise ValueError("Expected a matching offline LUT service object and receipt")
         if lut_boot_handoff:
+            from display.build_screenflip import build_features
+            features_v4 = build_features(compiler)
             lut_service_entries += ("fpl_v4_prepare_boot", "fpl_v4_finish_boot", "fpl_v4_discard_boot",
                                     "fpl_v4_preflight_manager", "fpl_v4_boot_region_ready")
             if hdr_strength_menu or zoom_menu:
@@ -603,6 +611,9 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
             }
         output.mkdir()
         try:
+            if lut_boot_handoff:
+                for name, data in features_v4.items():
+                    (output / (name + ".BIN")).write_bytes(data)
             (output / "resident.bin").write_bytes(image)
             (output / "resident-owned.bin").write_bytes(owned)
             (output / "symbols.json").write_bytes(symbols)

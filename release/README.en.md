@@ -14,6 +14,8 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 2. Power on and follow the included instructions. Display tools load from the card, and LUTs convert on camera.
 3. Keep your own `fpSup/LUT/` and `fpSup/LUTDATA/` folders when updating.
 
+Before copying an update, move old feature BINs out of `fpSup/`, including renamed copies such as `Test.BIN`. Keep the LUT library, caches and settings. Duplicate module IDs are skipped. Install only trusted modules.
+
 ## Photo features
 
 Choose Ultra HDR, Hybrid Zoom or both. Photo features include both startup modes. Select any combination of Desqueeze, Tap Zoom and Screen Flip, or leave all three off. Choose either LUT version and optionally add USB tools.

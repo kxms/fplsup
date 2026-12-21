@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from compose import MODEL, FIRMWARE, build_fast_variant, verify_package, verify_startup_pair, write_package
+from compose import apply_fast_start, MODEL, FIRMWARE, build_fast_variant, verify_package, verify_startup_pair, write_package
 from display.arm_link import link
 from display.verify_bindings import FPL_HASH, verify_display_methods
 from startup.accelerated_profile import (AUTORUN_CALL, AUTORUN_ENTRY, AUTORUN_STOCK, INSTANT_ENTRY_OFFSET,
@@ -315,7 +315,8 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
           icon_state=None, color_tile=None, *, lut_offline=None, lut_boot_preflight=False,
           lut_boot_trial=False, lut_boot_full_trial=False, instant_start=False, settings_fast_start=False,
           release_profile=False, display_boot=None, hdr_boot=None, hdr_menu_asset=None, hdr_menu_icons=None,
-          hdr_fpsup_menu=None, zoom_fpsup_menu=None, zoom_retain_card_lut=False, hdr_retain_card_lut=False, photo_features="both"):
+          hdr_fpsup_menu=None, zoom_fpsup_menu=None, zoom_retain_card_lut=False, hdr_retain_card_lut=False, photo_features="both",
+          components_only=False):
     if sum((lut_boot_preflight, lut_boot_trial, lut_boot_full_trial)) > 1:
         raise ValueError("Choose only one LUT boot mode")
     explicit_lut_boot = lut_boot_trial or lut_boot_full_trial
@@ -507,10 +508,17 @@ def build(firmware_path, output, compiler="clang", display_hooks=False, color_ho
                      "model": MODEL, "firmware": FIRMWARE, "requires": [], "files": hashes,
                      "source_sha256": source_hashes}
         (stage / "component.json").write_text(json.dumps(component, indent=2) + "\n")
-        write_package(stage / "standard.zip", receipt, files)
-        build_fast_variant(stage / "standard.zip", stage / "fast.zip", firmware_path,
-                           delay_ms=0 if resident.get("photo_zoom_capture") and startup_variant == "combined" else 1000)
-        verify_startup_pair(stage / "standard.zip", stage / "fast.zip")
+        delay = 0 if resident.get("photo_zoom_capture") and startup_variant == "combined" else 1000
+        if components_only:
+            fast = dict(receipt, files=hashes.copy())
+            entries = files.copy()
+            apply_fast_start(fast, entries, firmware_path, delay_ms=delay)
+            (stage / "fast-autorun.txt").write_bytes(entries["AutoRun.txt"])
+            (stage / "fast-receipt.json").write_text(json.dumps(fast, indent=2) + "\n")
+        else:
+            write_package(stage / "standard.zip", receipt, files)
+            build_fast_variant(stage / "standard.zip", stage / "fast.zip", firmware_path, delay_ms=delay)
+            verify_startup_pair(stage / "standard.zip", stage / "fast.zip")
         metadata = {
             "model": MODEL, "firmware": FIRMWARE, "firmware_sha256": FPL_HASH,
             "display_hooks": display_hooks,
@@ -584,6 +592,7 @@ def main():
                           help="Build an experimental card that loads the photo LUT menu at boot")
     lut_mode.add_argument("--lut-boot-full-trial", action="store_true",
                           help="Build an experimental card with the upstream CinemaDNG gain rule")
+    parser.add_argument("--components-only", action="store_true")
     args = parser.parse_args()
     try:
         receipt = build(args.firmware, args.output, args.compiler, args.display_hooks, args.color_hooks,
@@ -596,10 +605,11 @@ def main():
                         hdr_menu_icons=args.hdr_menu_icons, hdr_fpsup_menu=args.hdr_fpsup_menu,
                         zoom_fpsup_menu=args.zoom_fpsup_menu,
                         zoom_retain_card_lut=args.zoom_retain_card_lut,
-                        hdr_retain_card_lut=args.hdr_retain_card_lut, photo_features=args.photo_features)
+                        hdr_retain_card_lut=args.hdr_retain_card_lut, photo_features=args.photo_features,
+                        components_only=args.components_only)
     except (OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build the USB card: {exc}\n")
-    print("Built standard.zip and fast.zip")
+    print("Built card components" if args.components_only else "Built standard.zip and fast.zip")
     print("Matches the v3 reference:", receipt["matches_v3_reference"])
 
 

@@ -28,6 +28,7 @@ enum fpl_display_geometry_action {
 };
 
 struct fpl_display_runtime {
+    uint32_t (*flip_mask)(uint32_t layers, uint32_t rotate);
     struct fpl_display_controller controller;
     void *io_context;
     bool (*write)(void *context, uint32_t address, const void *data, size_t size);
@@ -61,7 +62,7 @@ struct fpl_display_runtime {
     _Atomic bool focal_closing;
     uint32_t focal_native_value,focal_native_type,focal_last_value,focal_last_type;
     uint32_t focal_observed_value,focal_observed_type,focal_overwrites,focal_confirmed,focal_lookup_failures;
-    unsigned focal_wait_idle,focal_send_attempts;
+    unsigned focal_wait_idle,focal_send_attempts,focal_misses;
     uint32_t focal_last_optical,focal_last_percent,focal_acquires,focal_restores,focal_blocked;
 #endif
 #endif

@@ -3,12 +3,16 @@
 #include "../fpl-usb-lifecycle/usb_lifecycle.h"
 #include "boot_original.h"
 #include "gui_snapshot.h"
-#include "plugin.h"
+#include "chain_host.h"
 #include "boot_timing.h"
 #include "boot_admission.h"
 #ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
 #include "native_still.h"
 struct fpl_native_zoom_shared native_zoom;
+#if defined(FPL_RESIDENT_PHOTO_ZOOM) && !defined(FPL_PHOTO_HDR_ONLY)
+#define FPL_LIVE_FOCAL
+static _Atomic uintptr_t focal_policy;
+#endif
 #ifdef FPL_RESIDENT_NATIVE_ZOOM_RESUME
 extern uint32_t aux_resident_native_restore_state(void);
 #endif
@@ -108,6 +112,15 @@ static struct fpl_plugin_manager hdr_plugins;
 static const FplLoaderApi *hdr_observer_owner;
 #endif
 static struct fpl_plugin_manager plugins;
+static struct fpl_chain_host chain_hosts[FPL_CHAIN_COUNT];
+#ifdef FPL_RESIDENT_LUT_BOOT
+static uint32_t chain_generation(uint32_t chain)
+{
+ if(chain>=FPL_CHAIN_COUNT)return 0;
+ return atomic_load_explicit(&chain_hosts[chain].generation,memory_order_acquire);
+}
+struct fpl_chain_service fpl_chains={FPL_CHAIN_ABI,sizeof(struct fpl_chain_service),chain_generation};
+#endif
 #ifdef FPL_RESIDENT_HDR_MENU
 #include "capture_modes.h"
 extern const uint8_t fpl_card_hdr_menu_asset[], fpl_card_hdr_menu_asset_end[];
@@ -202,7 +215,7 @@ static int plugin_start_owned(const FplLoaderApi *api,uint32_t entry,uint32_t co
 }
 #include "observer_lifetime.h"
 extern struct fpl_resident_observer fpl_resident_producer,fpl_resident_consumer,fpl_resident_stage2,fpl_resident_wait;
-extern int (*fpl_resident_wait_admission)(void);
+
 extern struct fpl_resident_observer fpl_resident_resize,fpl_resident_transfer,fpl_resident_encoder;
 extern void fpl_resident_resize_entry(void),fpl_resident_transfer_entry(void),fpl_resident_encoder_entry(void);
 extern void fpl_resident_producer_entry(void),fpl_resident_consumer_entry(void),fpl_resident_stage2_entry(void),fpl_resident_wait_entry(void);
@@ -212,7 +225,7 @@ extern struct fpl_resident_observer fpl_resident_still,fpl_resident_still_result
 extern void fpl_resident_still_entry(void),fpl_resident_still_result_entry(void),fpl_resident_writer_entry(void);
 extern struct fpl_resident_observer fpl_resident_bayer_submit;
 extern void fpl_resident_bayer_submit_entry(void);
-extern _Atomic uint32_t fpl_resident_save_active;
+
 static const FplLoaderApi *observer_owner;
 #ifdef FPL_OBSERVER_LOCAL_CORE
 uint32_t fpl_observer_owner_core=UINT32_MAX;
@@ -227,6 +240,7 @@ static struct fpl_resident_observer *const observer_state[12]={
 static bool plugin_span(const struct fpl_plugin_slot *slot,uintptr_t p,unsigned bytes){
  return !(p&3u)&&bytes<=slot->bytes&&p>=slot->base&&p-slot->base<=slot->bytes-bytes;
 }
+static uint32_t usb_observer_abi;
 extern uint32_t fpl_resident_observer_abi;
 #ifdef FPL_RESIDENT_AUX_GATES
 #include "aux_resident_registry.h"
@@ -245,6 +259,9 @@ static struct aux_resident_registry aux_registry={0,{
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
 extern struct aux_resident_gate aux_resident_picture_gate,aux_resident_touch_gate;
 extern struct aux_resident_gate aux_resident_gui_gate;
+static const struct fpl_display_gates display_gates={
+ &aux_resident_picture_gate,&aux_resident_touch_gate,&aux_resident_gui_gate
+};
 extern void aux_resident_picture_entry(void),aux_resident_touch_entry(void),aux_resident_gui_entry(void);
 static int plugin_register_display(const FplLoaderApi *,const uint32_t *,uint32_t *);
 static int plugin_detach_display(const FplLoaderApi *);
@@ -277,7 +294,7 @@ static int plugin_register_aux(const FplLoaderApi *api,const uint32_t *callbacks
  if(atomic_load_explicit(&aux_resident_entries_ready,memory_order_acquire)!=1 &&
     !aux_resident_install(plugins.shutdown_journal,FPL_AUX_JOURNAL_BYTES))return 0;
  if(!aux_resident_registry_open(&aux_registry,api,c))return 0;
- observer_owner=api;fpl_resident_observer_abi=FPL_RESIDENT_AUX_ABI;
+ observer_owner=api;usb_observer_abi=FPL_RESIDENT_AUX_ABI;
  entries[0]=(uint32_t)(uintptr_t)aux_resident_list_entry;
  entries[1]=(uint32_t)(uintptr_t)aux_resident_hw_entry;
  entries[2]=(uint32_t)(uintptr_t)aux_resident_converter_entry;
@@ -286,22 +303,11 @@ static int plugin_register_aux(const FplLoaderApi *api,const uint32_t *callbacks
 }
 #endif
 
-static int plugin_register_observers(const FplLoaderApi *api,uint32_t abi,
-                                     const uint32_t callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS],
-                                     uint32_t entries[FPL_RESIDENT_OBSERVER_ENTRIES]){
-#ifdef FPL_RESIDENT_AUX_GATES
- if(abi==FPL_RESIDENT_AUX_ABI)return plugin_register_aux(api,callbacks,entries);
-#endif
-#ifdef FPL_RESIDENT_HDR_BOOT
- if(hdr_observer_owner)return 0;
-#endif
- if((abi!=FPL_RESIDENT_OBSERVER_ABI&&abi!=4u&&abi!=5u)||observer_owner||!plugins.used)return 0;
- struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
- unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+(abi==5u);
- unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+(abi==5u);
- if(api!=&slot->api||slot->state!=1||!plugin_span(slot,(uintptr_t)callbacks,callback_count*4u)||
-    !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
- for(unsigned i=0;i<callback_count;i++)if(!plugin_span(slot,callbacks[i],4))return 0;
+/* USB and card capture clients use the same native observer chain. */
+static int open_capture_chain(struct fpl_plugin_slot *slot,uint32_t abi,
+                              const uint32_t *callbacks,uint32_t *entries,bool bayer)
+{
+ if(chain_hosts[FPL_CAPTURE].owner)return 0;
  const uint32_t targets[FPL_RESIDENT_OBSERVER_ENTRIES]={
   (uint32_t)(uintptr_t)fpl_resident_producer_entry,
   (uint32_t)(uintptr_t)fpl_resident_consumer_entry,
@@ -323,17 +329,39 @@ static int plugin_register_observers(const FplLoaderApi *api,uint32_t abi,
  if(fpl_observer_owner_core!=UINT32_MAX&&fpl_observer_owner_core!=core)return 0;
  fpl_observer_owner_core=core;
 #endif
- observer_owner=api;
  fpl_resident_observer_abi=abi;
  fpl_resident_wait_admission=(int(*)(void))(uintptr_t)callbacks[12];
  for(unsigned i=0;i<12;i++)
   fpl_resident_observer_open(observer_state[i],(fpl_observer_callback)(uintptr_t)callbacks[i]);
  for(unsigned i=0;i<FPL_RESIDENT_OBSERVER_ENTRIES;i++)entries[i]=targets[i];
- if(abi==5u){
+ if(bayer){
   fpl_resident_observer_open(&fpl_resident_bayer_submit,
     (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
   entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
  }
+ fpl_chain_commit(&chain_hosts[FPL_CAPTURE],slot);
+ return 1;
+}
+
+static int plugin_register_observers(const FplLoaderApi *api,uint32_t abi,
+                                     const uint32_t callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS],
+                                     uint32_t entries[FPL_RESIDENT_OBSERVER_ENTRIES]){
+#ifdef FPL_RESIDENT_AUX_GATES
+ if(abi==FPL_RESIDENT_AUX_ABI)return plugin_register_aux(api,callbacks,entries);
+#endif
+#ifdef FPL_RESIDENT_HDR_BOOT
+ if(hdr_observer_owner)return 0;
+#endif
+ if((abi!=FPL_RESIDENT_OBSERVER_ABI&&abi!=4u&&abi!=5u)||observer_owner||!plugins.used)return 0;
+ struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
+ unsigned callback_count=FPL_RESIDENT_OBSERVER_CALLBACKS+(abi==5u);
+ unsigned entry_count=FPL_RESIDENT_OBSERVER_ENTRIES+(abi==5u);
+ if(api!=&slot->api||slot->state!=1||!plugin_span(slot,(uintptr_t)callbacks,callback_count*4u)||
+    !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
+ for(unsigned i=0;i<callback_count;i++)if(!plugin_span(slot,callbacks[i],4))return 0;
+ if(!open_capture_chain(slot,abi,callbacks,entries,abi==5u))return 0;
+ observer_owner=api;
+ usb_observer_abi=abi;
  return 1;
 }
 static int plugin_detach_observers(const FplLoaderApi *api){
@@ -344,23 +372,22 @@ static int plugin_detach_observers(const FplLoaderApi *api){
 #endif
  bool drained=true;
 #ifdef FPL_RESIDENT_AUX_GATES
- if(fpl_resident_observer_abi==FPL_RESIDENT_AUX_ABI)
+ if(usb_observer_abi==FPL_RESIDENT_AUX_ABI)
   drained=aux_resident_registry_close(&aux_registry,api);
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
- else if(fpl_resident_observer_abi==FPL_RESIDENT_DISPLAY_ABI)
+ else if(usb_observer_abi==FPL_RESIDENT_DISPLAY_ABI)
   drained=plugin_detach_display(api);
 #endif
  else
 #endif
  for(unsigned i=0;i<12;i++)if(!fpl_resident_observer_detach(observer_state[i]))drained=false;
- if(fpl_resident_observer_abi==5u&&!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
+ if(usb_observer_abi==5u&&!fpl_resident_observer_detach(&fpl_resident_bayer_submit))drained=false;
  if(drained){
-  atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
-  fpl_resident_wait_admission=0;observer_owner=0;
+  fpl_chain_release(chain_hosts,api);
+  observer_owner=0;
   if(plugins.used){
    struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
-   if(api==&slot->api&&slot->state==3&&!slot->retirement_task)
-    slot->observer_retirement_ready=1;
+   fpl_observer_retirement_ready(slot,api);
   }
  }
  return drained;
@@ -372,7 +399,7 @@ extern _Atomic uint32_t aux_resident_gui_pending;
 extern _Atomic uint32_t fpl_fv_table[];
 static int plugin_set_color_files(const FplLoaderApi *api,uint32_t enabled)
 {
- if(!api||observer_owner!=api||fpl_resident_observer_abi!=FPL_RESIDENT_DISPLAY_ABI||
+ if(!api||observer_owner!=api||usb_observer_abi!=FPL_RESIDENT_DISPLAY_ABI||
     enabled>1u||!atomic_load_explicit(&aux_resident_entries_ready,memory_order_acquire)||
     fpl_fv_table[0]!=0x56465346u||fpl_fv_table[1]!=1u||
     (fpl_fv_table[3]!=3u&&fpl_fv_table[3]!=4u))
@@ -383,7 +410,7 @@ static int plugin_set_color_files(const FplLoaderApi *api,uint32_t enabled)
 #endif
 static int plugin_request_display_gui(const FplLoaderApi *api)
 {
- if(!api||observer_owner!=api||fpl_resident_observer_abi!=FPL_RESIDENT_DISPLAY_ABI)
+ if(!api||observer_owner!=api||usb_observer_abi!=FPL_RESIDENT_DISPLAY_ABI)
   return 0;
  atomic_store_explicit(&aux_resident_gui_pending,1,memory_order_release);
  return 1;
@@ -415,6 +442,29 @@ static int plugin_register_display(const FplLoaderApi *api,const uint32_t *callb
    entries[4]=(uint32_t)(uintptr_t)plugin_set_color_files;
   }
 #endif
+#ifdef FPL_RESIDENT_LUT_BOOT
+  if(entries[0]==0x34504c50u){
+   if(!plugin_span(slot,(uintptr_t)entries,16))return 0;
+   entries[0]=0x34504c50u;
+   entries[1]=fpl_feature_policy(0x5a504154u); /* TAPZ */
+   entries[2]=fpl_feature_policy(0x5a515344u); /* DSQZ */
+   entries[3]=fpl_feature_policy(0x5a425948u); /* HYBZ */
+#ifdef FPL_LIVE_FOCAL
+   atomic_store_explicit(&focal_policy,entries[3],memory_order_release);
+#endif
+   return 1;
+  }
+  if(entries[0]==0x34524448u){
+   entries[0]=fpl_feature_policy(0x34524448u);
+   entries[1]=0x34524448u;
+   return 1;
+  }
+  if(entries[0]==0x34504c46u){
+   entries[0]=fpl_feature_policy(0x50494c46u);
+   entries[1]=0x34504c46u;
+   return 1;
+  }
+#endif
   if(entries[0]==FPL_RESIDENT_DISPLAY_TAP_NAME){
    if(!plugin_span(slot,(uintptr_t)entries,16))return 0;
    entries[3]=(uint32_t)(uintptr_t)fpl_display_tap_name;
@@ -440,15 +490,8 @@ static int plugin_register_display(const FplLoaderApi *api,const uint32_t *callb
 #endif
  if(atomic_load_explicit(&aux_resident_entries_ready,memory_order_acquire)!=1 &&
     !aux_resident_install(plugins.shutdown_journal,FPL_AUX_JOURNAL_BYTES))return 0;
- if(!aux_resident_gate_open(&aux_resident_picture_gate,frame))return 0;
- if(!aux_resident_gate_open(&aux_resident_touch_gate,touch)){
-  (void)aux_resident_gate_close(&aux_resident_picture_gate);return 0;
- }
- if(!aux_resident_gate_open(&aux_resident_gui_gate,gui)){
-  (void)aux_resident_gate_close(&aux_resident_touch_gate);
-  (void)aux_resident_gate_close(&aux_resident_picture_gate);return 0;
- }
- observer_owner=api;fpl_resident_observer_abi=FPL_RESIDENT_DISPLAY_ABI;
+ if(!fpl_display_open(&chain_hosts[FPL_DISPLAY],slot,&display_gates,frame,touch,gui))return 0;
+ observer_owner=api;usb_observer_abi=FPL_RESIDENT_DISPLAY_ABI;
  entries[0]=(uint32_t)(uintptr_t)aux_resident_picture_entry;
  entries[1]=(uint32_t)(uintptr_t)aux_resident_touch_entry;
  entries[2]=(uint32_t)(uintptr_t)aux_resident_gui_entry;
@@ -463,25 +506,23 @@ static int plugin_detach_display(const FplLoaderApi *api){
 #ifdef FPL_RESIDENT_COLOR_FILE_VIEWS
  if(atomic_load_explicit(&fpl_fv_table[2],memory_order_acquire))return 0;
 #endif
- bool a=aux_resident_gate_close(&aux_resident_picture_gate);
- bool b=aux_resident_gate_close(&aux_resident_touch_gate);
- bool c=aux_resident_gate_close(&aux_resident_gui_gate);
- if(!(a&&b&&c))return 0;
+ if(!fpl_display_close(chain_hosts,api,&display_gates))return 0;
+#ifdef FPL_LIVE_FOCAL
+ atomic_store_explicit(&focal_policy,0,memory_order_release);
+#endif
  atomic_store_explicit(&aux_resident_gui_pending,0,memory_order_release);
  observer_owner=0;
- fpl_resident_wait_admission=0;
  if(plugins.used){
   struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
-  if(api==&slot->api&&slot->state==3&&!slot->retirement_task)
-   slot->observer_retirement_ready=1;
+  fpl_observer_retirement_ready(slot,api);
  }
  return 1;
 }
 #endif
 #endif
-static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,uint32_t desc[4]){
- (void)c;
- struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
+static void bind_chain_api(struct fpl_plugin_slot *slot)
+{
+ FplLoaderApi *a=&slot->api;
  a->vtable=FPL_OWNED_TASK_API_MAGIC;
 #ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
  a->vtable=FPL_OWNED_TASK_ZOOM_62K_MAGIC;
@@ -491,6 +532,12 @@ static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,ui
  a->vtable=HDR_MENU_ABI;
  slot->owned_task_api.hdr_menu=&hdr_menu_data;
 #endif
+}
+
+static int plugin_init(void*c,uint32_t entry,FplLoaderApi*a,void*b,uint32_t n,uint32_t desc[4]){
+ (void)c;
+ struct fpl_plugin_slot *slot=&plugins.slots[plugins.used-1];
+ bind_chain_api(slot);
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)plugin_register_observers;
  slot->owned_task_api.detach_observers=(uint32_t)(uintptr_t)plugin_detach_observers;
  slot->owned_task_api.start_owned_task=(uint32_t)(uintptr_t)plugin_start_owned;
@@ -525,7 +572,7 @@ int r=0;if(cmd==15)r=fpl_plugin_load(&plugins,&staging);else if(cmd==16){
    slot->observer_stop_readback=1;
   }else{
 #ifdef FPL_RESIDENT_DISPLAY_HOOKS
-   if(fpl_resident_observer_abi==FPL_RESIDENT_DISPLAY_ABI){
+   if(usb_observer_abi==FPL_RESIDENT_DISPLAY_ABI){
     /* The display module restores geometry on a later native frame. Keep
      * both permanent entries admitted until its quiescence callback says
      * restoration is complete; only then may it close the gates. */
@@ -604,16 +651,9 @@ static int plugin_retire(void *context,uint32_t base,uint32_t generation,uint32_
  if(slot->base!=base || slot->load_generation!=generation ||
     (slot->state!=4 && slot->state!=FPL_PLUGIN_RETIRING))return -1;
  if(slot->observer_retirement_ready){
-  if(slot->state!=4||slot->retirement_task||slot->api.restore_failed||observer_owner||
-     !retire_quiet(&(struct plugin_retire_context){slot}))return -1;
   struct plugin_retire_context context={slot};
-  enum dng_image_release_result result=retire_release(&context);
-  if(result==DNG_IMAGE_UNKNOWN){
-   slot->api=(FplLoaderApi){0};slot->restart=0;slot->state=FPL_PLUGIN_QUARANTINED;
-  }
-  if(result!=DNG_IMAGE_FREED)return -1;
-  *slot=(struct fpl_plugin_slot){0};
-  manager->used--;
+  if(!fpl_retire_observer(manager,base,generation,observer_owner,
+                          retire_quiet,retire_release,&context))return -1;
   return plugin_control(manager,FPL_USB_PLUGIN_IDENTITY,out);
  }
  if(observer_owner==&slot->api)return -1;
@@ -628,6 +668,29 @@ static int plugin_retire(void *context,uint32_t base,uint32_t generation,uint32_
  return plugin_control(manager,FPL_USB_PLUGIN_IDENTITY,out);
 }
 static int plugin_read(void*c,uint32_t at,uint8_t*out,unsigned n){(void)c;if(!plugins.used||!n||n>996)return -1;struct fpl_plugin_slot*s=&plugins.slots[plugins.used-1];if(s->state!=4||n>s->bytes||at>s->bytes-n)return -1;const volatile uint8_t*p=(const volatile uint8_t*)s->image+at;for(unsigned i=0;i<n;i++)out[i]=p[i];return 0;}
+#if defined(FPL_RESIDENT_HDR_BOOT) || defined(FPL_RESIDENT_DISPLAY_BOOT)
+static uint32_t debug_word(void *,uint32_t);
+static uint8_t debug_byte(void *,uint32_t);
+static bool start_card_chain(unsigned chain,struct fpl_plugin_manager *manager,
+                             const uint8_t *image,const uint8_t *end)
+{
+ struct fpl_chain_host *host=&chain_hosts[chain];
+ if(!fpl_chain_ready(host,manager->used,atomic_load(&transport.stop),staging.state))return false;
+#ifdef FPL_RESIDENT_LUT_BOOT
+ if(!fpl_lut_boot_finished())return false;
+#endif
+ uint32_t gui[32];
+ fpl_gui_snapshot(debug_word,debug_byte,0,gui);
+ bool fallback=false;
+#if defined(FPL_RESIDENT_HDR_MENU) && defined(FPL_RESIDENT_LUT_BOOT)
+ fallback=chain==FPL_DISPLAY && !gui[9] && fpl_lut_boot_active();
+#endif
+ if(!fpl_chain_gui_ready(gui,fallback))return false;
+ /* An entry may have installed callbacks even on failure. Never retry. */
+ host->attempted=true;
+ return fpl_plugin_load_image(manager,image,(uintptr_t)end-(uintptr_t)image)==0;
+}
+#endif
 #ifdef FPL_RESIDENT_HDR_BOOT
 extern const uint8_t fpl_card_hdr_image[], fpl_card_hdr_image_end[];
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
@@ -650,7 +713,7 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
 #endif
  if(hdr_observer_owner||(observer_owner
 #ifdef FPL_RESIDENT_AUX_GATES
-    &&fpl_resident_observer_abi<=5u
+    &&usb_observer_abi<=5u
 #endif
     )||!hdr_plugins.used)return 0;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
@@ -666,35 +729,8 @@ static int hdr_register_observers(const FplLoaderApi *api, uint32_t abi,
     !plugin_span(slot,(uintptr_t)entries,entry_count*4u))return 0;
  for(unsigned i=0;i<callback_count;i++)
   if(!plugin_span(slot,callbacks[i],4))return 0;
- const uint32_t targets[FPL_RESIDENT_OBSERVER_ENTRIES]={
-  (uint32_t)(uintptr_t)fpl_resident_producer_entry,
-  (uint32_t)(uintptr_t)fpl_resident_consumer_entry,
-  (uint32_t)(uintptr_t)fpl_resident_stage2_entry,
-  (uint32_t)(uintptr_t)fpl_resident_wait_entry,
-  (uint32_t)(uintptr_t)fpl_resident_resize_entry,
-  (uint32_t)(uintptr_t)fpl_resident_transfer_entry,
-  (uint32_t)(uintptr_t)fpl_resident_encoder_entry,
-  (uint32_t)(uintptr_t)fpl_resident_index_entry,
-  (uint32_t)(uintptr_t)fpl_resident_scope_plain_entry,
-  (uint32_t)(uintptr_t)fpl_resident_scope_output_entry,
-  (uint32_t)(uintptr_t)fpl_resident_still_entry,
-  (uint32_t)(uintptr_t)fpl_resident_still_result_entry,
-  (uint32_t)(uintptr_t)fpl_resident_writer_entry
- };
- atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
-#ifdef FPL_OBSERVER_LOCAL_CORE
- uint32_t core=fpl_observer_core();
- if(fpl_observer_owner_core!=UINT32_MAX&&fpl_observer_owner_core!=core)return 0;
- fpl_observer_owner_core=core;
-#endif
+ if(!open_capture_chain(slot,abi,callbacks,entries,true))return 0;
  hdr_observer_owner=api;
- fpl_resident_wait_admission=(int(*)(void))(uintptr_t)callbacks[12];
- for(unsigned i=0;i<12;i++)
-  fpl_resident_observer_open(observer_state[i],(fpl_observer_callback)(uintptr_t)callbacks[i]);
- for(unsigned i=0;i<FPL_RESIDENT_OBSERVER_ENTRIES;i++)entries[i]=targets[i];
- fpl_resident_observer_open(&fpl_resident_bayer_submit,
-   (fpl_observer_callback)(uintptr_t)callbacks[FPL_RESIDENT_OBSERVER_CALLBACKS]);
- entries[FPL_RESIDENT_OBSERVER_ENTRIES]=(uint32_t)(uintptr_t)fpl_resident_bayer_submit_entry;
 #ifdef FPL_RESIDENT_HDR_GEOMETRY
  void (*const geometry_entries[FPL_HDR_RESIDENT_OBSERVERS])(void)={
   fpl_resident_geometry_begin_entry,fpl_resident_geometry_a_entry,fpl_resident_geometry_b_entry,
@@ -728,13 +764,11 @@ static int hdr_detach_observers(const FplLoaderApi *api)
   if(!fpl_resident_observer_detach(&fpl_resident_geometry[i]))drained=false;
 #endif
  if(drained){
-  atomic_store_explicit(&fpl_resident_save_active,0,memory_order_release);
-  fpl_resident_wait_admission=0;
+  fpl_chain_release(chain_hosts,api);
   hdr_observer_owner=0;
   if(hdr_plugins.used){
    struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
-   if(api==&slot->api&&slot->state==3&&!slot->retirement_task)
-    slot->observer_retirement_ready=1;
+   fpl_observer_retirement_ready(slot,api);
   }
  }
  return drained;
@@ -745,39 +779,20 @@ static int hdr_plugin_init(void *c, uint32_t entry, FplLoaderApi *a,
 {
  (void)c;
  struct fpl_plugin_slot *slot=&hdr_plugins.slots[hdr_plugins.used-1];
- a->vtable=FPL_OWNED_TASK_API_MAGIC;
-#ifdef FPL_RESIDENT_NATIVE_ZOOM_62K
- a->vtable=FPL_OWNED_TASK_ZOOM_62K_MAGIC;
- slot->owned_task_api.native_zoom=&native_zoom;
-#endif
-#ifdef FPL_RESIDENT_HDR_MENU
- a->vtable=HDR_MENU_ABI;
- slot->owned_task_api.hdr_menu=&hdr_menu_data;
-#endif
+ bind_chain_api(slot);
  slot->owned_task_api.register_observers=(uint32_t)(uintptr_t)hdr_register_observers;
  slot->owned_task_api.detach_observers=(uint32_t)(uintptr_t)hdr_detach_observers;
+#if defined(FPL_RESIDENT_PHOTO_ZOOM) && defined(FPL_RESIDENT_LUT_BOOT)
+ hdr_menu_data.curve_policy=fpl_feature_policy(0x34524448u);
+ if(hdr_menu_data.curve_policy)a->vtable=FPL_HDR_V4_MAGIC;
+#endif
  slot->owned_task_api.start_owned_task=0;
  return ((int(*)(FplLoaderApi*,void*,uint32_t,uint32_t*))entry)(a,b,n,desc);
 }
 
-static uint32_t debug_word(void *c, uint32_t a);
-static uint8_t debug_byte(void *c, uint32_t a);
-
 static void start_card_hdr(void)
 {
- static bool attempted;
- if(attempted||atomic_load(&transport.stop))return;
- if(hdr_plugins.used){attempted=true;return;}
- if(staging.state)return;
-#ifdef FPL_RESIDENT_LUT_BOOT
- if(!fpl_lut_boot_finished())return;
-#endif
- uint32_t gui[32];
- fpl_gui_snapshot(debug_word,debug_byte,0,gui);
- if(gui[2]||!gui[9]||!gui[21])return;
- attempted=true;
- const uint32_t bytes=(uintptr_t)fpl_card_hdr_image_end-(uintptr_t)fpl_card_hdr_image;
- (void)fpl_plugin_load_image(&hdr_plugins,fpl_card_hdr_image,bytes);
+ if(!start_card_chain(FPL_CAPTURE,&hdr_plugins,fpl_card_hdr_image,fpl_card_hdr_image_end))return;
 #ifdef FPL_RESIDENT_ZOOM_MENU
  /* The first display idle can precede capture-module admission. Reuse the
     native GUI event once so a saved On setting applies without turning the ring. */
@@ -824,7 +839,32 @@ static int service_drained(void*p){
  }
  return blocked==0u;
 }
+/* 0 pending, 1 development transport, 2 stock USB. */
 static unsigned patched;
+#if !defined(FPL_RESIDENT_LUT_BOOT) && !defined(FPL_CONTINUOUS_DEBUG)
+#include "usb_policy.h"
+/* Standalone builds have no v4 file service. Read once after restoration. */
+static unsigned standalone_usb_choice(void)
+{
+ static unsigned choice;
+ if(choice)return choice;
+ static _Alignas(8) uint32_t object[64];
+ uint8_t data[5]; uint32_t got=0;
+ choice=2;
+ uintptr_t manager=((uintptr_t(*)(void))0xc04408b8u)();
+ if(!manager)return choice;
+ uintptr_t volume=((uintptr_t(*)(uintptr_t,unsigned))0xc04408f8u)(manager,0);
+ if(!volume)return choice;
+ ((void(*)(void*,uintptr_t))0xc03660a8u)(object,volume);
+ if(((unsigned(*)(void*,const char*,unsigned))0xc03661c8u)(object,"\\FPLUSB.CFG",1)){
+  if(((unsigned(*)(void*,void*,unsigned,unsigned*))0xc0366278u)(object,data,sizeof data,&got)
+     && fpl_usb_opt_in(data,got))choice=1;
+  ((void(*)(void*))0xc0366238u)(object);
+ }
+ ((void(*)(void*,unsigned))0xc03660e8u)(object,2);
+ return choice;
+}
+#endif
 static const uint32_t sites[]={0xc0d03a24u,0xc003178cu,0xc01e3f84u};
 static const uint32_t originals[]={0x01010603u,0xeb129893u,0x4628d01eu};
 static const uint32_t replacements[]={0xffffff03u,0xe3a00000u,0x4628e01eu};
@@ -1122,29 +1162,7 @@ extern const uint8_t fpl_card_display_image[], fpl_card_display_image_end[];
 
 static void start_card_display(void)
 {
- static bool attempted;
- if(attempted || atomic_load(&transport.stop))return;
- if(plugins.used){attempted=true;return;}
- if(staging.state)return;
-#ifdef FPL_RESIDENT_LUT_BOOT
- /* Both paths can install the same GUI entries. Let LUT finish first. */
- if(!fpl_lut_boot_finished())return;
-#endif
- uint32_t gui[32];
- fpl_gui_snapshot(debug_word,debug_byte,0,gui);
- if(gui[2] || !gui[21])return;
-#if defined(FPL_RESIDENT_HDR_MENU) && defined(FPL_RESIDENT_LUT_BOOT)
- /* A published LUT and a valid stock fallback layout let the display module
-    prepare before the first current page. The GUI owner still installs pages. */
- if(!gui[9] && (gui[10] || gui[18] || !fpl_lut_boot_active()))return;
-#else
- if(!gui[9])return;
-#endif
-
- /* Run on the same worker as USB module loads and try once per boot. */
- attempted=true;
- const uint32_t bytes=(uintptr_t)fpl_card_display_image_end-(uintptr_t)fpl_card_display_image;
- (void)fpl_plugin_load_image(&plugins,fpl_card_display_image,bytes);
+ (void)start_card_chain(FPL_DISPLAY,&plugins,fpl_card_display_image,fpl_card_display_image_end);
 }
 #endif
 
@@ -1166,6 +1184,15 @@ static int once(void *p){
 #endif
 #ifdef FPL_RESIDENT_HDR_BOOT
   start_card_hdr();
+#endif
+#ifndef FPL_CONTINUOUS_DEBUG
+#ifdef FPL_RESIDENT_LUT_BOOT
+  unsigned choice=fpl_usb_choice();
+#else
+  unsigned choice=standalone_usb_choice();
+#endif
+  if(!choice)return 0;
+  if(choice==2u){patched=2;return 0;}
 #endif
   /* A cable attached during boot may have already enumerated stock PTP.
      Do not take over its active bulk endpoints; wait for disconnect first. */
@@ -1203,6 +1230,10 @@ stop_work: ;
   stop_card_hdr();
 #endif
  }
+ if(patched!=1u){
+  if(service_drained(p))atomic_store(&life.stop,1);
+  return 0;
+ }
 #ifndef FPL_USB_EMBEDDED
  unsigned link=transport.io.admitted(transport.io.ctx)!=0;if(link!=last_link){event(link?2:3,transport.armed);last_link=link;}
  if(transport.faults!=last_faults){event(4,transport.last_error);last_faults=transport.faults;}
@@ -1221,6 +1252,9 @@ stop_work: ;
 }
 #ifdef FPL_RESIDENT_PHOTO_ZOOM
 #include "exposure_500.h"
+#ifdef FPL_LIVE_FOCAL
+#include "focal_presenter.h"
+#endif
 #endif
 
 /* Retain allocations through OS reset. No GUI, photo, settings or file IO. */
@@ -1303,6 +1337,9 @@ atomic_store(&fpl_module_diag[2],4);return 0;}
 #endif
 #ifdef FPL_RESIDENT_PHOTO_ZOOM
  install_exposure_limits();
+#ifdef FPL_LIVE_FOCAL
+ install_focal_presenter();
+#endif
 #endif
  atomic_store(&fpl_module_diag[4],(uint32_t)life.task_id);atomic_store(&fpl_module_diag[1],6);return 1;
 }
@@ -1315,5 +1352,5 @@ int fpl_usb_debug_start(void*base,uint32_t bytes){return fpl_usb_debug_init(&pri
 void fpl_usb_debug_request_stop(void){atomic_store(&life.stop,1);fpl_usb_transport_request_stop(&transport);}
 void fpl_usb_debug_stop(void){fpl_usb_lifecycle_stop(&life);}
 int fpl_usb_debug_drained(void){return fpl_usb_lifecycle_stopped(&life);}
-int fpl_usb_debug_ready(void){return patched!=0;}
+int fpl_usb_debug_ready(void){return patched==1u;}
 #endif

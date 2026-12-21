@@ -148,6 +148,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             raise ValueError("Unexpected Tools rows in selected menu")
         menu_flags = (f"-DFPL_DISPLAY_MENU_FEATURES={sum(MENU_FEATURES[row] for row in rows)}u",)
         page_bytes = (menu_candidate / "tools-page.resource").stat().st_size
+    dynamic_tools = bool(limit_to_menu and candidate_manifest["candidate"].get("variants_sha256"))
     icon_probe_assets = None
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
@@ -170,6 +171,8 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             extra = MEMORY_FLAGS if name in MEMORY or name in lut_sources else ()
             if upstream_lut:
                 extra += ("-Os",)
+            if dynamic_tools or (hdr_menu and hybrid_zoom_62k):
+                extra += ("-DFPL_EXTERNAL_FEATURES",)
             mode = (("-DFPL_DISPLAY_OBSERVE_ONLY",) if observe_only and name == "module.c" else ())
             if menu_status_origin and name in {"runtime.c", "platform.c"}:
                 mode += ("-DFPL_DISPLAY_ROTATION_STATUS_ORIGIN_MENU",)
@@ -262,6 +265,14 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
             # Keep the large native resources as aligned binary sections.
             (stage / page.name).write_bytes(page.read_bytes())
             (stage / pool.name).write_bytes(pool.read_bytes())
+            variants_asm = ""
+            if dynamic_tools:
+                variants = (candidate / "tools-variants.bin").read_bytes()
+                if sha256(variants).hexdigest() != candidate_manifest["candidate"]["variants_sha256"]:
+                    raise ValueError("Tools variants differ from menu manifest")
+                (stage / "variants.bin").write_bytes(variants)
+                variants_asm = ('.balign 4\n.global tools_edits, tools_edits_end\ntools_edits:\n'
+                                '.incbin "variants.bin"\ntools_edits_end:\n')
             assembly = stage / "menu_assets.S"
             assembly.write_text(
                 '.syntax unified\n.section .rodata.fpl_display_menu,"a",%progbits\n'
@@ -270,7 +281,7 @@ def build(output, compiler="clang", observe_only=False, menu_candidate=None, col
                 'fpl_display_menu_page_end:\n.balign 4\n'
                 '.global fpl_display_menu_pool\nfpl_display_menu_pool:\n'
                 f'.incbin "{pool.name}"\n.global fpl_display_menu_pool_end\n'
-                'fpl_display_menu_pool_end:\n', encoding="ascii")
+                'fpl_display_menu_pool_end:\n' + variants_asm, encoding="ascii")
             obj = stage / "menu_assets.o"
             subprocess.run([compiler, *FLAGS[:5], "-c", str(assembly), "-o", str(obj)], cwd=stage, check=True)
             objects.append(obj)

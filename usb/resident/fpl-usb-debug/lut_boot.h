@@ -5,6 +5,8 @@
 
 /* Read all resources before handing the staged pair to the GUI task. */
 int fpl_lut_boot_request(void);
+uint32_t fpl_feature_policy(uint32_t id);
+unsigned fpl_usb_choice(void);
 void fpl_lut_boot_prepare(uint32_t journal, uint32_t core);
 void fpl_lut_boot_task_failed(void);
 int fpl_lut_boot_pending(uint32_t core);

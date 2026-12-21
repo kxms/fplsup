@@ -119,6 +119,9 @@ EXPOSURE_RESTORE_SITES = (
 )
 
 
+FOCAL_PRESENTER_SITE = (0xc2e058c4, 4)
+
+
 def restore_profile(display_hooks=False, color_hooks=False, color_file_views=False, lcd_restore=False,
                     *, hdr_geometry=False, extended_exposure=False):
     if extended_exposure and not (display_hooks and hdr_geometry and lcd_restore):
@@ -140,5 +143,5 @@ def restore_profile(display_hooks=False, color_hooks=False, color_file_views=Fal
     hdr_sites = HDR_GEOMETRY_RESTORE_SITES if hdr_geometry else ()
     sites = (base[:-3] + DISPLAY_RESTORE_SITES + ((LCD_RESTORE_SITE,) if lcd_restore else ()) +
              color_sites + file_sites + hdr_sites + ((EARLY_POFF_SITE,) if lcd_restore else ()) +
-             (EXPOSURE_RESTORE_SITES if extended_exposure else ()) + base[-3:])
+             (EXPOSURE_RESTORE_SITES + (FOCAL_PRESENTER_SITE,) if extended_exposure else ()) + base[-3:])
     return sites, 4 + sum(8 + size for _, size in sites)

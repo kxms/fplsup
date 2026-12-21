@@ -41,7 +41,7 @@ ADAPTER_HEADER = ADAPTER_HEADER_PATH.read_text(encoding="ascii")
 LUT_PAIR_SOURCE = Path(__file__).with_name("fpl_v4_lut_pair.inc")
 
 
-def build(checkout, fp, fpl, output):
+def build(checkout, fp, fpl, output, *, optional_lut=False):
     if output.exists():
         raise ValueError("Choose a new output directory")
     file_entries = verify_file_routines(fp, fpl)
@@ -554,8 +554,9 @@ static u32 photo_choice(uintptr_t desc, u32 k) {
         bridge + '\n#include "fpl_v4_lut_pair.inc"\n')
     subprocess.run(["clang", "--target=armv7-none-eabi", "-mcpu=cortex-a9", "-marm",
                     "-mfloat-abi=soft", "-mfpu=none", "-mstackrealign", "-Os", "-ffreestanding", "-fno-builtin",
+                    *(["-DFPL_OPTIONAL_LUT"] if optional_lut else []),
                     "-c", str(output / "loader-services.c"), "-o", str(output / "loader-services.o")], check=True)
-    manifest = {"upstream_commit": UPSTREAM, "source_sha256": FILE_SHA256,
+    manifest = {"optional_lut": optional_lut, "upstream_commit": UPSTREAM, "source_sha256": FILE_SHA256,
                 "reused_functions": list(FUNCTIONS) + ["static u32 cached(", "static char *make_path("],
                 "advertised_version": 0, "camera_ready": False,
                 "additional_source_sha256": {home_path: SOURCES[home_path], ui_path: SOURCES[ui_path],
@@ -635,9 +636,10 @@ def main():
     parser.add_argument("fp_main", type=Path)
     parser.add_argument("fp_l_main", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--optional-lut", action="store_true", help="Allow ordinary cards to disable LUT with FPLLUT.CFG")
     args = parser.parse_args()
     try:
-        build(args.checkout, args.fp_main.read_bytes(), args.fp_l_main.read_bytes(), args.output)
+        build(args.checkout, args.fp_main.read_bytes(), args.fp_l_main.read_bytes(), args.output, optional_lut=args.optional_lut)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build partial loader services: {exc}\n")
     print("Compiled upstream service component; service version remains zero (not camera ready).")

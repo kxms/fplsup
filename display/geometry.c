@@ -1,4 +1,9 @@
 #include "geometry.h"
+#include "../features/policy.h"
+#ifndef FPL_EXTERNAL_FEATURES
+#include "../features/TapZoom.c"
+#endif
+struct fpl_display_policies fpl_display_policies;
 
 #include <float.h>
 
@@ -14,15 +19,6 @@ static bool valid_rect(struct fpl_rect r)
            finite_value(r.y + r.height) && r.y + r.height > r.y;
 }
 
-static double crop_origin(double position, double origin, double span, double width)
-{
-    const double centered = position - width / 2;
-    const double limit = origin + (span - width);
-    if (centered < origin)
-        return origin;
-    return centered < limit ? centered : limit;
-}
-
 static bool zoom_crop(struct fpl_rect *out, struct fpl_rect source,
                       unsigned zoom, struct fpl_point focus)
 {
@@ -32,10 +28,14 @@ static bool zoom_crop(struct fpl_rect *out, struct fpl_rect source,
     if (zoom != 1) {
         if (!finite_value(focus.x) || !finite_value(focus.y))
             return false;
-        crop.width /= zoom;
-        crop.height /= zoom;
-        crop.x = crop_origin(focus.x, source.x, source.width, crop.width);
-        crop.y = crop_origin(focus.y, source.y, source.height, crop.height);
+        if (fpl_display_policies.tap)
+            fpl_display_policies.tap(&crop, focus.x, focus.y, zoom);
+        else
+#ifdef FPL_EXTERNAL_FEATURES
+            return false;
+#else
+            fpl_tap_crop(&crop, focus.x, focus.y, zoom);
+#endif
     }
     if (!valid_rect(crop))
         return false;
