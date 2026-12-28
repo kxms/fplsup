@@ -9,15 +9,27 @@ the file removes the feature.
 **Status: tested by emulation against the 3.02 image and on 130 real fp L
 photos, 8 of them with lamp bands; not yet confirmed on a camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Flicker** on the fpSup page opens a page with these settings, on two
+tabs; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
 | Flicker Shutter | **on**/off | With mains flicker detected in A or P with Auto ISO, no automatic limit is faster than 1/100 or 1/120 |
 | Flicker Band Fix | Off, **Auto**, Always | Removes light bands from the RAW before the DNG is saved and the JPEG developed |
-| Row Noise Fix | **on**/off | From ISO 400: removes the small offset that readout adds to whole rows |
+| Row Noise Fix | Off, **ISO 1600+**, ISO 400+ | Removes the small offset that readout adds to whole rows, from this ISO |
 | Flicker Rate Match | **on**/off | Learns the pulse rate of a light from one banded photo and moves later shutter speeds to whole pulses |
-| Flicker Measured | e.g. 500.0 Hz | The learned rate; press to clear it |
+| Flicker Measured | e.g. 500.0 Hz, Forget | The learned rate; Forget clears it |
+| Time per Photo | e.g. 0.8 s | How long this feature worked on the last photo while it was saved |
+| Flicker Log | on/**off** | Describes each photo with corrected bands in `fpSup/BANDnnn.LOG` |
 
 Settings are kept in `fpSup/FLICKER.CFG`. `python3 flicker/read_log.py FILE`
 prints a `BANDnnn.LOG`.
@@ -44,10 +56,10 @@ that measurement alone is 0.12 to 0.22 %):
 
 | | 1000 Hz before | after | 2000 Hz before | after |
 |---|---|---|---|---|
-| SDIM1021 | 1.63 % | 0.24 % | 0.46 % | 0.24 % |
-| SDIM1022 | 1.56 % | 0.30 % | 0.70 % | 0.21 % |
-| SDIM1023 | 1.03 % | 0.24 % | 1.26 % | 0.19 % |
-| SDIM1024 | 2.11 % | 0.22 % | 1.32 % | 0.15 % |
+| photo 1 | 1.63 % | 0.24 % | 0.46 % | 0.24 % |
+| photo 2 | 1.56 % | 0.30 % | 0.70 % | 0.21 % |
+| photo 3 | 1.03 % | 0.24 % | 1.26 % | 0.19 % |
+| photo 4 | 2.11 % | 0.22 % | 1.32 % | 0.15 % |
 
 | Other checks | Result |
 |---|---|
@@ -63,6 +75,9 @@ appear at all. Once the rate is known, Flicker Rate Match sets exactly 4.
 
 ## Limits
 
+- Without bands a row's offset is added to four packed 14-bit pixels at a time
+  (`band_add14`). Blocks with pixels in the top eighth, or that would fall below
+  zero, are put back and take the ordinary way, so the result is the same.
 - Under 100/120 Hz light, no shutter faster than 1/100 or 1/120 is free of
   banding by timing alone. In bright light at base ISO the fast shutter is
   needed for exposure, so only the band fix helps there.
@@ -82,11 +97,15 @@ appear at all. Once the rate is known, Flicker Rate Match sets exactly 4.
   At sharp edges between two lamps' light a little banding can remain.
 - Row noise with wider spacing than about 12 rows is not removed, as it looks
   like the scene; nor is column noise.
-- The photo part costs time: about 0.2 billion instructions per photo to look for
-  fine bands, about 1 more to remove them, 0.45 more from ISO 400 for row noise, up to 1.1 more for broad bands.
-  Whether that slows down a series shows only on a camera.
+- The photo part costs time while the photo is saved. In billions of
+  instructions for a full-size photo: 0.07 to 0.13 to look for bands (least in an
+  even photo without any), 0.11 more to look for row noise from the ISO that is
+  set, 0.1 to correct row noise and 0.25 to 0.6 to correct bands. Row noise is
+  found in nearly every photo at high ISO. Whatever was found is removed in one
+  pass over the photo. Time per Photo shows the camera's own measurement.
 - Clipped highlights cannot be recovered.
-- Each corrected photo is described in `fpSup/BANDnnn.LOG`: per colour site, four
+- A log being written while the next photo is taken can mix the two photos.
+- With Flicker Log on, each photo with corrected bands is described in `fpSup/BANDnnn.LOG`: per colour site, four
   cosine and four sine terms of the natural log of the light, then the fine wave
   and the row noise found. For broad bands, multiplying
   `raw - black` by the exponential of that wave restores the original to about
@@ -100,4 +119,5 @@ python3 features/build_standalone.py flicker dist/FLICKER.BIN
 clang -O2 -std=c11 flicker/band.c flicker/shutter.c flicker/test_band.c -lm -o dist/test_band
 dist/test_band exact; dist/test_band shutter; dist/test_band flicker 1 0 28; dist/test_band clean 1 0 90
 python3 flicker/test_flicker.py MAIN.bin dist/FLICKER.BIN   # needs unicorn
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/FLICKER.BIN   # the menu, run by your card's loader
 ```

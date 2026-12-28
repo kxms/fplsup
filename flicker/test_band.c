@@ -10,6 +10,7 @@
 
 enum { W = 3840 };
 static struct band_work work;
+static const struct band_plan none;
 static uint64_t seed = 1;
 static double uniform(void) { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (double)(seed >> 33) / 2147483648.0; }
 static float normal[1 << 16];
@@ -116,19 +117,19 @@ static void exact(void)
     for (unsigned fmt = 0; fmt < 3; fmt++) for (int t = 0; t < 400; t++) {
         for (unsigned i = 0; i < sizeof a; i++) a[i] = b[i] = (uint8_t)(uniform() * 256);
         if (fmt == 2) for (unsigned x = 0; x < W; x++) put(a, x, 2, (unsigned)(uniform() * 16384)), put(b, x, 2, get(a, x, 2));
-        int e = 10240 + (int)(uniform() * 19600), o = 10240 + (int)(uniform() * 19600);
-        if (!t) e = o = 16384;
-        if (!t) { band_row(b, W, fmt, e, o); assert(!memcmp(a, b, sizeof a)); continue; }
-        band_row(a, W, fmt, e, o); band_row_reference(b, W, fmt, e, o);
+        int e = (int)(uniform() * 39200) - 12288, o = (int)(uniform() * 39200) - 12288;
+        if (!t) { band_row(b, W, fmt, 0, 0, 0); assert(!memcmp(a, b, sizeof a)); continue; }
+        const int more = (int)(uniform() * 200) - 100;
+        band_row(a, W, fmt, e, o, more); band_row_reference(b, W, fmt, e, o, more);
         assert(!memcmp(a, b, sizeof a));
     }
-    for (unsigned fmt = 0; fmt < 3; fmt++) for (int g = 10240; g < 29000; g += 977) {
+    for (unsigned fmt = 0; fmt < 3; fmt++) for (int g = -12288; g < 26000; g += 1954) {
         unsigned white = fmt ? 16383 : 4095, last = 0;
         for (unsigned v = 0; v <= white; v++) {
             uint8_t r[16] = {0}; for (int i = 0; i < 8; i++) put(r, i, fmt, v);
-            band_row(r, 8, fmt, g, g);
+            band_row(r, 8, fmt, g, g, 0);
             unsigned o = get(r, 3, fmt);
-            assert(o <= white && o + (g < 16384) >= last); last = o;
+            assert(o <= white && o + (g < 0) >= last); last = o;
         }
         assert(last == white);
     }
@@ -190,8 +191,8 @@ int main(int argc, char **argv)
             render(s, h, fmt);
             struct band_image im = image(h, fmt);
             double before = error(h, fmt), after = before;
-            bool ok = band_find(&im, BAND_AUTO, &work, &m);
-            if (ok) { band_correct(&im, &m); after = error(h, fmt); }
+            bool ok = band_find(&im, BAND_AUTO, &work, &none, &m);
+            if (ok) { const struct band_plan plan = {.broad = &m}; plan_correct(&im, &plan); after = error(h, fmt); }
             total++; found += ok;
             const bool bad = ok && after > before && after > 0.004, half = ok && !bad && after > before * 0.5 && after > 0.004;
             fail += bad; part += half;
@@ -210,7 +211,7 @@ int main(int argc, char **argv)
         render(s, 4160, fmt);
         struct band_image im = image(4160, fmt);
         for (int mode = 1; mode < 3; mode++)
-            if (band_find(&im, (enum band_mode)mode, &work, &m)) {
+            if (band_find(&im, (enum band_mode)mode, &work, &none, &m)) {
                 hits[mode]++;
                 printf("FALSE %-9s mode %d cycles %.2f strength %.3f score %.0f\n", names[s.scene], mode, m.cycles, m.strength, m.score);
             }

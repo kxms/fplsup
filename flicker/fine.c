@@ -12,8 +12,8 @@
 static unsigned fine_sample(const struct band_image *im, unsigned site, unsigned part, struct fine_work *w)
 {
     enum { RING = 64, FULL = 2 * FINE_REACH + 1 };
-    const unsigned stride = band_stride(im), pairs = im->height / 2, step = site < 4 ? 2 : 1;
-    const int black = limits(im->format).black, high = im->format ? 15900 : 3975;
+    const unsigned stride = band_stride(im), pairs = im->height / 2;
+    const int black = limits(im->format).black;
     /* Short runs spread over the whole strip: scene detail averages out. */
     const unsigned pitch = im->width / FINE_STRIPS & ~7u, apart = (part ? pitch / 4 : pitch) / (FINE_STRIP_PX / 8) & ~7u,
         first = part ? (part - 1) * (pitch / 4) & ~7u : 0;
@@ -26,20 +26,18 @@ static unsigned fine_sample(const struct band_image *im, unsigned site, unsigned
     }
     for (unsigned b = 0; b < pairs; b++)
         for (unsigned k = 0; k < FINE_STRIPS; k++) {
-            int total = 0, clipped = 0, count = 0;
+            int total = 0, clipped = 0;
+            const int count = site < 4 ? FINE_STRIP_PX / 2 : FINE_STRIP_PX * 2;
             for (unsigned r = 0; r < 2; r++) {
                 if (site < 4 && site >> 1 != r) continue;
-                const uint8_t *row = im->data + (2 * b + r) * stride;
-                for (unsigned g = 0; g < FINE_STRIP_PX / 8; g++) {
-                    const unsigned x0 = first + k * pitch + g * apart;
-                    for (unsigned x = x0 + (site < 4 ? site & 1 : 0); x < x0 + 8; x += step) {
-                        const int v = (int)pixel(row, x, im->format);
-                        clipped += v >= high;
-                        total += v - black;
-                        count++;
-                    }
+                struct taken t;
+                take(im->data + (2 * b + r) * stride, first + k * pitch, FINE_STRIP_PX / 8, apart, im->format, &t);
+                for (unsigned c = 0; c < 2; c++) {
+                    if (site < 4 && (site & 1) != c) continue;
+                    total += (int)t.sum[c]; clipped += (int)t.clipped[c];
                 }
             }
+            total -= black * count;
             /* 1/2 to 4 counts of resolution are plenty: the noise is larger. */
             const int mean = im->format ? total * 4 / count : total * 16 / count;
             const uint16_t now = clipped * 16 > count || mean < 24 ? 0 : (uint16_t)(mean > 65535 ? 65535 : mean);
@@ -200,13 +198,13 @@ static void fine_look(const struct fine_work *w, unsigned pairs, float cycles, u
 static float fine_even(struct fine_work *w, unsigned pairs, float *cycles)
 {
     for (unsigned pass = 0; ; pass++) {
-        fine_look(w, pairs, *cycles, 0, 1, w->next, w->noise[0]);
+        fine_look(w, pairs, *cycles, 0, 1, w->next, w->light.noise[0]);
         if (pass == 3) break;
         float re = 0, im = 0;
         for (unsigned k = 0; k < FINE_STRIPS; k++) for (unsigned j = 1; j < FINE_NODES; j++) {
             const struct fine_wave a = w->next[k][j - 1], b = w->next[k][j];
-            if (w->noise[0][k][j] < 0 || w->noise[0][k][j - 1] < 0) continue;
-            const float g = 1 / (1e-6f + w->noise[0][k][j] + w->noise[0][k][j - 1]);
+            if (w->light.noise[0][k][j] < 0 || w->light.noise[0][k][j - 1] < 0) continue;
+            const float g = 1 / (1e-6f + w->light.noise[0][k][j] + w->light.noise[0][k][j - 1]);
             re += g * (b.re * a.re + b.im * a.im); im += g * (b.im * a.re - b.re * a.im);
         }
         *cycles += angle(im, re) * (FINE_NODES - 1);
@@ -214,7 +212,7 @@ static float fine_even(struct fine_work *w, unsigned pairs, float *cycles)
     }
     float v[FINE_STRIPS * FINE_NODES];
     const struct fine_wave *z = &w->next[0][0];
-    const float *noise = &w->noise[0][0][0];
+    const float *noise = &w->light.noise[0][0][0];
     const unsigned cells = FINE_STRIPS * FINE_NODES;
     unsigned usable = 0, clear = 0;
     for (unsigned i = 0; i < cells; i++) v[i] = noise[i] < 0 ? -1 : square(z[i]) * 1000;
@@ -233,9 +231,9 @@ static float fine_even(struct fine_work *w, unsigned pairs, float *cycles)
 static float fine_join(struct fine_work *w, unsigned h, float *above)
 {
     float v[FINE_COLUMNS * FINE_NODES];
-    const float *noise = &w->noise[h][0][0];
+    const float *noise = &w->light.noise[h][0][0];
     const unsigned cells = FINE_COLUMNS * FINE_NODES;
-    struct fine_wave (*map)[FINE_NODES] = w->map[h], *z = &map[0][0], *to = &w->next[0][0];
+    struct fine_wave (*map)[FINE_NODES] = w->light.map[h], *z = &map[0][0], *to = &w->next[0][0];
     float size = 0;
     /* A lamp may light a small part of the frame: then the brightest fifth decides. */
     for (float share = 0.5f; share < 0.9f; share += 0.3f) {
@@ -289,7 +287,7 @@ static void fine_judge(const struct band_image *im, struct fine_work *w, const s
                 float wave = 0;
                 for (unsigned h = 0; h < FINE_HARMONICS; h++) {
                     if (!(m->over[h] > 0)) continue;
-                    const struct fine_wave a = w->map[h][column][j], e = w->map[h][column][j + 1];
+                    const struct fine_wave a = w->light.map[h][column][j], e = w->light.map[h][column][j + 1];
                     const float q = turns * (float)(h + 1) * ((float)b + 0.25f);
                     wave += (a.re + (e.re - a.re) * up) * cosine(q) - (a.im + (e.im - a.im) * up) * sine(q);
                 }
@@ -303,7 +301,7 @@ static void fine_judge(const struct band_image *im, struct fine_work *w, const s
                 take = off > 2 * doubt ? 1 + (g - 1) * (1 - 2 * doubt / off) : 1;
                 take = take < 0 ? 0 : take > JUDGE_MOST ? JUDGE_MOST : take;
             }
-            w->take[column][t] = take;
+            w->light.take[column][t] = take;
         }
     }
 }
@@ -335,10 +333,10 @@ static bool fine_finish(const struct band_image *im, struct fine_work *w, struct
                 float weight[FINE_NODES];
                 fine_nodes(w->strip[k], pairs, t * 2, z, weight);
                 for (unsigned j = 0; j < FINE_NODES; j++) {
-                    const float noise = w->noise[h][4 * k][j];
+                    const float noise = w->light.noise[h][4 * k][j];
                     if (noise < 0 || !(weight[j] > 0)) continue;
                     const float trust = size / (size + 3 * noise);
-                    const struct fine_wave m = w->map[h][4 * k][j];
+                    const struct fine_wave m = w->light.map[h][4 * k][j];
                     re += trust * (z[j].re * m.re + z[j].im * m.im);
                     im_ += trust * (z[j].im * m.re - z[j].re * m.im);
                     own += trust * square(z[j]); map += trust * square(m);
@@ -443,55 +441,19 @@ bool fine_find(const struct band_image *im, struct fine_work *w, struct fine_mod
     for (unsigned quarter = 0; quarter < 4; quarter++) {
         fine_sample(im, 4, 1 + quarter, w);
         for (unsigned h = 0; h < FINE_HARMONICS; h++)
-            fine_look(w, pairs, out->cycles * (float)(h + 1), quarter, 4, w->map[h], w->noise[h]);
+            fine_look(w, pairs, out->cycles * (float)(h + 1), quarter, 4, w->light.map[h], w->light.noise[h]);
     }
     return fine_finish(im, w, out);
 }
 
-void fine_correct(const struct band_image *im, const struct fine_work *w, const struct fine_model *m)
+void fine_keep(const struct fine_work *w, struct fine_kept *to)
 {
-    const uint32_t stride = band_stride(im), blocks = im->width / FINE_BLOCK, bytes = stride / (im->width / 8) * (FINE_BLOCK / 8);
-    const float span = (float)(FINE_NODES - 1) / (float)(im->height / 2), row = m->cycles / (float)im->height;
-    const float pitch = (float)FINE_COLUMNS / (float)im->width;
-    for (uint32_t y = 0; y < im->height; y++) {
-        const float at = (float)(y >> 1) * span;
-        const unsigned j = at < FINE_NODES - 1 ? (unsigned)at : FINE_NODES - 2;
-        const float up = at - (float)j, down = 1 - up;
-        float level[FINE_COLUMNS][2];
-        for (unsigned k = 0; k < FINE_COLUMNS; k++) level[k][0] = level[k][1] = 0;
-        const float tile = (float)(y >> 1) / (float)(im->height / 2 / FINE_TILES + 1) - 0.5f;
-        const unsigned upper = tile < 0 ? 0 : tile < FINE_TILES - 2 ? (unsigned)tile : FINE_TILES - 2;
-        const float lower = tile < 0 ? 0 : tile > FINE_TILES - 1 ? 1 : tile - (float)upper;
-        for (unsigned h = 0; h < FINE_HARMONICS; h++) {
-            if (!(m->over[h] > 0)) continue;
-            const float t = row * (float)(h + 1) * (float)y, c = cosine(t), s = sine(t);
-            struct fine_wave turn[2];
-            for (unsigned x = 0; x < 2; x++) {
-                const struct fine_wave a = m->site[(y & 1) * 2 + x][h];
-                turn[x] = (struct fine_wave){a.re * c - a.im * s, a.im * c + a.re * s};
-            }
-            for (unsigned k = 0; k < FINE_COLUMNS; k++) {
-                const struct fine_wave a = w->map[h][k][j], b = w->map[h][k][j + 1];
-                const float re = a.re * down + b.re * up, im_ = a.im * down + b.im * up;
-                level[k][0] += re * turn[0].re - im_ * turn[0].im;
-                level[k][1] += re * turn[1].re - im_ * turn[1].im;
-            }
-        }
-        for (unsigned k = 0; k < FINE_COLUMNS; k++) {
-            const float take = w->take[k][upper] + (w->take[k][upper + 1] - w->take[k][upper]) * lower;
-            level[k][0] *= take; level[k][1] *= take;
-        }
-        uint8_t *to = im->data + y * stride;
-        for (unsigned b = 0; b < blocks; b++, to += bytes) {
-            const float x = ((float)b + 0.5f) * FINE_BLOCK * pitch - 0.5f;
-            const unsigned k = x < 0 ? 0 : x > FINE_COLUMNS - 2 ? FINE_COLUMNS - 2 : (unsigned)x;
-            const float right = x < 0 ? 0 : x > FINE_COLUMNS - 1 ? 1 : x - (float)k;
-            int gain[2];
-            for (unsigned c = 0; c < 2; c++) {
-                const float v = 1 + level[k][c] + (level[k + 1][c] - level[k][c]) * right;
-                gain[c] = (int)(16384 / (v < 0.6f ? 0.6f : v > 1.6f ? 1.6f : v) + 0.5f);
-            }
-            band_row(to, b + 1 < blocks ? FINE_BLOCK : im->width - b * FINE_BLOCK, im->format, gain[0], gain[1]);
-        }
+    const float *map = &w->light.map[0][0][0].re, *take = &w->light.take[0][0];
+    int16_t *m = &to->map[0][0][0][0];
+    uint8_t *t = &to->take[0][0];
+    for (unsigned i = 0; i < sizeof to->map / sizeof *m; i++) {
+        const float v = map[i] * 16384;
+        m[i] = (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v + (v < 0 ? -0.5f : 0.5f));
     }
+    for (unsigned i = 0; i < sizeof to->take; i++) t[i] = (uint8_t)(take[i] * 128 + 0.5f);
 }

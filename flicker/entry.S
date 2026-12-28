@@ -32,113 +32,281 @@ fpl_exposure_original:
     ldr pc, 1f
 1:  .word 0xc0223a70
 
-/* void band_rowNN(row, width, constants): v += (v - black) * gain, fading out
- * near white. d6 gain, d7 black, d8 white, d9 cap, d10 zero, d11/d12 byte
- * tables, q7 shifts; d0-d5 work. The kernel does not save d16-d31. */
-.macro band_loop name, bits, bytes, knee
+/* Packed pixels, 8 at a time in d0-d15 (the kernel does not save d16-d31).
+ * unpack: q0 holds two groups of 4 pixels, first byte first; gives 8 values.
+ * pack: the reverse. */
+.macro unpack bits
+    vrev64.8 q0, q0
+    vshl.i64 q1, q0, #(2 * \bits)
+    vsri.64 q1, q0, #32
+    vshl.i32 q0, q1, #\bits
+    vsri.32 q0, q1, #16
+    vshr.u16 q0, q0, #(16 - \bits)
+.endm
+.macro pack bits
+    vshr.u32 q1, q0, #16
+    vsli.32 q1, q0, #\bits
+    vshr.u64 q0, q1, #32
+    vsli.64 q0, q1, #(2 * \bits)
+    vshl.i64 q0, q0, #(64 - 4 * \bits)
+    vrev64.8 q0, q0
+.endm
+
+/* void band_lineNN(row, units, gains, constants): v += (v - black) * gain +
+ * offset, fading out near white; see band_row_reference. A unit is 8 pixels,
+ * 8 units share one pair of gains (even, odd column). The next unit is read
+ * before one is written, as whole registers reach one or two bytes too far. */
+.macro line_work bits, knee
+    unpack \bits
+    vsub.i16 q1, q0, q4
+    vsub.i16 q2, q5, q0
+    vqrdmulh.s16 q1, q1, q3
+    vqshl.s16 q2, q2, #(15 - \knee)
+    vadd.i16 q1, q1, q7
+    vqrdmulh.s16 q1, q1, q2
+    vadd.i16 q0, q0, q1
+    vmin.s16 q0, q0, q5
+    vmax.s16 q0, q0, q6
+    pack \bits
+.endm
+.macro band_line name, bits, knee
 .global \name
 .type \name, %function
 \name:
+    push {r4-r6, lr}
     vpush {d8-d15}
-    vldmia r2, {d6-d10}
-    add r2, r2, #40
-    vldmia r2!, {d11, d12}
-    vldmia r2, {d14, d15}
-1:  vld1.8 {d0}, [r0]
-    vtbl.8 d2, {d0}, d11
-    vtbl.8 d3, {d0}, d12
-    vshl.u32 q1, q1, q7
-    vshrn.i32 d0, q1, #16
-    vshr.u16 d0, d0, #(16 - \bits)
-    vsub.i16 d1, d0, d7
-    vsub.i16 d2, d8, d0
-    vmin.s16 d2, d2, d9
-    vmull.s16 q2, d1, d6
-    vrshrn.i32 d1, q2, #14
-    vmull.s16 q2, d1, d2
-    vrshrn.i32 d1, q2, #\knee
-    vadd.i16 d0, d0, d1
-    vmin.s16 d0, d0, d8
-    vmax.s16 d0, d0, d10
-    vmovl.u16 q1, d0
-    vshr.u64 q2, q1, #32
-    vsli.64 q2, q1, #\bits
-    vsli.64 d5, d4, #(2 * \bits)
-    vshl.i64 d5, d5, #(64 - 4 * \bits)
-    vrev64.8 d5, d5
-    vst1.32 {d5[0]}, [r0]!
-    vst1.16 {d5[2]}, [r0]!
-    .if \bytes == 7
-    vst1.8 {d5[6]}, [r0]!
+    vld1.16 {d8[], d9[]}, [r3]!
+    vld1.16 {d10[], d11[]}, [r3]!
+    vld1.16 {d14[], d15[]}, [r3]!
+    ldrh r5, [r3]
+    vmov.i16 q6, #0
+    mov r3, #(\bits / 2)
+    mov r4, r0
+    vld1.8 {d0}, [r4], r3
+    vld1.8 {d1}, [r4], r3
+1:  vld1.32 {d6[]}, [r2], r5
+    mov r6, #8
+    vmov d7, d6
+2:  pld [r4, #256]
+    line_work \bits, \knee
+    subs r1, r1, #1
+    beq 3f
+    vld1.8 {d4}, [r4], r3
+    vld1.8 {d5}, [r4], r3
+    vst1.8 {d0}, [r0], r3
+    vst1.8 {d1}, [r0], r3
+    subs r6, r6, #1
+    vmov q0, q2
+    bne 2b
+    b 1b
+3:  vst1.8 {d0}, [r0], r3
+    vst1.32 {d1[0]}, [r0]!
+    vst1.16 {d1[2]}, [r0]!
+    .if \bits == 14
+    vst1.8 {d1[6]}, [r0]
     .endif
-    subs r1, r1, #4
-    bne 1b
     vpop {d8-d15}
-    bx lr
+    pop {r4-r6, pc}
 .endm
-    band_loop band_row12, 12, 6, 9
-    band_loop band_row14, 14, 7, 11
+    band_line band_line12, 12, 9
+    band_line band_line14, 14, 11
 
-/* uint32_t band_sum14(row, width): sum of packed 14-bit pixels. */
-.global band_sum14
-.type band_sum14, %function
-band_sum14:
-    vpush {d8-d15}
-    adr r2, 3f
-    vldmia r2!, {d11, d12}
-    vldmia r2, {d14, d15}
-    vmov.i32 q3, #0
-1:  vld1.8 {d0}, [r0]
-    add r0, r0, #7
-    vtbl.8 d2, {d0}, d11
-    vtbl.8 d3, {d0}, d12
-    vshl.u32 q1, q1, q7
-    vshr.u32 q1, q1, #18
-    vadd.i32 q3, q3, q1
-    subs r1, r1, #4
-    bne 1b
-    vadd.i32 d6, d6, d7
-    vpadd.i32 d6, d6, d6
-    vmov.32 r0, d6[0]
-    vpop {d8-d15}
-    bx lr
-
-/* void band_add14(row, width, offset): white stays white. */
+/* uint64_t band_add14(row, units, shifted): adds one number to packed 14-bit
+ * pixels, 4 at a time as one 64-bit sum, which is exact as long as every result
+ * fits. Of the value returned bits 63, 49, 35 and 21 are set if a pixel is in
+ * the top eighth (before adding, or after for a number below 0) or fell below 0.
+ * Adding the opposite then restores the row. Eight bytes are written for seven;
+ * the last is as it was. A unit is 8 pixels. */
 .global band_add14
 .type band_add14, %function
 band_add14:
+    vpush {d8-d11}
+    vmov d6, r2, r3
+    vmov d7, d6
+    vshr.s64 q4, q3, #63
+    vand q4, q4, q3                 @ what is below 0 first, what is above after the look
+    vsub.i64 q3, q3, q4
+    vmov.i32 q5, #0
+    mov r2, r0
+    mov r3, #7
+1:  vld1.8 {d0}, [r0], r3
+    vld1.8 {d1}, [r0], r3
+    pld [r0, #256]
+    vrev64.8 q0, q0
+    vadd.i64 q0, q0, q4
+    vshl.i64 q1, q0, #1
+    vand q1, q1, q0
+    vshl.i64 q2, q1, #1
+    vand q1, q1, q2
+    vadd.i64 q0, q0, q3
+    vorr q5, q5, q1
+    vrev64.8 q0, q0
+    subs r1, r1, #1
+    vst1.8 {d0}, [r2], r3
+    vst1.8 {d1}, [r2], r3
+    bne 1b
+    vorr d10, d10, d11
+    vmov r0, r1, d10
+    vpop {d8-d11}
+    bx lr
+
+/* unsigned band_waves(v, end, waves): see band.c. d0-d11 are the waves: c, s,
+ * rc, rs, x, y, xx, xy, yy, xz, yz, and z with zz. */
+.global band_waves
+.type band_waves, %function
+band_waves:
+    push {r4, lr}
     vpush {d8-d15}
+    vldmia r2, {d0-d11}
+    movw r12, #0x6b28               @ 1e9: this and more is no value
+    movt r12, #0x4e6e
+    vmov.f32 d12, #1.0
+    mov r4, #0
+1:  ldr r3, [r0], #4
+    vmul.f32 d14, d0, d2
+    cmp r3, r12
+    vmul.f32 d15, d1, d2
+    bge 2f
+    vdup.32 d13, r3
+    vmov.32 d12[1], r3
+    vadd.f32 d4, d4, d0
+    vadd.f32 d5, d5, d1
+    vmla.f32 d6, d0, d0
+    vmla.f32 d7, d0, d1
+    vmla.f32 d8, d1, d1
+    vmla.f32 d9, d0, d13
+    vmla.f32 d10, d1, d13
+    vmla.f32 d11, d12, d13
+    add r4, r4, #1
+2:  vmls.f32 d14, d1, d3
+    cmp r0, r1
+    vmla.f32 d15, d0, d3
+    vmov d0, d14
+    vmov d1, d15
+    bne 1b
+    vstmia r2, {d0-d11}
+    mov r0, r4
+    vpop {d8-d15}
+    pop {r4, pc}
+
+/* void band_judge(rows, size, unit, out): the sums over the even and the odd
+ * columns in rows_find, side by side. rows: a, b, c, d and now. */
+.global band_judge
+.type band_judge, %function
+band_judge:
+    push {r4-r6, lr}
+    vpush {d8}
+    vdup.32 d6, r2
+    vldr d7, 3f
+    vdup.32 d8, d7[1]
+    vmov.i32 q0, #0
+    ldm r0, {r4, r5, r6, r12, lr}
+    mov r0, #16
+1:  vld1.32 {d2}, [r6]!
+    vld1.32 {d4}, [r4]!
+    vshl.i32 d2, d2, #2
+    vld1.32 {d5}, [r5]!
+    vsub.i32 d2, d2, d4
+    vld1.32 {d4}, [r12]!
+    vsub.i32 d2, d2, d5
+    vld1.32 {d5}, [lr]!
+    vsub.i32 d2, d2, d4
+    vld1.32 {d3}, [r1]
+    vsub.i32 d2, d2, d5
+    vadd.f32 d4, d3, d3
+    vcvt.f32.s32 d2, d2
+    vadd.f32 d4, d4, d4
+    vmul.f32 d2, d2, d6
+    vneg.f32 d5, d4
+    vmin.f32 d2, d2, d4
+    vmul.f32 d4, d3, d3
+    vmax.f32 d2, d2, d5
+    vrecpe.f32 d5, d4
+    vrecps.f32 d4, d4, d5
+    vmul.f32 d5, d5, d4
+    vmla.f32 d0, d2, d5
+    vabs.f32 d2, d2
+    vadd.f32 d1, d1, d5
+    vsub.f32 d2, d2, d3
+    vmla.f32 d3, d2, d7[0]
+    vadd.f32 d3, d3, d8
+    subs r0, r0, #1
+    vst1.32 {d3}, [r1]!
+    bne 1b
+    vst1.32 {d0, d1}, [r3]
+    vpop {d8}
+    pop {r4-r6, pc}
+.balign 8
+3:  .float 0.03125, 0.001
+
+/* void band_takeNN(from, units, apart, out): sums and numbers of clipped
+ * pixels in even and odd columns, over units of 8 pixels `apart` bytes apart. */
+.macro band_take name, bits, high
+.global \name
+.type \name, %function
+\name:
+    vpush {d8-d11}
+    movw r12, #\high
+    vdup.16 q5, r12
+    vmov.i32 q3, #0
+    vmov.i16 q4, #0
+    mov r12, #(\bits / 2)
+    sub r2, r2, r12
+1:  vld1.8 {d0}, [r0], r12
+    vld1.8 {d1}, [r0], r2
+    unpack \bits
+    vcge.u16 q1, q0, q5
+    vaddw.u16 q3, q3, d0
+    vsub.i16 q4, q4, q1
+    vaddw.u16 q3, q3, d1
+    subs r1, r1, #1
+    bne 1b
+    vadd.i32 d6, d6, d7
+    vaddl.u16 q1, d8, d9
+    vadd.i32 d7, d2, d3
+    vst1.32 {d6, d7}, [r3]
+    vpop {d8-d11}
+    bx lr
+.endm
+    band_take band_take12, 12, 3975
+    band_take band_take14, 14, 15900
+
+/* void band_bytes(row, groups, out): 4 pixels of 14 bits are 7 bytes. Adds up
+ * each of the 7, and the upper part of those that hold two pixels. An even
+ * number of groups, no more than 256. */
+.global band_bytes
+.type band_bytes, %function
+band_bytes:
+    vpush {d8, d9}
     adr r3, 3f
-    vldmia r3!, {d11, d12}
-    vldmia r3, {d14, d15}
-    vdup.16 d7, r2
-    movw r3, #16383
-    vdup.16 d8, r3
-    vmov.i16 d10, #0
-1:  vld1.8 {d0}, [r0]
-    vtbl.8 d2, {d0}, d11
-    vtbl.8 d3, {d0}, d12
-    vshl.u32 q1, q1, q7
-    vshrn.i32 d0, q1, #16
-    vshr.u16 d0, d0, #2
-    vceq.i16 d1, d0, d8
-    vadd.i16 d0, d0, d7
-    vmin.s16 d0, d0, d8
-    vmax.s16 d0, d0, d10
-    vbit d0, d8, d1
-    vmovl.u16 q1, d0
-    vshr.u64 q2, q1, #32
-    vsli.64 q2, q1, #14
-    vsli.64 d5, d4, #28
-    vshl.i64 d5, d5, #8
-    vrev64.8 d5, d5
-    vst1.32 {d5[0]}, [r0]!
-    vst1.16 {d5[2]}, [r0]!
-    vst1.8 {d5[6]}, [r0]!
+    vld1.8 {d8}, [r3]
+    vmov d9, d8
+    vmov.i16 q1, #0
+    vmov.i16 q2, #0
+    mov r3, #7
+    tst r1, #2                      @ in turns of 4 groups, the first may be half a turn
+    addne r1, r1, #2
+    bne 2f
+1:    vld1.8 {d0}, [r0], r3
+    vld1.8 {d1}, [r0], r3
+    vaddw.u8 q1, q1, d0
+    vshl.u8 q3, q0, q4
+    vaddw.u8 q1, q1, d1
+    vaddw.u8 q2, q2, d6
+    vaddw.u8 q2, q2, d7
+2:    vld1.8 {d0}, [r0], r3
+    vld1.8 {d1}, [r0], r3
+    vaddw.u8 q1, q1, d0
+    vshl.u8 q3, q0, q4
+    vaddw.u8 q1, q1, d1
+    vaddw.u8 q2, q2, d6
+    vaddw.u8 q2, q2, d7
+    pld [r0, #192]
     subs r1, r1, #4
     bne 1b
-    vpop {d8-d15}
+    vst1.16 {d2, d3, d4, d5}, [r2]
+    vpop {d8, d9}
     bx lr
 .balign 8
-3:  .word 0xff000102, 0xff010203, 0xff030405, 0xffff0506, 8, 14, 12, 18
+3:  .byte -8, -2, -8, -4, -8, -6, -8, -8
 .balign 4

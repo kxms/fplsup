@@ -1,6 +1,6 @@
 /* Flicker-safe shutter, light band and row noise correction for fp L 3.02. */
-/* build: -Os */
-#include "standalone.h"
+/* build: -Oz */
+#include "menu.h"
 #include "band.h"
 #include "shutter.h"
 #include "band.c"
@@ -10,9 +10,9 @@
 #define FPL_LOG_PATH "\\fpSup\\BAND000.LOG"
 #define FPL_CFG_PATH "\\fpSup\\FLICKER.CFG"
 
-enum setting { SET_SHUTTER, SET_BAND, SET_RATE, SET_ROWS, SETTINGS };
+enum setting { SET_SHUTTER, SET_BAND, SET_RATE, SET_ROWS, SET_LOG, SETTINGS };
 enum { CFG_MAGIC = 0x314b4c46, CFG_WORDS = SETTINGS + 2, LOG_MAGIC = 0x32444e42 };
-enum { WORK_LOAD = 1, WORK_SAVE = 2, WORK_LOG = 4, RECORDS = 8, RATE_US = 1800000000 };
+enum { WORK_LOAD = 1, WORK_SAVE = 2, WORK_LOG = 4, RATE_US = 1800000000 };
 enum { TV_100 = 6803, TV_120 = 7073 };
 
 /* One corrected photo: what was divided out, so it can be multiplied back. */
@@ -25,21 +25,23 @@ struct record {
     struct fine_model fine;     /* bands finer than 64 rows, all 0 = none */
     float row_noise;            /* counts removed from single rows, 0 = none */
 };
-struct journal { uint32_t magic, count, record_bytes, reserved; struct record record[RECORDS]; };
+/* A log file: one photo. The photo task finds its bands right here; nobody else writes it. */
+struct journal { uint32_t magic, count, record_bytes, reserved; struct record record; };
 struct state {
     struct worker worker;
     struct band_work work;
-    struct band_model slow;                 /* used by the photo task only, too large for its stack */
-    struct fine_model fine;
+    struct fine_kept light;                 /* its map, while the search for broad bands uses `work` */
     struct journal journal;
     /* Measured light: written by the photo task, read by the exposure task. */
     volatile int32_t rate, planned, gain;
     volatile uint32_t rate_at;
-    char rate_text[12];
-    uint32_t log_index, photos;
+    char rate_text[12], time_text[8];
+    uint32_t log_index, photos;             /* log_index: first free number after the first log */
+    uint32_t numbered;
+    struct menu menu;
     struct row rows[SETTINGS + 2];
-    const char *names[3];
-    struct slot { struct state *state; uint32_t index; } slots[SETTINGS];
+    uint32_t offered;                       /* rows in use */
+    const char *names[3], *from[3], *rates[2], *times[1];
     volatile uint32_t value[SETTINGS];
     uint32_t claimed[GROUPS];
     uint32_t touched;
@@ -68,21 +70,16 @@ static void apply(const struct state *s)
 }
 
 /* ---- card files, only from the worker task ---- */
-static const uint8_t limit[SETTINGS] = {2, 3, 2, 2};
+static const uint8_t limit[SETTINGS] = {2, 3, 2, 3, 2};
 static void load(struct state *s)
 {
-    char path[] = FPL_LOG_PATH;
-    /* Continue after the newest journal; never overwrite an older one. */
-    uint32_t first[4];
-    while (s->log_index < 999 && card_file(&s->worker, path, first, sizeof first, false)) {
-        s->log_index++;
-        for (unsigned i = 13; i > 10 && ++path[i] > '9'; i--) path[i] = '0';
-    }
-    if (!card_file(&s->worker, FPL_CFG_PATH, s->cfg, sizeof s->cfg, false)) return;
-    if (s->cfg[0] != CFG_MAGIC || s->cfg[CFG_WORDS - 1] != checksum(s->cfg, CFG_WORDS - 1)) return;
-    for (unsigned i = 0; i < SETTINGS; i++) if (s->cfg[1 + i] >= limit[i]) return;
+    uint32_t n = CFG_WORDS;                 /* files of earlier versions end before the log setting */
+    if (!card_file(&s->worker, FPL_CFG_PATH, s->cfg, 4 * n, false) &&
+        !card_file(&s->worker, FPL_CFG_PATH, s->cfg, 4 * --n, false)) return;
+    if (s->cfg[0] != CFG_MAGIC || s->cfg[n - 1] != checksum(s->cfg, n - 1)) return;
+    for (unsigned i = 0; i < n - 2; i++) if (s->cfg[1 + i] >= limit[i]) return;
     if (__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) return;
-    for (unsigned i = 0; i < SETTINGS; i++) s->value[i] = s->cfg[1 + i];
+    for (unsigned i = 0; i < n - 2; i++) s->value[i] = s->cfg[1 + i];
     apply(s);
 }
 static void save(struct state *s)
@@ -93,8 +90,20 @@ static void save(struct state *s)
     s->cfg[CFG_WORDS - 1] = checksum(s->cfg, CFG_WORDS - 1);
     card_file(&s->worker, FPL_CFG_PATH, s->cfg, sizeof s->cfg, true);
 }
+static void number_logs(struct state *s)
+{
+    char path[] = FPL_LOG_PATH;
+    /* Continue after the newest journal; never overwrite an older one. */
+    uint32_t first[4];
+    while (s->log_index < 999 && card_file(&s->worker, path, first, sizeof first, false)) {
+        s->log_index++;
+        for (unsigned i = 13; i > 10 && ++path[i] > '9'; i--) path[i] = '0';
+    }
+    s->numbered = 1;
+}
 static void save_log(struct state *s)
 {
+    if (!s->numbered) number_logs(s);       /* only when there is something to write */
     if (s->log_index > 999) return;
     char path[] = FPL_LOG_PATH;
     uint32_t n = s->log_index;
@@ -135,6 +144,13 @@ static void show_rate(struct state *s, float hz)
     }
     *t++ = ' '; *t++ = 'H'; *t++ = 'z'; *t = 0;
 }
+static void show_time(struct state *s, uint32_t us)      /* 0.0 s to 9.9 s */
+{
+    uint32_t v = us / 100000u;
+    if (v > 99) v = 99;
+    char *t = s->time_text;
+    t[0] = (char)('0' + v / 10); t[1] = '.'; t[2] = (char)('0' + v % 10); t[3] = ' '; t[4] = 's'; t[5] = 0;
+}
 static float learn(struct state *s, const struct band_image *im, float cycles, bool sure)
 {
     const uint32_t clocks = shutter_row_clocks(im->width, im->height, im->format);
@@ -170,13 +186,12 @@ static int exposure(int32_t ev, void *line, struct exposure *e, int still_photo)
 }
 
 /* ---- stills ---- */
-void fpl_still(uint32_t address);
-void fpl_still(uint32_t address)
+static void correct(struct state *s, uint32_t address)
 {
-    struct state *s = fpl_state();
     const uint32_t mode = s->value[SET_BAND];
-    /* Readout noise is below half a count under ISO 400: nothing to round to. */
-    const bool rows = s->value[SET_ROWS] && s->gain >= 2048;
+    /* Readout noise is below half a count under ISO 400: nothing to round to.
+     * Up to ISO 1600 it can be measured but hardly seen: the time is better saved. */
+    const bool rows = s->value[SET_ROWS] && s->gain >= (s->value[SET_ROWS] == 2 ? 2048 : 4096);
     if ((!mode && !s->value[SET_RATE] && !rows) || address < 0x40000000u || address & 3) return;
     const uint32_t *f = (const uint32_t *)(uintptr_t)address;
     const uint32_t type = f[1];
@@ -196,78 +211,91 @@ void fpl_still(uint32_t address)
     }
     if (!mode && !look && !rows) return;
     CALL(void (*)(void), 0xc000e91cu)();    /* clean + invalidate: see the DMA data */
-    struct band_model *m = &s->slow;
-    struct fine_model *fine = &s->fine;
+    struct record *r = &s->journal.record;
+    struct band_model *m = &r->model;
+    struct fine_model *fine = &r->fine;
     float hz = 0, noise = 0;
     /* Fine bands first: they would only blur the search for broad ones. The
      * camera's own detector cannot see them, so look in every photo. */
+    struct band_plan plan = {0, 0, 0, 0};
     const bool thin = mode && fine_find(&im, &s->work.fine, fine);
     if (thin) {
         hz = learn(s, &im, fine->cycles, fine->strength >= 0.004f);
-        fine_correct(&im, &s->work.fine, fine);
+        fine_keep(&s->work.fine, &s->light);
+        plan.fine = fine; plan.light = &s->light;
     }
-    bool broad = look != BAND_OFF && band_find(&im, look, &s->work, m);
+    bool broad = look != BAND_OFF && band_find(&im, look, &s->work, &plan, m);
     if (broad) {
         /* Mains light, or a finding that also meets the strict limits. */
         hz = learn(s, &im, m->cycles, m->score >= 11 && m->strength >= 0.010f);
-        if (mode) band_correct(&im, m);
+        if (mode) plan.broad = m;
         else broad = false;
     }
     if (rows) {
-        noise = rows_find(&im, &s->work.rows);
-        if (noise > 0.4f) rows_correct(&im, &s->work.rows);
+        noise = rows_find(&im, &s->work.rows, &plan);
+        if (noise > 0.4f) plan.rows = &s->work.rows;
         else noise = 0;
     }
     if (!thin && !broad && !(noise > 0)) return;
+    plan_correct(&im, &plan);
     CALL(void (*)(void), 0xc000e91cu)();    /* hand the pixels to the image processor */
+    if (!thin && !broad) return;            /* nothing in the journal could restore row noise */
     s->photos++;
+    if (!s->value[SET_LOG]) return;
     if (__atomic_load_n(&s->worker.jobs, __ATOMIC_ACQUIRE) & WORK_LOG) return;    /* last write still pending */
-    if (s->journal.count == RECORDS) {
-        s->journal.count = 0;
+    if (s->journal.count) {
+        if (!s->numbered) return;           /* the first one is still being written */
         s->log_index++;
     }
-    struct record *r = s->journal.record + s->journal.count;
-    for (unsigned i = 0; i < sizeof *r / 4; i++) ((uint32_t *)r)[i] = 0;
     r->number = s->photos; r->width = im.width; r->height = im.height; r->format = im.format;
     r->hz = hz; r->shutter = s->planned; r->row_noise = noise;
-    if (broad) for (unsigned i = 0; i < sizeof *m / 4; i++) ((uint32_t *)&r->model)[i] = ((const uint32_t *)m)[i];
-    if (thin) for (unsigned i = 0; i < sizeof *fine / 4; i++) ((uint32_t *)&r->fine)[i] = ((const uint32_t *)fine)[i];
+    if (!broad) for (unsigned i = 0; i < sizeof *m / 4; i++) ((uint32_t *)m)[i] = 0;
+    if (!thin) for (unsigned i = 0; i < sizeof *fine / 4; i++) ((uint32_t *)fine)[i] = 0;
     const volatile uint8_t *name = (const uint8_t *)(uintptr_t)address + 0x1000;
     for (unsigned i = 0; i < sizeof r->name; i++) r->name[i] = name[i];
-    s->journal.count++;
+    s->journal.count = 1;
     request(&s->worker, WORK_LOG);
+}
+void fpl_still(uint32_t address);
+void fpl_still(uint32_t address)
+{
+    struct state *s = fpl_state();
+    const uint32_t start = microseconds();
+    correct(s, address);
+    show_time(s, microseconds() - start);
 }
 
 /* ---- menu ---- */
-static int get(void *arg) { const struct slot *p = arg; return (int)p->state->value[p->index]; }
+static int get(void *arg) { return *(const volatile int *)arg; }
 static int set(void *arg, int v)
 {
-    const struct slot *p = arg;
-    struct state *s = p->state;
-    if (v < 0 || v >= limit[p->index]) return -1;
+    struct state *s = fpl_state();
+    const uint32_t i = (uint32_t)((volatile uint32_t *)arg - s->value);
+    if (v < 0 || v >= limit[i]) return -1;
     __atomic_store_n(&s->touched, 1, __ATOMIC_RELEASE);
-    s->value[p->index] = (uint32_t)v;
+    s->value[i] = (uint32_t)v;
     apply(s);
     request(&s->worker, WORK_SAVE);
     return 0;
 }
-static void add(const struct service *svc, struct state *s, unsigned i, const char *title, const char *const *choices)
+static void add(struct state *s, unsigned i, const char *title, const char *const *choices)
 {
-    struct row *r = s->rows + i;
-    s->slots[i].state = s; s->slots[i].index = i;
+    struct row *r = s->rows + s->offered++;
     r->kind = choices ? ROW_LIST : ROW_TOGGLE;
     r->n_choices = choices ? 3 : 0;
-    r->title = title; r->get = get; r->set = set; r->choices = choices; r->arg = s->slots + i;
-    svc->page_add(svc, r);
+    r->title = title; r->get = get; r->set = set; r->choices = choices; r->arg = (void *)(uintptr_t)(s->value + i);
 }
 
-static int forget(void *arg)
+/* The measured rate; the other choice measures afresh. */
+static int rate_get(void *arg) { (void)arg; return 0; }
+static int rate_set(void *arg, int v)
 {
     struct state *s = arg;
-    s->rate = 0;
-    show_rate(s, 0);
+    if (v != 0 && v != 1) return -1;
+    if (v) { s->rate = 0; show_rate(s, 0); }
     return 0;
 }
+static int time_set(void *arg, int v) { (void)arg; return v ? -1 : 0; }
 
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path);
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
@@ -281,7 +309,7 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     s->value[SET_BAND] = BAND_AUTO;
     s->journal.magic = LOG_MAGIC;
     s->journal.record_bytes = sizeof(struct record);
-    show_rate(s, 0);
+    show_rate(s, 0); show_time(s, 0);
     svc->borrow(svc, block, block + whole); /* menu texts, the measured rate included */
     flush();
 
@@ -294,15 +322,25 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     const bool exposures = jump(svc, EXPOSURE_ENTRY, exposure_entry, (void *)(uintptr_t)exposure);
     apply(s);
     s->names[0] = "Off"; s->names[1] = "Auto"; s->names[2] = "Always";
-    if (s->claimed[GROUP_SHUTTER]) add(svc, s, SET_SHUTTER, "Flicker Shutter", 0);
-    if (photos) add(svc, s, SET_BAND, "Flicker Band Fix", s->names);
+    s->from[0] = "Off"; s->from[1] = "ISO 1600+"; s->from[2] = "ISO 400+";
+    if (s->claimed[GROUP_SHUTTER]) add(s, SET_SHUTTER, "Flicker Shutter", 0);
+    if (photos) add(s, SET_BAND, "Flicker Band Fix", s->names);
     if (photos && exposures) {
-        add(svc, s, SET_ROWS, "Row Noise Fix", 0);
-        add(svc, s, SET_RATE, "Flicker Rate Match", 0);
-        struct row *r = s->rows + SETTINGS;     /* press to measure afresh */
-        r->kind = ROW_ACTION; r->title = "Flicker Measured"; r->value = s->rate_text; r->open = forget; r->arg = s;
-        svc->page_add(svc, r);
+        add(s, SET_ROWS, "Row Noise Fix", s->from);
+        add(s, SET_RATE, "Flicker Rate Match", 0);
+        struct row *r = s->rows + s->offered++;
+        s->rates[0] = s->rate_text; s->rates[1] = "Forget";
+        r->kind = ROW_LIST; r->n_choices = 2; r->title = "Flicker Measured";
+        r->get = rate_get; r->set = rate_set; r->choices = s->rates; r->arg = s;
     }
+    if (photos) {
+        struct row *r = s->rows + s->offered++;
+        s->times[0] = s->time_text;             /* what this feature took for the last photo */
+        r->kind = ROW_LIST; r->n_choices = 1; r->title = "Time per Photo";
+        r->get = rate_get; r->set = time_set; r->choices = s->times; r->arg = s;
+        add(s, SET_LOG, "Flicker Log", 0);
+    }
+    menu_start(&s->menu, svc, "Flicker", s->rows, s->offered);
     request(&s->worker, WORK_LOAD);
     return 0;
 }

@@ -1,6 +1,6 @@
 """Run FLICKER.BIN against the real 3.02 image in Unicorn.
 
-usage: test_flicker.py MAIN.bin FLICKER.BIN [patches|light|exposures|rows|still0|still1|noise|files|cost ...]
+usage: test_flicker.py MAIN.bin FLICKER.BIN [patches|light|exposures|rows|still0|still1|offsets|noise|files|cost ...]
 """
 from pathlib import Path
 import hashlib
@@ -24,7 +24,7 @@ def patches():
     check_file("Flicker and Noise")
     for base in (0xC5000000, 0xC56789C0):
         cam = Camera(base).boot()
-        check_menu(cam, ["Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Measured"])
+        check_menu(cam, ["Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Measured", "Time per Photo", "Flicker Log"])
         for on in (1, 0, 1):
             cam.choose("Flicker Shutter", on); want = bytearray(MAIN)
             for a, s, v in PATCHES: U32.pack_into(want, a - BASE, v if on else s)
@@ -100,8 +100,8 @@ def exposures():
     # A banded photo teaches the rate; the camera's microsecond value then holds whole pulses.
     for hz, clocks, fmt in ((500, 1122, 1), (163, 1122, 1), (108.3, 624, 0)):
         s, c = pair(); c.flicker = s.flicker = 0; c.run_task(); program(s); program(c)
-        c.choose("Row Noise Fix", 0); c.run_task()       # the test picture repeats its noise along each row
-        text = lambda: c.text(c.word(c.row("Flicker Measured") + 8))
+        c.choose("Row Noise Fix", 0); c.choose("Flicker Log", 1); c.run_task()       # the test picture repeats its noise along each row
+        text = lambda: c.value("Flicker Measured")
         assert text() == "none yet" and ask(c, 12000) == ask(s, 12000)
         w, h = 9536, 6344; f, raw, stride, image = frame(c, w, h, fmt, hz * h * clocks / 72e6, 0.25)
         shoot(c, f); assert abs(float(text()[:-3]) - hz) < .004 * hz, (hz, text())
@@ -113,7 +113,7 @@ def exposures():
         assert good > 100
         c.now += 1_800_000_001; assert ask(c, 12000) == ask(s, 12000)       # forgotten after half an hour
         shoot(c, f) if c.cpu.mem_write(raw, image) is None else 0; assert text() != "none yet"
-        r = c.row("Flicker Measured"); assert c.call(c.word(r + 24), c.word(r + 28)) == 0 and text() == "none yet"
+        c.pick("Flicker Measured", "Forget"); assert text() == "none yet"
         c.cpu.mem_write(raw, image); c.choose("Flicker Rate Match", 0); shoot(c, f)
         assert text() == "none yet" and bytes(c.cpu.mem_read(raw, 4096)) == image[:4096]
         print(f"exposures: measured {hz} Hz from one photo; {good} exposures on whole pulses, brightness unchanged")
@@ -133,11 +133,16 @@ def unpack(data, fmt):
     return [int.from_bytes(data[i:i + g], "big") >> s & mask for i in range(0, len(data), g) for s in range(3 * bits, -1, -bits)]
 
 
-def reference(v, gain, fmt):
+def reference(v, gain, offset, fmt):
     black, white, knee = (1024, 16383, 11) if fmt else (256, 4095, 9)
-    d = ((v - black) * (gain - 16384) + 8192) >> 14
-    d = (d * min(white - v, 1 << knee) + (1 << knee - 1)) >> knee
-    return max(0, min(white, v + d))
+    d = ((v - black) * gain + 16384 >> 15) + offset
+    d = d * min(max(white - v, 0) << 15 - knee, 32767) + 16384 >> 15
+    return max(0, min(max(v, white), v + d))
+
+
+def row_call(cam, at, wide, fmt, even, odd, offset, step=0):
+    """band_line with one pair of gains, less one in 1/32768."""
+    cam.cpu.mem_write(SCRATCH + 0x100, struct.pack("<2h", even, odd)); cam.call(cam.fn("band_line"), at, wide, fmt, SCRATCH + 0x100, step, offset)
 
 
 def rows():
@@ -146,12 +151,28 @@ def rows():
         white = 16383 if fmt else 4095
         for t in range(60):
             v = [rng.choice((rng.randint(0, white), rng.randint(0, 900), white - rng.randint(0, 2200) % white)) for _ in range(256)]
-            e, o = (16384, 16384) if not t else (rng.randint(10200, 29900), rng.randint(10200, 29900))
-            data = pack(v, fmt); cam.cpu.mem_write(at, data + b"\xAB" * 16)
-            cam.call(cam.fn("band_row"), at, 256, fmt, e, o)
-            got = bytes(cam.cpu.mem_read(at, len(data) + 16))
-            assert got[-16:] == b"\xAB" * 16
-            assert unpack(got[:-16], fmt) == [reference(x, o if i & 1 else e, fmt) for i, x in enumerate(v)]
+            data = pack(v, fmt)
+            # From one unit of 8 pixels to all of them; what follows stays as it is.
+            wide = rng.choice((8, 64, 72, 248, 256)); size = len(data) * wide // 256
+            e, o, more = (0, 0, 0) if not t else (rng.randint(-12288, 26912), rng.randint(-12288, 26912), rng.randint(-100, 100))
+            cam.cpu.mem_write(at, data + b"\xAB" * 16); row_call(cam, at, wide, fmt, e, o, more)
+            got = bytes(cam.cpu.mem_read(at, len(data) + 16)); assert got[size:] == (data + b"\xAB" * 16)[size:]
+            assert unpack(got[:size], fmt) == [reference(x, o if i & 1 else e, more, fmt) for i, x in enumerate(v[:wide])]
+            if fmt == 2: continue
+            # A pair of gains for every 64 pixels.
+            gains = [(rng.randint(-12288, 26912), rng.randint(-12288, 26912)) for _ in range(4)]; g, k = at + 0x10000, at + 0x11000
+            cam.cpu.mem_write(at, data + b"\xAB" * 16); cam.cpu.mem_write(g, struct.pack("<8h", *sum(gains, ())))
+            cam.cpu.mem_write(k, struct.pack("<3hH", 1024 if fmt else 256, white, more, 4))
+            cam.call(cam.fn("band_line14" if fmt else "band_line12"), at, wide // 8, g, k)
+            got = bytes(cam.cpu.mem_read(at, len(data) + 16)); assert got[size:] == (data + b"\xAB" * 16)[size:]
+            assert unpack(got[:size], fmt) == [reference(x, gains[i // 64][i & 1], more, fmt) for i, x in enumerate(v[:wide])]
+            # The two loops that only read.
+            cam.cpu.mem_write(at, data); cam.call(cam.fn("band_take14" if fmt else "band_take12"), at, 8, 2 * len(data) // 32, k)
+            some = [x for u in range(8) for x in v[16 * u:16 * u + 8]]; high = 15900 if fmt else 3975
+            assert cam.words(k, 4) == (sum(some[::2]), sum(some[1::2]), sum(x >= high for x in some[::2]), sum(x >= high for x in some[1::2]))
+            if fmt:
+                cam.call(cam.fn("band_bytes"), at, 64, k); t = struct.unpack("<16H", bytes(cam.cpu.mem_read(k, 32)))
+                assert t[:7] == tuple(sum(data[i::7]) for i in range(7)) and [t[8 + i] for i in (1, 3, 5)] == [sum(x >> n for x in data[i::7]) for i, n in ((1, 2), (3, 4), (5, 6))]
     print("rows: camera pixel loop equals the reference in 12, 14 and 16 bit")
 
 
@@ -210,6 +231,8 @@ def still(formats=(0, 1)):
     for fmt in formats:
         cam = Camera().boot(); cam.run_task()
         f, raw, stride, before = frame(cam, w, h, fmt, 9.3, 0.15)
+        shoot(cam, f); assert bytes(cam.cpu.mem_read(raw, stride * h)) != before and not cam.tasks and not cam.files     # corrected, no log
+        cam.cpu.mem_write(raw, before); cam.choose("Flicker Log", 1); cam.run_task()
         size = stride * h
         for change in ((4, 1), (4, 11), (4, 12), (0xC, 5), (0x50, 2), (0x12C, 0x51000000), (0x30, 4), (0x10, 3841)):
             old = cam.word(f + change[0]); cam.put(f + change[0], change[1]); shoot(cam, f); cam.put(f + change[0], old)
@@ -220,7 +243,7 @@ def still(formats=(0, 1)):
         a, b = banding(before, stride, h, fmt, 9.3), banding(after, stride, h, fmt, 9.3)
         assert cam.flushes == flushes + 2 and a > 0.13 and b < 0.01, (a, b)
         cam.run_task(); log = cam.files["\\fpSup\\BAND000.LOG"]
-        assert struct.unpack_from("<3I", log) == (0x32444E42, 1, RECORD) and struct.unpack_from("<4I", log, 16) == (1, w, h, fmt)
+        assert struct.unpack_from("<3I", log) == (0x32444E42, 1, RECORD) and struct.unpack_from("<4I", log, 16) == (2, w, h, fmt)
         assert abs(struct.unpack_from("<f", log, 32)[0] - 9.3) < 0.05 and b"SDIM0042" in log
         shoot(cam, f)       # already clean: must stay as it is
         assert bytes(cam.cpu.mem_read(raw, size)) == after and not cam.tasks
@@ -228,11 +251,11 @@ def still(formats=(0, 1)):
 
 
 def files():
-    path, titles = "\\fpSup\\FLICKER.CFG", ("Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match")
+    path, titles = "\\fpSup\\FLICKER.CFG", ("Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Log")
     value = lambda c, t: c.call(c.word(c.row(t) + 12), c.word(c.row(t) + 28))
     cam = Camera().boot(); cam.run_task(); assert not cam.files
-    usual = [value(cam, t) for t in titles]; assert usual == [1, 1, 1, 1]
-    changes = {"Flicker Band Fix": 2, "Row Noise Fix": 0}
+    usual = [value(cam, t) for t in titles]; assert usual == [1, 1, 1, 1, 0]
+    changes = {"Flicker Band Fix": 2, "Row Noise Fix": 0, "Flicker Log": 1}
     for t, v in changes.items(): cam.choose(t, v)
     want = [changes.get(t, u) for t, u in zip(titles, usual)]
     assert len(cam.tasks) == 1; cam.run_task(); saved = dict(cam.files); assert list(saved) == [path]
@@ -240,22 +263,28 @@ def files():
     good = saved[path]
     for bad in (good[:-1], b"", bytes(24), good[:4] + b"\x07" + good[5:], b"\xff" * 24):
         c = Camera(files={path: bad}).boot(); c.run_task(); assert [value(c, t) for t in titles] == usual
+    # A file from before the log setting still counts, and leaves logging off.
+    def older(*v):
+        w = (U32.unpack_from(good)[0], *v); h = 2166136261
+        for x in w: h = (h ^ x) * 16777619 & 0xFFFFFFFF
+        return struct.pack("<6I", *w, h)
+    c = Camera(files={path: older(0, 2, 0, 1)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [0, 2, 1, 0, 0]
     late = Camera(files=saved).boot(); late.choose(titles[2], 1); late.run_task(); assert value(late, titles[2]) == 1
-    # Journals are never overwritten, also not when one is full.
+    # Journals are never overwritten: every photo gets a file of its own.
     old = {f"\\fpSup\\BAND{i:03}.LOG": b"0123456789abcdef" for i in range(12)}
-    c = Camera(files=old).boot(); c.run_task(); f, raw, stride, image = frame(c, 3840, 1600, 1, 7.1, 0.1)
+    c = Camera(files=old).boot(); c.run_task(); c.choose("Flicker Log", 1); c.run_task(); f, raw, stride, image = frame(c, 3840, 1600, 1, 7.1, 0.1)
     for i in range(10):
         c.cpu.mem_write(raw, image); shoot(c, f); c.run_task()
     assert all(c.files[k] == v for k, v in old.items())
-    counts = [struct.unpack_from("<I", c.files[f"\\fpSup\\BAND{i:03}.LOG"], 4)[0] for i in (12, 13)]
-    assert counts == [8, 2] and len(c.files) == 14
+    heads = [struct.unpack_from("<5I", c.files[f"\\fpSup\\BAND{i:03}.LOG"]) for i in range(12, 22)]
+    assert [h[1] for h in heads] == [1] * 10 and [h[4] for h in heads] == list(range(1, 11)) and len(c.files) == 23
     print("files: settings survive, damaged settings are ignored, journals are kept")
 
 
 def noise():
     """Fine light bands and row noise in one photo, on the camera's own code."""
     w, h = 3840, 1600
-    cam = Camera().boot(); cam.run_task(); cam.flicker = 0
+    cam = Camera().boot(); cam.choose("Flicker Log", 1); cam.run_task(); cam.flicker = 0
     f, raw, stride, _ = frame(cam, w, h, 1, 0, 0); rng = random.Random(8); cycles = 212.4; rows = [rng.gauss(0, 6) for _ in range(h)]
     tile = [[rng.gauss(0, 40) for _ in range(w)] for _ in range(24)]
     def photo(depth, amount):
@@ -278,14 +307,38 @@ def noise():
     cam.put(cam.state + U32.unpack_from(BLOB, EXPORT["fpl_gain_offset"])[0], 5120); shoot(cam, f); fixed_ = bytes(cam.cpu.mem_read(raw, len(data)))
     c, d, floor = rough(means(data)), rough(means(fixed_)), rough(means(quiet)); assert d < .6 * c, (c, d, floor)
     cam.choose("Row Noise Fix", 0); cam.cpu.mem_write(raw, data); shoot(cam, f); assert bytes(cam.cpu.mem_read(raw, len(data))) == data
+    # The usual setting starts at ISO 1600, the third one at ISO 400.
+    gain = cam.state + U32.unpack_from(BLOB, EXPORT["fpl_gain_offset"])[0]
+    for value, least in ((1, 4096), (2, 2048)):
+        cam.choose("Row Noise Fix", value)
+        for iso in (least - 1, least):
+            cam.put(gain, iso); cam.cpu.mem_write(raw, data); shoot(cam, f)
+            assert (bytes(cam.cpu.mem_read(raw, len(data))) != data) == (iso == least), (value, iso)
     print(f"noise: fine bands {a:.3f} -> {b:.4f}; row noise {c:.1f} -> {d:.1f} counts (without any: {floor:.1f}); clean photo and base ISO untouched; {used} bytes of stack")
+
+
+def offsets():
+    """Row noise alone takes a faster way: the same pixels as the plain rule, near white, near black and at dead pixels too."""
+    cam = Camera().boot(); rng = random.Random(9); at, w, h = 0xD0000000, 1088, 160
+    im, plan, table = SCRATCH + 0x200, SCRATCH + 0x240, 0xD0400000
+    kinds = (lambda: rng.randint(900, 3000), lambda: rng.randint(0, 16383), lambda: rng.randint(14200, 16383), lambda: rng.choice((0, 1, 16382, 16383, 1024)),
+             lambda: 16383 if rng.random() < .001 else 0 if rng.random() < .001 else rng.randint(1000, 1100))
+    photo = [[kinds[y % 5]() for _ in range(w)] for y in range(h)]
+    noise = [0, 1, -1, 2, -3, 31, -31, 32, -32, 100, -100][:] + [rng.randint(-40, 40) for _ in range(h - 11)]
+    data = b"".join(pack(v, 1) for v in photo); cam.cpu.mem_write(at, data + b"\xAB" * 16)
+    cam.cpu.mem_write(table, struct.pack(f"<{h}b", *noise)); cam.put(im, at, w, h, 1); cam.put(plan, 0, 0, 0, table)
+    cam.call(cam.fn("plan_correct"), im, plan)
+    got = bytes(cam.cpu.mem_read(at, len(data) + 16)); assert got[-16:] == b"\xAB" * 16
+    stride = w // 4 * 7
+    for y, v in enumerate(photo): assert unpack(got[y * stride:(y + 1) * stride], 1) == [reference(x, 0, noise[y], 1) for x in v], (y, noise[y])
+    print(f"offsets: {h} rows with -100 to 100, highlights and dead pixels: every pixel as the plain rule has it")
 
 
 def cost():
     """Instruction counts scaled to a full 9536 x 6344 frame."""
     w, h = 3840, 1600; full = 9536 * 6344 / (w * h)
     cam = Camera().boot(); cam.run_task(); f, raw, stride, image = frame(cam, w, h, 1, 9.3, 0.15)
-    marks = {cam.fn(n): n for n in ("band_find", "band_correct", "fine_find", "fine_correct", "rows_find", "rows_correct")}
+    marks = {cam.fn(n): n for n in ("fine_find", "band_find", "rows_find", "plan_correct")}
     spent, now = {}, ["other"]
     def block(cpu, at, size, user): now[0] = marks.get(at, now[0]); spent[now[0]] = spent.get(now[0], 0) + size // 4
     cam.cpu.hook_add(UC_HOOK_BLOCK, block); cam.put(cam.state + U32.unpack_from(BLOB, EXPORT["fpl_gain_offset"])[0], 5120); shoot(cam, f)
