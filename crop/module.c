@@ -2,21 +2,25 @@
  * XPan takes the place of the camera's 21:9 ratio while it is switched on, so
  * development, live view, focus areas and file data all follow through the
  * camera's own code. Crop lines keep the whole picture visible in live view,
- * for every aspect ratio. */
-#include "standalone.h"
+ * for every aspect ratio. The histogram moves below a wide picture. */
+#include "menu.h"
+#include "histogram.h"
 
 enum { SIZES = 5, WIDE = 5, STOCK_ROWS = 35, STOCK_RATIOS = 8, CFG_MAGIC = 0x504f5243, WORK_LOAD = 1, WORK_SAVE = 2 };
 #define CFG_PATH "\\fpSup\\CROP.CFG"
 
-struct settings { uint32_t magic, xpan, lines, check; };
+struct settings { uint32_t magic, xpan, view, check; };
+enum { VIEW_LINES = 1, VIEW_HIGH = 2 };           /* settings.view; HIGH: leave the histogram in the picture */
 struct size { uint32_t width, height, step, ratio; };
 struct state {
     struct worker worker;
-    const struct service *svc;
     struct settings settings, card;
-    struct row rows[2];
+    struct menu menu;
+    struct row rows[3];
+    const char *views[2];
     uint32_t touched;
-    char view[12];
+    uint32_t low[PAGES];                /* where each page has the histogram now */
+    uint32_t work[PAGE_BYTES / 4];
     struct size sizes[STOCK_ROWS + SIZES];
     uint32_t ratios[STOCK_RATIOS + 1][2];
 };
@@ -26,6 +30,9 @@ const uint32_t fpl_state_bytes __attribute__((used)) = sizeof(struct state);
 extern void fpl_show_lines(uint32_t);
 extern void fpl_wide_hook(void);
 extern void fpl_tall_hook(void);
+extern void fpl_page_hook(void);
+extern void fpl_set_state(struct state *);
+extern struct state *fpl_state(void);
 
 /* ---- what 21:9 means: changed with the switch ---- */
 static const uint16_t width[SIZES] = {9520, 6240, 4768, 3840, 1920}, height[SIZES] = {3512, 2304, 1760, 1416, 712};
@@ -38,12 +45,37 @@ static const struct { uint32_t address; uint16_t stock, xpan; } words[] = {
 };
 enum { WORDS = sizeof words / sizeof *words };
 
+/* Colours of the live view frame, c02fb898: "mov r0, #n" with n from the
+ * palette at c0b89e1c (0 black, 2 thin black, 3 white, 5 thin white). */
+static const struct { uint32_t address; uint8_t stock, lines; } colours[] = {
+    {0xc02fb9c8u, 2, 0},                                /* bars, when not already black */
+    {0xc02fb9e4u, 0, 3}, {0xc02fb9f8u, 5, 3},           /* lines */
+};
+enum { COLOURS = sizeof colours / sizeof *colours, MOV_R0 = 0xe3a00000 };
+
+/* "21 : 9" in the camera's menus, texts 0292 and 0900 in each of the 17 languages:
+ * eight bytes from the zero before it to the zero after it. */
+static const uint32_t names[] = {
+    0xc0d74620u, 0xc0d80408u, 0xc0d910b8u, 0xc0d9cda8u, 0xc0dad30cu, 0xc0db87a8u,
+    0xc0dc9320u, 0xc0dd5198u, 0xc0de6458u, 0xc0df2928u, 0xc0e03a44u, 0xc0e0f818u,
+    0xc0e207f4u, 0xc0e2c9c8u, 0xc0e3df48u, 0xc0e4a6c4u, 0xc0e5b840u, 0xc0e67650u,
+    0xc0e781d4u, 0xc0e83b84u, 0xc0e94a68u, 0xc0ea0e64u, 0xc0eb2088u, 0xc0ebe2bcu,
+    0xc0ed17e0u, 0xc0ee0f50u, 0xc0ef24dcu, 0xc0efd510u, 0xc0f0e0f0u, 0xc0f1a314u,
+    0xc0f2af34u, 0xc0f36858u, 0xc0f46bbcu, 0xc0f51bfcu,
+};
+enum { NAMES = sizeof names / sizeof *names };
+static const uint32_t ratio_name[2][2] = {{0x20313200u, 0x0039203au}, {0x61505800u, 0x0000006eu}};      /* 21 : 9, XPan */
+
 static void apply(const struct state *s)
 {
     uint32_t flags;
     __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(flags) :: "memory");
     for (unsigned i = 0; i < WORDS; i++) WORD(words[i].address) = s->settings.xpan ? words[i].xpan : words[i].stock;
-    fpl_show_lines(s->settings.lines);
+    for (unsigned i = 0; i < NAMES; i++) for (unsigned k = 0; k < 2; k++) WORD(names[i] + 4 * k) = ratio_name[s->settings.xpan][k];
+    const bool lines = s->settings.view & VIEW_LINES;
+    fpl_show_lines(lines);
+    for (unsigned i = 0; i < COLOURS; i++) WORD(colours[i].address) = MOV_R0 | (lines ? colours[i].lines : colours[i].stock);
+    flush();
     __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
 }
 
@@ -82,20 +114,30 @@ static void extend(struct state *s)
     __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
 }
 
-/* ---- settings ---- */
-static void show(struct state *s)
+/* ---- histogram ---- */
+void fpl_page(const char *name);
+void __attribute__((used)) fpl_page(const char *name)   /* a page is about to be read */
 {
-    static const char names[2][8] = {"Masked", "Lines"};
-    for (unsigned i = 0; i < 8; i++) s->view[i] = names[s->settings.lines][i];
+    struct state *s = fpl_state();
+    for (unsigned n = 0; name && n < PAGES; n++) {
+        unsigned i = 0;
+        while (pages[n].name[i] && pages[n].name[i] == name[i]) i++;
+        if (pages[n].name[i] != name[i]) continue;
+        const void *const all = CALL(const void *(*)(void), 0xc0021b20u)();      /* the camera's settings */
+        const bool low = !(s->settings.view & VIEW_HIGH) && CALL(const uint32_t *(*)(const void *), 0xc0021b60u)(all)[15] == RATIO_WIDE;
+        if (low != s->low[n]) page_place(pages + n, low);
+        s->low[n] = low;
+    }
 }
+
+/* ---- settings ---- */
 static void run(void *context, uint32_t jobs)
 {
     struct state *s = context;
     struct settings *c = &s->card;
     if (jobs & WORK_LOAD && card_file(&s->worker, CFG_PATH, c, sizeof *c, false) && c->magic == CFG_MAGIC &&
-        c->xpan < 2 && c->lines < 2 && c->check == checksum(&c->magic, 3) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
+        c->xpan < 2 && c->view < 4 && c->check == checksum(&c->magic, 3) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
         s->settings = *c;
-        show(s);
         apply(s);
     }
     if (jobs & WORK_SAVE) {
@@ -107,7 +149,6 @@ static void run(void *context, uint32_t jobs)
 static void changed(struct state *s)
 {
     __atomic_store_n(&s->touched, 1, __ATOMIC_RELEASE);
-    show(s);
     apply(s);
     request(&s->worker, WORK_SAVE);
 }
@@ -122,14 +163,22 @@ static int xpan_set(void *arg, int v)
     changed(s);
     return 0;
 }
-static int next_view(void *arg)
+static int view_get(void *arg) { return ((struct state *)arg)->settings.view & VIEW_LINES; }
+static int view_set(void *arg, int v)
 {
     struct state *s = arg;
-    s->settings.lines ^= 1;
+    if (v < 0 || v > 1) return -1;
+    s->settings.view = (s->settings.view & VIEW_HIGH) | (uint32_t)v;
     changed(s);
-    const uint32_t n = s->svc->page_count(s->svc);
-    for (uint32_t i = 0; i < n; i++)
-        if (s->svc->page_row(s->svc, i) == s->rows + 1) s->svc->page_refresh(s->svc, (int)i);
+    return 0;
+}
+static int low_get(void *arg) { return !(((struct state *)arg)->settings.view & VIEW_HIGH); }
+static int low_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 1) return -1;
+    s->settings.view = (s->settings.view & VIEW_LINES) | (v ? 0 : VIEW_HIGH);
+    changed(s);
     return 0;
 }
 
@@ -138,12 +187,11 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path);
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
 {
     (void)path;
-    static const uint32_t bars[2] = {0xe5940008u, 0xe3a02000u};
+    static const uint32_t bars[2] = {0xe5940008u, 0xe3a02000u}, find[2] = {0x4ff0e92du, 0x468bb082u};
     const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
     struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
-    s->svc = svc; s->worker.run = run; s->worker.context = s;
+    s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
-    show(s);
     svc->borrow(svc, block, block + whole);             /* menu texts */
     flush();
     /* Reserve everything first: nothing changes unless all of it is free. */
@@ -153,13 +201,30 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     }
     for (unsigned i = 0; i < CODE; i++)
         if (svc->claim(svc, code[i].address, 4, &code[i].stock, EXCLUSIVE) != 0) return 0;
+    for (unsigned i = 0; i < COLOURS; i++) {
+        const uint32_t stock = MOV_R0 | colours[i].stock;
+        if (svc->claim(svc, colours[i].address, 4, &stock, EXCLUSIVE) != 0) return 0;
+    }
+    for (unsigned i = 0; i < NAMES; i++)
+        if (svc->claim(svc, names[i], 8, ratio_name[0], EXCLUSIVE) != 0) return 0;
+    if (!page_claim(svc, s->work) || svc->claim(svc, PAGE_FIND, 8, find, EXCLUSIVE) != 0) return 0;
+    fpl_set_state(s);
+    flush();
     if (!jump(svc, 0xc02fc5a0u, bars, (void *)(uintptr_t)fpl_wide_hook) ||
         !jump(svc, 0xc02fc6f0u, bars, (void *)(uintptr_t)fpl_tall_hook)) return 0;
     extend(s);
+    uint32_t flags;
+    __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(flags) :: "memory");
+    WORD(PAGE_FIND + 4) = (uint32_t)(uintptr_t)fpl_page_hook;
+    WORD(PAGE_FIND) = 0xf000f8dfu;                              /* Thumb: ldr.w pc, [pc] */
+    flush();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
     s->rows[0] = (struct row){.kind = ROW_TOGGLE, .title = "XPan Crop", .get = xpan_get, .set = xpan_set, .arg = s};
-    s->rows[1] = (struct row){.kind = ROW_ACTION, .title = "Crop View", .value = s->view, .open = next_view, .arg = s};
-    svc->page_add(svc, s->rows);
-    svc->page_add(svc, s->rows + 1);
+    s->views[0] = "Masked"; s->views[1] = "Lines";
+    s->rows[1] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Crop View", .get = view_get, .set = view_set,
+        .choices = s->views, .arg = s};
+    s->rows[2] = (struct row){.kind = ROW_TOGGLE, .title = "Low Histogram", .get = low_get, .set = low_set, .arg = s};
+    menu_start(&s->menu, svc, "Crop", s->rows, 3);
     request(&s->worker, WORK_LOAD);
     return 0;
 }

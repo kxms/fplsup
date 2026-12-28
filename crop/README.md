@@ -8,15 +8,26 @@ words at power-off, and deleting the file removes the feature.
 **Status: tested by emulation against the 3.02 image; not yet confirmed on a
 camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Crop** on the fpSup page opens a page with these settings; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
-| XPan Crop | on/**off** | The camera's aspect ratio 21:9 becomes 65:24 |
-| Crop View | **Masked**, Lines | Masked: black outside the crop, as the camera does it. Lines: only two lines, the picture around the crop stays visible |
+| XPan Crop | on/**off** | The camera's aspect ratio 21:9 becomes 65:24 and is called XPan in the menus |
+| Crop View | **Masked**, Lines | Masked: black outside the crop, as the camera does it. Lines: only two thin white lines edged in black, the picture around the crop stays visible |
+| Low Histogram | **on**/off | With 21:9 or XPan, histogram and waveform move from the picture to the free strip below it, wide and flat as in the cine view |
 
-Switch XPan Crop on and select **21:9** as the aspect ratio in the camera. The
-camera still calls it 21:9. Crop View works for every ratio the camera
+Switch XPan Crop on and select **XPan** as the aspect ratio in the camera; with
+XPan Crop off the same entry is 21 : 9 again. The live view still shows 21:9 at
+the top, which is a picture and not a text. Crop View works for every ratio the camera
 shows with bars, so all but 3:2. It changes only the display, never the photo. Settings are kept in `fpSup/CROP.CFG`.
 
 | Image size | 21:9 | XPan |
@@ -40,11 +51,21 @@ shows with bars, so all but 3:2. It changes only the display, never the photo. S
   switch is set.
 - The live view frame is drawn by `c02fc478` (bars above and below) and
   `c02fc5c8` (left and right): two lines and two black bars over the full
-  picture. For Lines, each bar shrinks to a dark edge of 2 pixels along the
-  outside of its line, so the line also shows on bright subjects.
+  picture. For Lines, each bar shrinks to a strip of 4 pixels under its line of
+  2: a white line with a black edge on both sides. `c02fb898` chooses the
+  colours, three of its numbers change with Crop View.
+- The place of the histogram is stored twice: the frame in the live view pages
+  `LV_STILL_MEDIUM` and `LV_STILL_LARGE`, the curve in a table of the drawing
+  code (`c05a0188`). Both change when `c05e4f30` looks up the page to open it, so
+  they always fit together. Size and place are those of the cine view.
 
 ## Limits
 
+- The histogram moves when the live view is opened: after a menu, playback or a
+  change of the aspect ratio. If the camera shows its first live view before
+  this file is loaded, it is still in the old place until then.
+- In manual focus the distance scale is in the same place as the low histogram.
+  Switch Low Histogram off if that disturbs.
 - Change XPan Crop only when the camera has finished saving photos.
 - 21:9 photos viewed while XPan Crop is on, and the other way round, may be
   framed slightly wrong on the screen. The files are not affected.
@@ -58,5 +79,6 @@ shows with bars, so all but 3:2. It changes only the display, never the photo. S
 ```bash
 python3 features/build_standalone.py crop dist/CROP.BIN
 python3 crop/test_crop.py MAIN.bin dist/CROP.BIN   # needs unicorn
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/CROP.BIN   # the menu, run by your card's loader
 python3 features/test_together.py MAIN.bin dist/*.BIN
 ```

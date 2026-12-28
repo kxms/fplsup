@@ -12,7 +12,7 @@ fpl_show_lines:
 /* The live view frame of an aspect ratio is made of two lines (rectangles at
  * sp+16 and sp) and two black bars (sp+48 and sp+32). Both hooks run after the
  * lines and before the bars are placed. With crop lines on, each bar becomes a
- * thin dark edge along the outside of its line. */
+ * strip under its line, one pixel wider on both sides: white edged in black. */
 .global fpl_wide_hook           /* bars above and below, from c02fc5a0 */
 .type fpl_wide_hook, %function
 fpl_wide_hook:
@@ -21,13 +21,15 @@ fpl_wide_hook:
     beq 1f
     add r12, sp, #16
     ldm r12, {r0-r3}
-    subs r1, r1, #2
+    subs r1, r1, #1
     movlo r1, #0
+    add r3, r3, #2
     add r12, sp, #48
     stm r12, {r0-r3}
     mov r12, sp
     ldm r12, {r0-r3}
-    add r1, r1, #2
+    sub r1, r1, #1
+    add r3, r3, #2
     add r12, sp, #32
     stm r12, {r0-r3}
 1:  ldr r0, [r4, #8]
@@ -43,16 +45,32 @@ fpl_tall_hook:
     beq 1f
     add r12, sp, #16
     ldm r12, {r0-r3}
-    subs r0, r0, #2
+    subs r0, r0, #1
     movlo r0, #0
+    add r2, r2, #2
     add r12, sp, #48
     stm r12, {r0-r3}
     mov r12, sp
     ldm r12, {r0-r3}
-    add r0, r0, #2
+    sub r0, r0, #1
+    add r2, r2, #2
     add r12, sp, #32
     stm r12, {r0-r3}
 1:  ldr r0, [r4, #8]
     mov r2, #0
     ldr pc, 2f
 2:  .word 0xc02fc6f8
+
+/* c05e4f30 finds a page by its name (r1) before the camera reads it. */
+.global fpl_page_hook
+.type fpl_page_hook, %function
+fpl_page_hook:
+    push {r0-r3, r12, lr}
+    mov r0, r1
+    bl fpl_page
+    pop {r0-r3, r12, lr}
+    push {r4-r11, lr}
+    sub sp, sp, #8
+    mov r11, r1
+    ldr pc, 2f
+2:  .word 0xc05e4f39
