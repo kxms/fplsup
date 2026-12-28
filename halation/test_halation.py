@@ -23,10 +23,6 @@ CLOSE, AROUND = (0, 34, 64, 104), (0, 26, 50, 84)
 class Camera(Common):
     def __init__(self, room=0x2000000, **kw):
         super().__init__(**kw)
-        self.refreshed = []
-        self.stub(SVC + 0x1000 + 60, lambda s, i, *_: self.refreshed.append(i))
-        self.stub(SVC + 0x1000 + 64, lambda *_: len(self.rows))
-        self.stub(SVC + 0x1000 + 68, lambda s, i, *_: self.rows[i])
         self.stub(0xC042B240, lambda handle, *_: handle)
         # One memory, seen directly and through the cache.
         self.room = room
@@ -37,13 +33,13 @@ class Camera(Common):
         super().boot(); self.work(); return self
     def work(self):
         while self.tasks: self.run_task()
-    def value(self): return self.text(self.word(self.row("Halation") + 8))
+    def value(self, title="Halation"): return super().value(title)
     def set(self, name):
-        r = self.row("Halation")
-        for _ in range(4):
-            if self.value() == name: return self
-            self.call(self.word(r + 24), self.word(r + 28)); self.work()
-        assert self.value() == name; return self
+        names = ["Off", "Soft", "Normal", "Strong"]                 # the list shows three of them
+        while self.value() != name:
+            now = names.index(self.value()); step = now + 1 if names.index(name) > now else now - 1
+            self.pick("Halation", names[step]); self.work(); assert self.value() == names[step]
+        return self
     def encode(self, width, height, address=PHOTO, end=ENCODER):
         """From the camera's call to the first instruction of its encoder."""
         cpu, sp = self.cpu, STACK - 0x100
@@ -97,8 +93,9 @@ def t_install():
     check_file("Halation"); check_sites([(CALL, 8)])
     cam = Camera().boot(); check_menu(cam, ["Halation"]); assert cam.value() == "Off" and len(cam.journal) == 1
     for want in ("Soft", "Normal", "Strong", "Off"):
-        r = cam.row("Halation"); cam.call(cam.word(r + 24), cam.word(r + 28)); assert cam.value() == want
-    assert cam.refreshed == [0] * 4
+        cam.set(want); assert cam.value() == want
+    cam.pick("Halation", "Normal"); assert cam.lines("Halation") == (["Soft", "Normal", "Strong"], 1)
+    r = cam.row("Halation"); assert cam.call(cam.word(r + 16), cam.word(r + 28), 3) == 0xFFFFFFFF and cam.value() == "Normal"
 
 
 def t_off():

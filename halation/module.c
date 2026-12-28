@@ -1,7 +1,7 @@
 /* build: -Os */
 /* Halation for fp L 3.02 JPEGs: the red glow around bright lights on film
  * without a remjet layer. DNG files stay as they are. */
-#include "standalone.h"
+#include "menu.h"
 
 enum { STILL_WIDTH = 2400, WIDTH_MAX = 9600, HEIGHT_MAX = 7168, CELLS = 300, REACH = 10, ROWS = 2 * REACH,
        LINES = 8, STRENGTHS = 4, CFG_MAGIC = 0x4f4c4148, WORK_LOAD = 1, WORK_SAVE = 2 };
@@ -11,11 +11,11 @@ struct settings { uint32_t magic, strength, check; };
 struct tint { int16_t round[8], y, unused[3], chroma[4]; };
 struct state {
     struct worker worker;
-    const struct service *svc;
     struct settings settings, card;
+    struct menu menu;
     struct row row;
+    struct menu_window choices;
     uint32_t touched;
-    char value[8];
     /* one photo at a time: the encoder task is the only user */
     struct tint tint __attribute__((aligned(16)));
     int16_t weights[32];
@@ -151,36 +151,31 @@ void fpl_halo(const uint32_t *jpeg)
 }
 
 /* ---- settings and menu ---- */
-static void show(struct state *s)
-{
-    static const char names[STRENGTHS][8] = {"Off", "Soft", "Normal", "Strong"};
-    for (unsigned i = 0; i < 8; i++) s->value[i] = names[s->settings.strength][i];
-}
 static void run(void *context, uint32_t jobs)
 {
     struct state *s = context;
     struct settings *c = &s->card;
     if (jobs & WORK_LOAD && card_file(&s->worker, CFG_PATH, c, sizeof *c, false) && c->magic == CFG_MAGIC &&
-        c->strength < STRENGTHS && c->check == checksum(&c->magic, 2) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
-        s->settings = *c;
-        show(s);
-    }
+        c->strength < STRENGTHS && c->check == checksum(&c->magic, 2) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) s->settings = *c;
     if (jobs & WORK_SAVE) {
         *c = s->settings;
         c->check = checksum(&c->magic, 2);
         card_file(&s->worker, CFG_PATH, c, sizeof *c, true);
     }
 }
-static int next(void *arg)
+static int strength_get(void *arg)
+{
+    static const char names[STRENGTHS][8] = {"Off", "Soft", "Normal", "Strong"};
+    struct state *s = arg;
+    return menu_window(&s->choices, names[0], sizeof names[0], STRENGTHS, s->settings.strength);
+}
+static int strength_set(void *arg, int v)
 {
     struct state *s = arg;
+    if (v < 0 || v > 2) return -1;
     __atomic_store_n(&s->touched, 1, __ATOMIC_RELEASE);
-    s->settings.strength = (s->settings.strength + 1) % STRENGTHS;
-    show(s);
+    s->settings.strength = s->choices.first + (uint32_t)v;
     request(&s->worker, WORK_SAVE);
-    const uint32_t n = s->svc->page_count(s->svc);
-    for (uint32_t i = 0; i < n; i++)
-        if (s->svc->page_row(s->svc, i) == &s->row) s->svc->page_refresh(s->svc, (int)i);
     return 0;
 }
 
@@ -192,15 +187,16 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     static const uint32_t call[2] = {0xe28d0008u, 0xeb0027c1u};
     const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
     struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
-    s->svc = svc; s->worker.run = run; s->worker.context = s;
+    s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
-    show(s);
     fpl_set_state(s);
     svc->borrow(svc, block, block + whole);                 /* menu texts */
     flush();
     if (!jump(svc, 0xc0424af0u, call, (void *)(uintptr_t)fpl_halo_hook)) return 0;
-    s->row = (struct row){.kind = ROW_ACTION, .title = "Halation", .value = s->value, .open = next, .arg = s};
-    svc->page_add(svc, &s->row);
+    s->row = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "Halation", .get = strength_get, .set = strength_set,
+        .choices = s->choices.choices, .arg = s};
+    menu_scroll(&s->menu, 0, &s->choices);
+    menu_start(&s->menu, svc, "Halation", &s->row, 1);
     request(&s->worker, WORK_LOAD);
     return 0;
 }
