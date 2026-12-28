@@ -22,9 +22,9 @@ FLAGS = ["--target=arm-none-eabi", "-mcpu=cortex-a7", "-marm", "-mfpu=vfpv4-d16"
 
 def build(folder, compiler="clang"):
     """Returns the sealed file, the link result and the size of the module's state.
-    A module that would not fit otherwise says "build: -Os" at its top."""
+    A module that would not fit otherwise says "build: -Os" or "build: -Oz" at its top."""
     folder = Path(folder)
-    optimize = "-Os" if "/* build: -Os */" in (folder / "module.c").read_text() else "-O2"
+    optimize = (re.findall(r"/\* build: (-O[sz]) \*/", (folder / "module.c").read_text()) or ["-O2"])[0]
     with tempfile.TemporaryDirectory() as tmp:
         objects = []
         for name in ("entry.S", "module.c"):

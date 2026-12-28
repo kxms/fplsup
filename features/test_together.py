@@ -18,6 +18,9 @@ LIMIT, BYTES, TOTAL, ROWS = 12, 65536, 262144, 64
 main = Path(sys.argv[1]).read_bytes()
 files = {Path(p).name: Path(p).read_bytes() for p in sys.argv[2:]}
 
+# Variables the camera's start has filled, not in the image: a claim gives their first value itself.
+VARIABLES = 0xC2F06A00
+
 total, ids = 0, set()
 for name, data in files.items():
     h = struct.unpack_from("<12I", data)
@@ -38,8 +41,11 @@ def load(order):
     text = lambda a: bytes(cpu.mem_read(a, 64)).split(b"\0")[0].decode()
     def claim(svc, a, n, stock):
         if any(a < b + m and b < a + n for b, m, _ in claims): refused.append(hex(a)); return -1
+        if a >= VARIABLES: claims.append((a, n, main[a - BASE:a - BASE + n])); return 0
         claims.append((a, n, main[a - BASE:a - BASE + n])); assert bytes(cpu.mem_read(stock, n)) == claims[-1][2]; return 0
-    def row(svc, r, *_): titles.append(text(struct.unpack("<I", cpu.mem_read(r + 4, 4))[0])); return len(titles) - 1
+    def row(svc, r, *_):
+        kind = struct.unpack("<I", cpu.mem_read(r, 4))[0]; assert kind & 0xFFFF in (1, 2) or kind in (3 | n << 16 for n in (1, 2, 3)), "OK opens an empty list"
+        titles.append(text(struct.unpack("<I", cpu.mem_read(r + 4, 4))[0])); return len(titles) - 1
     calls = {SVC + 0x1000 + 4 * i: lambda *_: 0 for i in range(24)}
     calls.update({SVC + 0x1000: claim, SVC + 0x1000 + 56: row, 0xC000E91C: lambda *_: 0, 0xC000EABC: lambda *_: 0,
                   0xC0016A58: lambda *_: 5, 0xC0016BC0: lambda *_: 0, 0xC0029320: lambda *_: 1})
