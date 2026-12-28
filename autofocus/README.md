@@ -8,7 +8,16 @@ the feature.
 **Status: tested by emulation against the 3.02 image; not yet confirmed on a
 camera, except the eye crosshair, which works as intended on an fp L.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **AF-C** on the fpSup page opens a page with these settings; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
@@ -16,7 +25,7 @@ camera, except the eye crosshair, which works as intended on an fp L.**
 | AF-C Tuning | **on**/off | Off returns every AF-C value to stock, for comparison |
 | AF Face/Eye Hold | **on**/off | More sensitive face detection, longer holds, no jump to the normal AF area for 0.4 s after a lost face |
 | Eye Crosshair | **on**/off | Stills: with an eye found, shows the face box and two lines crossing at the eye |
-| Save AF Log | press | Writes the last focus events to `fpSup/AFTRACE.LOG` |
+| AF-C Log | **Off**, On, Save Now | On: keeps the last focus events in memory. Save Now writes them to `fpSup/AFTRACE.LOG` |
 
 Settings are kept in `fpSup/AF-C.CFG`.
 
@@ -66,4 +75,5 @@ prints the log.
 python3 features/build_standalone.py autofocus dist/AF-C.BIN
 clang -O2 -std=c11 autofocus/test_track.c -lm -o dist/test_track && dist/test_track
 python3 autofocus/test_autofocus.py MAIN.bin dist/AF-C.BIN   # needs unicorn
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/AF-C.BIN   # the menu, run by your card's loader
 ```

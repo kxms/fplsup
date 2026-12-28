@@ -1,5 +1,5 @@
 /* AF-C behaviour, face hold and eye display for fp L 3.02. */
-#include "standalone.h"
+#include "menu.h"
 #include "hold.c"
 #include "track.c"
 #include "patches.h"
@@ -7,10 +7,10 @@
 #define FPL_TRACE_PATH "\\fpSup\\AFTRACE.LOG"
 #define FPL_CFG_PATH "\\fpSup\\AF-C.CFG"
 
-enum setting { SET_MODE, SET_AF, SET_FACE, SET_EYE, SETTINGS };
+enum setting { SET_MODE, SET_AF, SET_FACE, SET_EYE, SET_LOG, SETTINGS };
 enum { CFG_MAGIC = 0x31434641, CFG_WORDS = SETTINGS + 2 };
 enum { WORK_LOAD = 1, WORK_SAVE = 2, WORK_TRACE = 4, HOLD_US = 400000, EVENTS = 48, SAMPLES = 160, TRACE_MAGIC = 0x34544641 };
-/* What AF-C did, for the "Save AF Log" row. */
+/* What AF-C did, while "AF-C Log" is on; "Save Now" writes it to the card. */
 enum event_kind { EV_START, EV_RUN, EV_WAIT, EV_AGAIN, EV_SWITCH, EV_AIM };
 enum event_way { WAY_STOCK, WAY_DRIVE, WAY_NEAR, WAY_SEARCH };
 struct event {
@@ -42,8 +42,10 @@ struct state {
     int32_t aim[4], sight[4];               /* face, eye or object: where the areas are; where it was last seen */
     uint32_t aim_type, sight_type, aimed, checked, doubt, tuned;
     volatile uint32_t crossed[2];           /* layers that show the eye lines */
-    struct row rows[SETTINGS + 2];
-    const char *names[3];
+    struct menu menu;
+    struct row rows[SETTINGS];
+    uint32_t offered;                       /* rows in use */
+    const char *names[3], *logging[3];
     struct slot { struct state *state; uint32_t index; } slots[SETTINGS];
     volatile uint32_t value[SETTINGS];
     uint32_t claimed[GROUPS];
@@ -81,14 +83,16 @@ static void apply(const struct state *s)
 }
 
 /* ---- card files, only from the worker task ---- */
-static const uint8_t limit[SETTINGS] = {3, 2, 2, 2};
+static const uint8_t limit[SETTINGS] = {3, 2, 2, 2, 2};
 static void load(struct state *s)
 {
-    if (!card_file(&s->worker, FPL_CFG_PATH, s->cfg, sizeof s->cfg, false)) return;
-    if (s->cfg[0] != CFG_MAGIC || s->cfg[CFG_WORDS - 1] != checksum(s->cfg, CFG_WORDS - 1)) return;
-    for (unsigned i = 0; i < SETTINGS; i++) if (s->cfg[1 + i] >= limit[i]) return;
+    uint32_t n = CFG_WORDS;                 /* files of earlier versions end before the log setting */
+    if (!card_file(&s->worker, FPL_CFG_PATH, s->cfg, 4 * n, false) &&
+        !card_file(&s->worker, FPL_CFG_PATH, s->cfg, 4 * --n, false)) return;
+    if (s->cfg[0] != CFG_MAGIC || s->cfg[n - 1] != checksum(s->cfg, n - 1)) return;
+    for (unsigned i = 0; i < n - 2; i++) if (s->cfg[1 + i] >= limit[i]) return;
     if (__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) return;
-    for (unsigned i = 0; i < SETTINGS; i++) s->value[i] = s->cfg[1 + i];
+    for (unsigned i = 0; i < n - 2; i++) s->value[i] = s->cfg[1 + i];
     apply(s);
 }
 static void save(struct state *s)
@@ -230,6 +234,7 @@ static int16_t clamp16(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32
 static uint8_t clamp8(int32_t v) { return (uint8_t)(v > 255 ? 255 : v < 0 ? 0 : v); }
 static void record_event(struct state *s, enum event_kind kind, uint32_t what, uint32_t scene, uint32_t frame)
 {
+    if (!s->value[SET_LOG]) return;
     struct event *e = s->trace.event + s->trace.count++ % EVENTS;
     e->ms = microseconds() / 1000; e->kind = (uint8_t)kind; e->what = (uint8_t)what;
     e->result = (uint8_t)s->result; e->confidence = clamp8(s->confidence);
@@ -242,6 +247,7 @@ static void record_event(struct state *s, enum event_kind kind, uint32_t what, u
 }
 static void record_sample(struct state *s, uint32_t now, uint32_t note)
 {
+    if (!s->value[SET_LOG]) return;
     struct sample *p = s->trace.sample + s->trace.samples++ % SAMPLES;
     p->ms = (uint16_t)(now / 1000); p->lens = clamp16(s->lens); p->steps = clamp16(s->steps);
     p->readings = clamp8(s->readings); p->note = (uint8_t)(s->result | note);
@@ -416,7 +422,6 @@ static int32_t focus_finish(uint32_t frame, int32_t lens)
 {
     return fpl_state()->driven ? lens : fpl_finish_original(frame, lens);
 }
-static int save_trace(void *arg) { request(&((struct state *)arg)->worker, WORK_TRACE); return 0; }
 
 /* ---- eye display: face box with two lines crossing at the eye ---- */
 enum { EYE_DRAWER = 0xc343698c, LAYER_A = 0xc0b8b57c, LAYER_B = 0xc0b8aae0 };
@@ -496,14 +501,19 @@ static int set(void *arg, int v)
     request(&s->worker, WORK_SAVE);
     return 0;
 }
-static void add(const struct service *svc, struct state *s, unsigned i, const char *title, const char *const *choices)
+static int log_set(void *arg, int v)
 {
-    struct row *r = s->rows + i;
+    if (v != 2) return set(arg, v);
+    request(&((const struct slot *)arg)->state->worker, WORK_TRACE);
+    return 0;
+}
+static void add(struct state *s, unsigned i, const char *title, const char *const *choices)
+{
+    struct row *r = s->rows + s->offered++;
     s->slots[i].state = s; s->slots[i].index = i;
     r->kind = choices ? ROW_LIST : ROW_TOGGLE;
     r->n_choices = choices ? 3 : 0;
     r->title = title; r->get = get; r->set = set; r->choices = choices; r->arg = s->slots + i;
-    svc->page_add(svc, r);
 }
 
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path);
@@ -541,19 +551,20 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     apply(s);
     s->names[0] = "Balanced"; s->names[1] = "Stable"; s->names[2] = "Tracking";
     if (tuned) {
-        add(svc, s, SET_MODE, "AF-C Mode", s->names);
-        add(svc, s, SET_AF, "AF-C Tuning", 0);
+        add(s, SET_MODE, "AF-C Mode", s->names);
+        add(s, SET_AF, "AF-C Tuning", 0);
     }
-    if (s->claimed[GROUP_FACE]) add(svc, s, SET_FACE, "AF Face/Eye Hold", 0);
+    if (s->claimed[GROUP_FACE]) add(s, SET_FACE, "AF Face/Eye Hold", 0);
     /* Hiding first, so lines can never outlive their layer. */
     if (jump(svc, ERASE_ENTRY, erase_entry, (void *)(uintptr_t)fpl_erase_hook) &&
         jump(svc, LAYER_ENTRY, layer_entry, (void *)(uintptr_t)fpl_layer_hook) &&
-        jump(svc, DRAW_ENTRY, draw_entry, (void *)(uintptr_t)eye_draw)) add(svc, s, SET_EYE, "Eye Crosshair", 0);
+        jump(svc, DRAW_ENTRY, draw_entry, (void *)(uintptr_t)eye_draw)) add(s, SET_EYE, "Eye Crosshair", 0);
     if (tuned) {
-        struct row *r = s->rows + SETTINGS + 1;
-        r->kind = ROW_ACTION; r->title = "Save AF Log"; r->value = "Press"; r->open = save_trace; r->arg = s;
-        svc->page_add(svc, r);
+        s->logging[0] = "Off"; s->logging[1] = "On"; s->logging[2] = "Save Now";
+        add(s, SET_LOG, "AF-C Log", s->logging);
+        s->rows[s->offered - 1].set = log_set;
     }
+    menu_start(&s->menu, svc, "AF-C", s->rows, s->offered);
     request(&s->worker, WORK_LOAD);
     return 0;
 }

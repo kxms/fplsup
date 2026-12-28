@@ -32,7 +32,7 @@ def patches():
     check_file("AF-C Focus")
     for base in (0xC5000000, 0xC56789C0):
         cam = Camera(base).boot()
-        check_menu(cam, ["AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair", "Save AF Log"])
+        check_menu(cam, ["AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair", "AF-C Log"])
         on, mode = {"AF": 1, "FACE": 1}, 0
         def expect():
             want = bytearray(MAIN)
@@ -127,9 +127,9 @@ class Press:
             (0xC0278C40, 0xC0278C60), (0xC0273800, 0xC0275900), (0xC02734C8, 0xC0273510), (0xC02390B8, 0xC02390C8), (0xC024EC30, 0xC024ED00)]
     COPY = {0xC0015058, 0xC001510C, 0xC0014DAC, 0xC0015808}
     def __init__(self, mode=0, on=1, hooked=True, subject=lambda t: 1300, light=lambda t: 1000, sure=lambda t: 100, area=0, face=None, moving=0,
-                 found=True, focus=1, command=4, noise=lambda t: 0, speed=60, back=lambda t: 3000, absolute=1):
+                 found=True, focus=1, command=4, noise=lambda t: 0, speed=60, back=lambda t: 3000, absolute=1, log=0):
         c = self.c = Camera().boot() if hooked else Camera(); cpu, V, F = c.cpu, self.VALUES, self.FRAME
-        if hooked: c.run_task(); c.choose("AF-C Mode", mode); c.choose("AF-C Tuning", on)
+        if hooked: c.run_task(); c.choose("AF-C Mode", mode); c.choose("AF-C Tuning", on); c.choose("AF-C Log", log)
         self.lens = self.target = 1000; self.ticks = self.sweeps = self.runs = self.drives = self.busy = self.aims = 0
         self.path = []; self.states = []; self.run_at = []; self.drive_at = []; self.saw = []; self.past = []
         self.subject, self.light, self.sure, self.noise, self.found, self.speed = subject, light, sure, noise, found, speed
@@ -264,8 +264,10 @@ def press3():
     for i, k in enumerate(cases):
         s, x = Press(hooked=False, **k).run(8), Press(on=int(i == 4), **k).run(8)
         assert (s.path, s.states) == (x.path, x.states), k.keys(); n.append((s.sweeps, *s.error(60)))
-    x = Press(0, subject=walk).run(6); c = x.c; x.init = True; c.stub(0xC0029320, lambda *a: 1)
-    r = c.row("Save AF Log"); c.call(c.word(r + 24), c.word(r + 28)); c.run_task(); log = c.files["\\fpSup\\AFTRACE.LOG"]
+    x = Press(0, subject=walk).run(6); c = x.c; x.init = True; c.stub(0xC0029320, lambda *a: 1); c.pick("AF-C Log", "Save Now"); c.run_task()
+    assert struct.unpack_from("<8I", c.files["\\fpSup\\AFTRACE.LOG"])[1::3] == (0, 0, 0)     # off: nothing is kept
+    x = Press(0, subject=walk, log=1).run(6); c = x.c; x.init = True; c.stub(0xC0029320, lambda *a: 1)
+    c.pick("AF-C Log", "Save Now"); c.run_task(); log = c.files["\\fpSup\\AFTRACE.LOG"]
     magic, count, size, slots, samples, sample, room, _ = struct.unpack_from("<8I", log)
     assert (magic, size, slots, sample, room) == (0x34544641, 32, 48, 8, 160) and len(log) == 32 + 32 * 48 + 8 * 160 and samples > 60
     kinds = [log[32 + 32 * i + 4] for i in range(count)]; assert kinds[:2] == [0, 1] and kinds.count(0) == 1 and kinds.count(2) >= 3, kinds
@@ -325,11 +327,11 @@ def eye():
 
 
 def files():
-    path, titles = "\\fpSup\\AF-C.CFG", ("AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair")
+    path, titles = "\\fpSup\\AF-C.CFG", ("AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair", "AF-C Log")
     value = lambda c, t: c.call(c.word(c.row(t) + 12), c.word(c.row(t) + 28))
     cam = Camera().boot(); cam.run_task(); assert not cam.files
-    usual = [value(cam, t) for t in titles]; assert usual == [0, 1, 1, 1]
-    changes = {"AF-C Mode": 2, "AF Face/Eye Hold": 0, "Eye Crosshair": 0}
+    usual = [value(cam, t) for t in titles]; assert usual == [0, 1, 1, 1, 0]
+    changes = {"AF-C Mode": 2, "AF Face/Eye Hold": 0, "Eye Crosshair": 0, "AF-C Log": 1}
     for t, v in changes.items(): cam.choose(t, v)
     want = [changes.get(t, u) for t, u in zip(titles, usual)]
     assert len(cam.tasks) == 1; cam.run_task(); saved = dict(cam.files); assert list(saved) == [path]
@@ -338,6 +340,12 @@ def files():
     good = saved[path]
     for bad in (good[:-1], b"", bytes(24), good[:4] + b"\x07" + good[5:], b"\xff" * 24):
         c = Camera(files={path: bad}).boot(); c.run_task(); assert [value(c, t) for t in titles] == usual
+    # A file from before the log setting still counts, and leaves logging off.
+    def older(*v):
+        w = (U32.unpack_from(good)[0], *v); h = 2166136261
+        for x in w: h = (h ^ x) * 16777619 & 0xFFFFFFFF
+        return struct.pack("<6I", *w, h)
+    c = Camera(files={path: older(1, 0, 1, 0)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [1, 0, 1, 0, 0]
     late = Camera(files=saved).boot(); late.choose(titles[0], 1); late.run_task(); assert value(late, titles[0]) == 1
     print("files: settings survive, damaged settings are ignored")
 
