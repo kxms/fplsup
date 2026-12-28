@@ -122,9 +122,16 @@ class Camera:
         for i, (_, name) in enumerate(names): self.cpu.mem_write(client + 56 + 32 * i, name.encode() + b"\0")
         self.found[0x534C4F43] = api
     def row(self, i):
-        r = self.rows[i]; kind, title, value, get, set_, choices, open_, arg = struct.unpack("<8I", self.cpu.mem_read(r, 32))
-        return dict(kind=kind & 0xFFFF, title=self.text(title), value=self.text(value) if value else "", get=get, set=set_, open=open_, arg=arg)
-    def press(self, i): r = self.row(i); self.call(r["open"], r["arg"]); self.task()
+        """A row as the page draws it. Each has a list that OK opens, with a word in every line."""
+        kind, title, _, get, set_, choices, open_, arg = struct.unpack("<8I", self.cpu.mem_read(self.rows[i], 32))
+        at = self.call(get, arg); lines = [self.text(p) for p in self.words(choices, kind >> 16)]
+        assert kind & 0xFFFF == 3 and 1 <= len(lines) <= 3 and all(t.strip() for t in lines) and not open_, "OK opens an empty list"
+        return dict(title=self.text(title), value=lines[at], lines=lines, at=at, get=get, set=set_, arg=arg)
+    def strength(self, want):
+        """Walk there: the list shows three of the five."""
+        names = ["Off", "Light", "Medium", "Strong", "Extra"]
+        while (r := self.row(2))["value"] != names[want]:
+            assert self.call(r["set"], r["arg"], r["at"] + (1 if want > names.index(r["value"]) else -1)) == 0; self.task()
     def size(self, v=None):
         r = self.row(1)
         if v is not None: self.call(r["set"], r["arg"], v); self.task()
@@ -156,8 +163,7 @@ class Camera:
 
 
 def camera(strength=0, size=1, native=0, **kw):
-    c = Camera(**kw); c.start(); c.choose(native); c.press(0)
-    for _ in range(strength): c.press(2)
+    c = Camera(**kw); c.start(); c.choose(native); c.strength(strength)
     if size != 1: c.size(size)
     return c
 def spread(rows):
@@ -179,33 +185,35 @@ def t_install():
 def t_colour():
     c = camera()
     for v, name in ((0, "Standard"), (6, "Teal and Orange"), (10, "FOV Class. Yel."), (15, "Warm Gold"), (16, "Other")):
-        c.choose(v); c.press(0); assert c.row(0)["value"] == name, c.row(0)
+        c.choose(v); assert c.row(0)["value"] == name, c.row(0)
 def t_menu():
     c = camera(strength=2)
     assert (c.row(2)["value"], c.size()) == ("Medium", 1)
-    c.choose(3); c.press(2); assert (c.row(0)["value"], c.row(2)["value"]) == ("Portrait", "Off"), "a press for another colour changed it"
-    c.press(2); assert c.row(2)["value"] == "Light"; assert c.size(2) == 2
+    r = c.row(2); c.choose(3); assert c.call(r["set"], r["arg"], 2) == 0xFFFFFFFF, "a choice made for another colour"
+    assert (c.row(0)["value"], c.row(2)["value"]) == ("Portrait", "Off")
+    c.strength(1); assert c.row(2)["value"] == "Light"; assert c.size(2) == 2
     c.choose(0); assert c.size() == 1 and c.row(0)["value"] == "Standard" and c.row(2)["value"] == "Medium"
-    c.choose(3); c.size(0); assert c.size() == 2, "the size of the colour shown before was set on another"
-    for want in ("Medium", "Strong", "Extra", "Off", "Light"): c.press(2); assert c.row(2)["value"] == want
+    r = c.row(1); c.choose(3); assert c.call(r["set"], r["arg"], 0) == 0xFFFFFFFF and c.size() == 2, "the size of the colour shown before was set on another"
+    for want in (2, 3, 4, 0, 1): c.strength(want)
+    assert c.row(2)["lines"] == ["Off", "Light", "Medium"]
     assert c.refreshed
 def t_card():
     c = camera(strength=3, size=2, native=11); files = c.files
-    d = Camera(files=files); d.start(); d.choose(11); d.press(0); assert (d.row(2)["value"], d.size()) == ("Strong", 2)
+    d = Camera(files=files); d.start(); d.choose(11); assert (d.row(2)["value"], d.size()) == ("Strong", 2)
     for spoil in (b"", files["\\fpSup\\GRAIN.CFG"][:-4] + b"abcd", bytes(400)):
-        d = Camera(files={"\\fpSup\\GRAIN.CFG": spoil}); d.start(); d.choose(11); d.press(0); assert d.row(2)["value"] == "Off"
+        d = Camera(files={"\\fpSup\\GRAIN.CFG": spoil}); d.start(); d.choose(11); assert d.row(2)["value"] == "Off"
     for v in range(60):         # more colours than fit: the newest stay
-        c.lut([(v, f"Look{v}")], v); c.press(0); c.press(2)
-    assert c.row(2)["value"] == "Light"; c.lut([(20, "Look20")], 20); c.press(0); assert c.row(2)["value"] == "Light"
-    c.lut([(1, "Look1")], 1); c.press(0); assert c.row(2)["value"] == "Off"
+        c.lut([(v, f"Look{v}")], v); c.strength(1)
+    assert c.row(2)["value"] == "Light"; c.lut([(20, "Look20")], 20); assert c.row(2)["value"] == "Light"
+    c.lut([(1, "Look1")], 1); assert c.row(2)["value"] == "Off"
 def t_lut():
     c = camera(strength=1)
-    c.lut([(2, "HP5"), (7, "Portra400")], 7); c.press(0)
-    assert (c.row(0)["value"], c.row(2)["value"]) == ("Portra400", "Off"); c.press(2); c.press(2)
-    c.lut([(4, "Portra400"), (5, "HP5")], 4); c.press(0); assert c.row(2)["value"] == "Medium", "tied to the place in the list, not the name"
-    c.lut([(4, "Portra400"), (5, "HP5")], 5); c.press(0); assert (c.row(0)["value"], c.row(2)["value"]) == ("HP5", "Off")
-    c.lut([], 3); c.press(0); assert c.row(0)["value"].startswith("LUT ")
-    c.lut([(2, "HP5")], None); c.press(0); assert (c.row(0)["value"], c.row(2)["value"]) == ("Standard", "Light")
+    c.lut([(2, "HP5"), (7, "Portra400")], 7)
+    assert (c.row(0)["value"], c.row(2)["value"]) == ("Portra400", "Off"); c.strength(2)
+    c.lut([(4, "Portra400"), (5, "HP5")], 4); assert c.row(2)["value"] == "Medium", "tied to the place in the list, not the name"
+    c.lut([(4, "Portra400"), (5, "HP5")], 5); assert (c.row(0)["value"], c.row(2)["value"]) == ("HP5", "Off")
+    c.lut([], 3); assert c.row(0)["value"].startswith("LUT ")
+    c.lut([(2, "HP5")], None); assert (c.row(0)["value"], c.row(2)["value"]) == ("Standard", "Light")
 TARGET = (5, 9, 14, 21)
 def t_noise():
     size = int(NAME[5:] or 0)

@@ -1,6 +1,6 @@
 /* Film grain for fp L 3.02 JPEGs, with its own strength and size for every
  * colour mode or LUT. DNG files stay as they are. */
-#include "standalone.h"
+#include "menu.h"
 
 enum { STILL_WIDTH = 2400, WIDTH_MAX = 9536, HEIGHT_MAX = 7168,
        CFG_MAGIC = 0x314e5247, REMEMBERED = 48, STRENGTHS = 5, SIZES = 3,
@@ -15,11 +15,13 @@ struct state {
     struct worker worker;
     const struct service *svc;
     struct settings settings, card;
+    struct menu menu;
     struct row rows[3];
-    const char *sizes[SIZES];
+    const char *sizes[SIZES], *names[1];
+    struct menu_window strengths;
     uint32_t colour;                /* the one the menu shows */
     uint32_t touched, seed;
-    char name[32], strength[16];
+    char name[32];
     int8_t noise[4 * WIDTH_MAX + 64] __attribute__((aligned(16)));
 };
 _Static_assert(offsetof(struct state, worker) == 0, "file objects need 8-byte alignment");
@@ -132,28 +134,22 @@ static void run(void *context, uint32_t jobs)
 
 /* ---- menu ---- */
 enum { ROW_COLOUR, ROW_SIZE, ROW_STRENGTH };
-static void repaint(const struct state *s, const struct row *skip)
+/* True when another colour is selected now; then the other two rows are drawn
+ * again. The caller's own row is being drawn anyway. */
+static bool update(struct state *s, uint32_t row)
 {
-    const uint32_t n = s->svc->page_count(s->svc);
-    for (uint32_t i = 0; i < n; i++) {
-        const struct row *r = s->svc->page_row(s->svc, i);
-        if (r != skip && r >= s->rows && r < s->rows + 3) s->svc->page_refresh(s->svc, (int)i);
-    }
-}
-/* Bring the texts up to date; true when another colour is selected now. */
-static bool update(struct state *s)
-{
-    static const char words[STRENGTHS][8] = {"Off", "Light", "Medium", "Strong", "Extra"};
     const uint32_t colour = selected(s, s->name);
-    const bool changed = colour != s->colour;
+    if (colour == s->colour) return false;
     s->colour = colour;
-    copy_text(s->strength, words[recall(s, colour) & 255], sizeof s->strength);
-    return changed;
+    for (uint32_t i = 0; i < 3; i++) if (i != row) menu_refresh(&s->menu, i);
+    return true;
 }
+static int colour_get(void *arg) { update(arg, ROW_COLOUR); return 0; }
+static int colour_set(void *arg, int v) { update(arg, ROW_COLOUR); return v ? -1 : 0; }
 static int size_get(void *arg)
 {
     struct state *s = arg;
-    if (update(s)) repaint(s, s->rows + ROW_SIZE);
+    update(s, ROW_SIZE);
     return (int)(recall(s, s->colour) >> 8);
 }
 /* A press meant for the colour shown before only brings the page up to date. */
@@ -161,26 +157,23 @@ static int size_set(void *arg, int v)
 {
     struct state *s = arg;
     if (v < 0 || v >= SIZES) return -1;
-    if (update(s)) { repaint(s, s->rows + ROW_SIZE); return -1; }
+    if (update(s, ROW_SIZE)) return -1;
     remember(s, s->colour, (recall(s, s->colour) & 255) | (uint32_t)v << 8);
     return 0;
 }
-static int next_strength(void *arg)
+static int strength_get(void *arg)
 {
+    static const char words[STRENGTHS][8] = {"Off", "Light", "Medium", "Strong", "Extra"};
     struct state *s = arg;
-    if (!update(s)) {
-        const uint32_t v = recall(s, s->colour), step = (v & 255) + 1;
-        remember(s, s->colour, (v & ~255u) | (step < STRENGTHS ? step : 0));
-        update(s);
-    }
-    repaint(s, s->rows + ROW_STRENGTH);
-    return 0;
+    update(s, ROW_STRENGTH);
+    return menu_window(&s->strengths, words[0], sizeof words[0], STRENGTHS, recall(s, s->colour) & 255);
 }
-static int show_colour(void *arg)
+static int strength_set(void *arg, int v)
 {
     struct state *s = arg;
-    update(s);
-    repaint(s, s->rows + ROW_COLOUR);
+    if (v < 0 || v > 2) return -1;
+    if (update(s, ROW_STRENGTH)) return -1;
+    remember(s, s->colour, (recall(s, s->colour) & ~255u) | (s->strengths.first + (uint32_t)v));
     return 0;
 }
 
@@ -250,17 +243,21 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     s->svc = svc; s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
     s->colour = ~0u;
-    copy_text(s->name, "Press", sizeof s->name); copy_text(s->strength, "Off", sizeof s->strength);
+    copy_text(s->name, "Other", sizeof s->name);
     fpl_set_state(s);
     svc->borrow(svc, block, block + whole);             /* menu texts */
     flush();
     if (!jump(svc, 0xc042ea00u, encoder, (void *)(uintptr_t)fpl_grain_hook)) return 0;
+    s->names[0] = s->name;
     s->sizes[0] = "Fine"; s->sizes[1] = "Medium"; s->sizes[2] = "Coarse";
-    s->rows[ROW_COLOUR] = (struct row){.kind = ROW_ACTION, .title = "Grain Color", .value = s->name, .open = show_colour, .arg = s};
+    s->rows[ROW_COLOUR] = (struct row){.kind = ROW_LIST, .n_choices = 1, .title = "Grain Color", .get = colour_get, .set = colour_set,
+        .choices = s->names, .arg = s};
     s->rows[ROW_SIZE] = (struct row){.kind = ROW_LIST, .n_choices = SIZES, .title = "Grain Size", .get = size_get, .set = size_set,
         .choices = s->sizes, .arg = s};
-    s->rows[ROW_STRENGTH] = (struct row){.kind = ROW_ACTION, .title = "Grain Strength", .value = s->strength, .open = next_strength, .arg = s};
-    for (unsigned i = 0; i < 3; i++) svc->page_add(svc, s->rows + i);
+    s->rows[ROW_STRENGTH] = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "Grain Strength", .get = strength_get, .set = strength_set,
+        .choices = s->strengths.choices, .arg = s};
+    menu_scroll(&s->menu, ROW_STRENGTH, &s->strengths);
+    menu_start(&s->menu, svc, "Film Grain", s->rows, 3);
     request(&s->worker, WORK_LOAD);
     return 0;
 }

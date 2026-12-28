@@ -8,18 +8,27 @@ the changed words at power-off, and deleting the file removes the feature.
 **Status: tested by emulation against the 3.02 image and on real photos run
 through the emulated code; not yet confirmed on a camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Film Grain** on the fpSup page opens a page with these settings; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
-| Grain Color | name | The COLOR mode or LUT selected now; press to update |
+| Grain Color | name | The COLOR mode or LUT selected now |
 | Grain Size | Fine, **Medium**, Coarse | About 2, 5 and 8 pixels of the 61 MP image |
-| Grain Strength | **Off**, Light, Medium, Strong, Extra | Press for the next one |
+| Grain Strength | **Off**, Light, Medium, Strong, Extra | The list shows three at a time; UP and DOWN scroll it |
 
 Select a color with the COLOR button, then set its grain here. Each color keeps
 its own values in `fpSup/GRAIN.CFG` (the 48 most recent). LUTs are recognized by
 name, so reordering them changes nothing. If another color was selected since
-the page was drawn, the first press only updates the page.
+the page was drawn, the first choice only updates the page.
 
 ## How it works
 
@@ -48,5 +57,6 @@ The names of LUTs come from the LUT module's own row table (checked for LUT
 ```bash
 python3 features/build_standalone.py grain dist/GRAIN.BIN
 python3 grain/test_grain.py MAIN.bin dist/GRAIN.BIN   # needs unicorn
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/GRAIN.BIN   # the menu, run by your card's loader
 python3 features/test_together.py MAIN.bin dist/*.BIN
 ```
