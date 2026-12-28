@@ -9,9 +9,12 @@
 
 #define CALL(type, address) ((type)(uintptr_t)(address))
 #define WORD(address) (*(volatile uint32_t *)(uintptr_t)(address))
+/* For code that is not worth any speed. */
+#define SMALL __attribute__((minsize, noinline, unused))
 #define BYTE(address) (*(volatile uint8_t *)(uintptr_t)(address))
 
-enum { ROW_TOGGLE = 2, ROW_LIST = 3, ROW_ACTION = 4, EXCLUSIVE = 2 };
+/* ROW_ACTION also opens a list of choices, an empty one: see menu.h. */
+enum { ROW_JUMP = 1, ROW_TOGGLE = 2, ROW_LIST = 3, ROW_ACTION = 4, EXCLUSIVE = 2 };
 struct row {
     uint16_t kind, n_choices;       /* a list has at most 3 choices */
     const char *title, *value;
@@ -49,7 +52,7 @@ static inline void flush(void)
 static inline uint32_t microseconds(void) { return CALL(uint32_t (*)(void), 0xc0029320u)(); }
 
 /* Replace the first two instructions of a function by a jump. */
-static inline bool jump(const struct service *svc, uint32_t address, const uint32_t *stock, void *to)
+static SMALL bool jump(const struct service *svc, uint32_t address, const uint32_t *stock, void *to)
 {
     if (svc->claim(svc, address, 8, stock, EXCLUSIVE) != 0) return false;
     volatile uint32_t *at = (volatile uint32_t *)(uintptr_t)address;
@@ -69,7 +72,7 @@ struct worker {
     void *context;
     uint32_t jobs, running;
 };
-static inline bool card_file(struct worker *w, const char *path, void *data, uint32_t bytes, bool writing)
+static SMALL bool card_file(struct worker *w, const char *path, void *data, uint32_t bytes, bool writing)
 {
     const uintptr_t manager = CALL(uintptr_t (*)(void), 0xc04408b8u)();
     const uintptr_t volume = manager ? CALL(uintptr_t (*)(uintptr_t, uint32_t), 0xc04408f8u)(manager, 0) : 0;
@@ -86,7 +89,7 @@ static inline bool card_file(struct worker *w, const char *path, void *data, uin
     CALL(void (*)(void *, uint32_t), 0xc03660e8u)(w->file, 2);
     return ok;
 }
-static inline void worker_task(void *context)
+static SMALL void worker_task(void *context)
 {
     struct worker *w = context;
     for (;;) {
@@ -98,14 +101,14 @@ static inline void worker_task(void *context)
     }
     CALL(void (*)(void), 0xc01f52d4u)();    /* end this task */
 }
-static inline void request(struct worker *w, uint32_t job)
+static SMALL void request(struct worker *w, uint32_t job)
 {
     __atomic_fetch_or(&w->jobs, job, __ATOMIC_SEQ_CST);
     if (!__atomic_exchange_n(&w->running, 1, __ATOMIC_SEQ_CST) && fpl_task_start(worker_task, w) <= 0)
         __atomic_store_n(&w->running, 0, __ATOMIC_SEQ_CST);
 }
 /* FNV-1a over words, the last word of a settings file. */
-static inline uint32_t checksum(const uint32_t *w, unsigned words)
+static SMALL uint32_t checksum(const uint32_t *w, unsigned words)
 {
     uint32_t h = 2166136261u;
     for (unsigned i = 0; i < words; i++) h = (h ^ w[i]) * 16777619u;
