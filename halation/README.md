@@ -23,7 +23,7 @@ fpSup page instead (`features/menu.h`).
 |---|---|
 | Halation | **Off**, Soft, Normal, Strong. The list shows three at a time; UP and DOWN scroll it |
 
-The setting is kept in `fpSup/HALO.CFG` and applies to every colour mode and LUT.
+The setting is kept in `fpSup/HALO.CFG` and applies to every color mode and LUT.
 
 ## What it does
 
@@ -35,7 +35,7 @@ The setting is kept in `fpSup/HALO.CFG` and applies to every colour mode and LUT
 - Each pixel takes the glow in proportion to the room its red channel has left:
   lights stay white, dark surroundings turn red.
 - Black and white photos get a white glow. A photo counts as black and white
-  when it has no colour at all; a toned monochrome photo gets the red glow.
+  when it has no color at all; a toned monochrome photo gets the red glow.
 
 ## How it works
 
