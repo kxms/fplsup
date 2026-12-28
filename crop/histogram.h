@@ -1,8 +1,9 @@
 /* The histogram and waveform below an XPan or 21:9 picture, where the cine view
  * has them. The camera keeps the place twice: the frame in the live view page
  * (big-endian floats) and the curve in a table of the drawing code. Both change
- * at the moment the page is opened, so they always belong together. */
-enum { PAGES = 2, PAGE_BYTES = 848, PAGE_FIND = 0xc05e4f30, RATIO_WIDE = 5 };
+ * just before the camera reads the page, so they always belong together. It
+ * keeps one page at a time: after a menu or playback the live view is read again. */
+enum { PAGES = 2, PAGE_BYTES = 848, PAGE_OPEN = 0xc05e44d0 };
 
 struct edit { uint16_t at, stock, low; };
 enum { MEDIUM = 32, LARGE = 34 };
