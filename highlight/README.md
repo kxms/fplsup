@@ -34,9 +34,9 @@ its mean. The setting is kept in `fpSup/HIGHLGT.CFG`.
 
 ## How it works
 
-- The exposure unit delivers 16 x 16 block means per colour for every live view
+- The exposure unit delivers 16 x 16 block means per color for every live view
   frame: linear RAW after black, before white balance, 12 bit times 16. Stock
-  metering uses only the weighted brightness; the guard takes the highest colour
+  metering uses only the weighted brightness; the guard takes the highest color
   of each block, so red or blue clipping alone counts too.
 - From the deciding block and the exposure of that frame follows the exposure
   that keeps it below the limit. The difference to the camera's choice is added
