@@ -1,6 +1,6 @@
 /* Double exposure for fp L 3.02: the JPEG of every second photo shows both.
  * The RAW data of both photos and the JPEG of the first stay as they are. */
-#include "standalone.h"
+#include "menu.h"
 
 enum { STILL_REC = 0, HEAP_RAW = 10, HEAP_RAW_SUB = 14, LIST_JPEG = 0, LIST_DNG = 1, PICTURES = 4,
        WIDTH_MAX = 9600, HEIGHT_MAX = 7168, TIME_LIMIT = 600,
@@ -16,9 +16,10 @@ enum { NONE, KEPT, BUSY };
 
 struct state {
     struct worker worker;
-    const struct service *svc;
     struct settings settings, card;
+    struct menu menu;
     struct row rows[3];
+    const char *nexts[2];
     const char *blends[BLENDS];
     uint32_t on, touched;
     uint32_t hold, cancel, no_memory;
@@ -248,9 +249,7 @@ static void update(struct state *s)
     unsigned i = 0;
     do { changed |= s->next[i] != text[i]; s->next[i] = text[i]; } while (text[i++]);
     if (!changed) return;
-    const uint32_t n = s->svc->page_count(s->svc);
-    for (uint32_t k = 0; k < n; k++)
-        if (s->svc->page_row(s->svc, k) == s->rows + ROW_NEXT) s->svc->page_refresh(s->svc, (int)k);
+    menu_refresh(&s->menu, ROW_NEXT);
 }
 static int on_get(void *arg) { struct state *s = arg; update(s); return (int)s->on; }
 static int on_set(void *arg, int v)
@@ -273,12 +272,13 @@ static int blend_set(void *arg, int v)
     request(&s->worker, WORK_SAVE);
     return 0;
 }
-/* A press forgets the first photo. */
-static int start_over(void *arg)
+/* What the next photo will be; the other choice forgets the first one. */
+static int next_get(void *arg) { (void)arg; return 0; }
+static int next_set(void *arg, int v)
 {
     struct state *s = arg;
-    drop(s);
-    s->no_memory = 0;
+    if (v != 0 && v != 1) return -1;
+    if (v) { drop(s); s->no_memory = 0; }
     update(s);
     return 0;
 }
@@ -296,7 +296,7 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     const uint32_t to[3] = {(uint32_t)(uintptr_t)fpl_alloc, (uint32_t)(uintptr_t)fpl_mode, (uint32_t)(uintptr_t)fpl_shot_hook};
     const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
     struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
-    s->svc = svc; s->worker.run = run; s->worker.context = s;
+    s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
     s->next[0] = 'O'; s->next[1] = 'f'; s->next[2] = 'f';
     fpl_set_state(s);
@@ -311,12 +311,14 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     }
     flush();
     unlock(flags);
+    s->nexts[0] = s->next; s->nexts[1] = "Start Over";
     s->blends[0] = "Average"; s->blends[1] = "Add"; s->blends[2] = "Lighten";
     s->rows[ROW_ON] = (struct row){.kind = ROW_TOGGLE, .title = "Double Exposure", .get = on_get, .set = on_set, .arg = s};
     s->rows[ROW_BLEND] = (struct row){.kind = ROW_LIST, .n_choices = BLENDS, .title = "Exposure Blend", .get = blend_get, .set = blend_set,
         .choices = s->blends, .arg = s};
-    s->rows[ROW_NEXT] = (struct row){.kind = ROW_ACTION, .title = "Next Photo", .value = s->next, .open = start_over, .arg = s};
-    for (unsigned i = 0; i < 3; i++) svc->page_add(svc, s->rows + i);
+    s->rows[ROW_NEXT] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Next Photo", .get = next_get, .set = next_set,
+        .choices = s->nexts, .arg = s};
+    menu_start(&s->menu, svc, "Double Exposure", s->rows, 3);
     request(&s->worker, WORK_LOAD);
     return 0;
 }

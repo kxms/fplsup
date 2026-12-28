@@ -52,9 +52,6 @@ class Camera(fc.Camera):
         self.stub(0xC0029120, lambda out, *a: self.put(out, 5, self.clock))
         self.stub(0xC0365340, lambda *a: GYRO)
         self.stub(0xC0203B70, lambda *a: PARAMS)
-        self.stub(SVC + 0x1000 + 60, lambda s, i, *a: self.refreshed.append(i))      # +68
-        self.stub(SVC + 0x1000 + 64, lambda *a: len(self.rows))
-        self.stub(SVC + 0x1000 + 68, lambda s, i, *a: self.rows[i])
         self.put(GYRO + 0x30, 1); self.turn(0)
         self.call(0xC001D958); self.put(MODE, 13, 13, 0)    # the 15 heaps, laid out for photos
         self.call(0xC001CDF8); assert self.word(MODE) == 0
@@ -66,9 +63,9 @@ class Camera(fc.Camera):
     def turn(self, position): self.put(GYRO + 0xC + 0x18, position)
     def status(self):
         r = self.row("Double Exposure"); self.call(self.word(r + 12), self.word(r + 28))      # the page is drawn
-        return self.text(self.word(self.row(NEXT) + 8))
+        return self.value(NEXT)
     def on(self, v=1): self.choose("Double Exposure", v)
-    def press(self, title): r = self.row(title); assert self.call(self.word(r + 24), self.word(r + 28)) == 0
+    def again(self): self.pick(NEXT, "Start Over")
 
     # memory, through the camera's allocator
     def heap(self, n): return self.call(0xC001CF78, n)
@@ -238,7 +235,7 @@ def pair():
         want = [blend(cam, how, y, x) for x, y in zip(data(a), data(b))]
         assert cam.shoot(b) == want and cam.encoded == want and cam.status() == "1st of 2" and not cam.blocks(RAW)
         assert cam.shoot(c) == data(c) and cam.status() == "2nd of 2"
-        cam.press(NEXT); assert cam.status() == "1st of 2" and not cam.blocks(RAW)
+        cam.again(); assert cam.status() == "1st of 2" and not cam.blocks(RAW)
         assert cam.shoot(b) == data(b); cam.on(0)
         assert cam.status() == "Off" and not cam.blocks(RAW) and cam.shoot(c) == data(c)
     cam.choose("Exposure Blend", 0); cam.on()                       # odd sizes: the last pixels too
@@ -264,7 +261,7 @@ def ends():
     cam.shoot(a); later(601); assert cam.status() == "1st of 2" and not cam.blocks(RAW)         # seen in the menu
     for other in ([noise(640, 480, 1)] + b[1:], [noise(426, 640, 1)] + b[1:], b[:2], [noise(320, 200, 1)] + b[1:]):
         cam.shoot(a); assert cam.shoot(other) == data(other) and cam.status() == "2nd of 2" and len(cam.blocks(RAW)) == 1
-        cam.press(NEXT)
+        cam.again()
     cam.shoot(a); assert cam.shoot(b, fmt=2) == data(b) and not cam.blocks(RAW) and cam.status() == "Use DNG+JPEG"
     assert cam.shoot(b, fmt=2) == data(b) and cam.shoot(b, fmt=1) == data(b)
     cam.put(PARAMS + 0x70, 0); assert cam.status() == "1st of 2"
@@ -294,7 +291,7 @@ def memory():
     for x in got: cam.free(RAW, x)
     # The first 310 MB in use: the photo goes to the part without a cached view.
     wide, second = [tall(9520, 6328, 1)], [tall(9520, 6328, 2)]; row = 2 * 9520 * 8
-    cam.press(NEXT); hold = [cam.alloc(RAW, FRAME, 1024)]
+    cam.again(); hold = [cam.alloc(RAW, FRAME, 1024)]
     cam.shoot(wide); (at, _), = cam.blocks(RAW_SUB); assert at >= 0x80000000
     assert cam.shoot(second)[0] == blend(cam, 0, second[0][2][:row], wide[0][2][:row]) * 791 and not cam.blocks(RAW_SUB)
     cam.shoot(wide); assert cam.blocks(RAW_SUB); more = fill(cam)

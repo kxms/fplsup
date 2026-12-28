@@ -7,13 +7,22 @@ file removes the feature.
 
 **Status: tested by emulation against the 3.02 image; not yet tried on a camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Double Exposure** on the fpSup page opens a page with these settings; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
 | Double Exposure | **Off**, On | Off again after every power-on |
 | Exposure Blend | **Average**, Add, Lighten | How the two are merged; can be changed between the two photos |
-| Next Photo | text | `1st of 2`, `2nd of 2`, `Use DNG+JPEG` or `No Memory`; press to forget the first photo and start over |
+| Next Photo | text, Start Over | `Off`, `1st of 2`, `2nd of 2`, `Use DNG+JPEG` or `No Memory`; Start Over forgets the first photo |
 
 - **Average**: each photo counts half, as if both had been exposed one stop less.
 - **Add**: the light of both together. Expose each about one stop darker.
@@ -75,5 +84,6 @@ ignored like brackets and HDR photos.
 python3 features/build_standalone.py doubleexp dist/DOUBLE.BIN
 python3 doubleexp/test_double.py MAIN.bin dist/DOUBLE.BIN DATA.bin            # needs unicorn
 python3 doubleexp/test_double.py MAIN.bin dist/DOUBLE.BIN DATA.bin chain dist/GRAIN.BIN dist/HALO.BIN
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/DOUBLE.BIN   # the menu, run by your card's loader
 python3 features/test_together.py MAIN.bin dist/*.BIN
 ```
