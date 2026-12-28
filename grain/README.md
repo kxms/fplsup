@@ -38,7 +38,7 @@ the page was drawn, the first choice only updates the page.
 - The noise is generated row by row from a new seed for every photo: xorshift,
   averaged with its neighbors equally in both directions. There is no stored
   pattern, so nothing repeats.
-- It is strongest in middle grey (5, 9, 14 or 21 of 255 levels, standard
+- It is strongest in middle gray (5, 9, 14 or 21 of 255 levels, standard
   deviation) and fades to nothing at black and white. Colors are not touched.
 - About 120 to 175 million instructions per 61 MP photo, only for colors with
   grain switched on.
