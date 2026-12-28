@@ -23,26 +23,18 @@ ROOT = {0x08: (0xC0B6F990, 35), 0x10: (0xC0B6FCD8, 34), 0x18: (0xC0B70008, 36), 
 
 
 class Camera(Common):
-    def __init__(self, **kw):
-        super().__init__(**kw)
-        self.refreshed = []
-        self.stub(SVC + 0x1000 + 60, lambda s, i, *_: self.refreshed.append(i))
-        self.stub(SVC + 0x1000 + 64, lambda *_: len(self.rows))
-        self.stub(SVC + 0x1000 + 68, lambda s, i, *_: self.rows[i])
     def boot(self):
         super().boot()
         while self.tasks: self.run_task()
         return self
-    def value(self): return self.text(self.word(self.row("Mono Filter") + 8))
-    def press(self):
-        r = self.row("Mono Filter"); self.call(self.word(r + 24), self.word(r + 28))
+    def value(self, title="Mono Filter"): return super().value(title)
+    def step(self, by):
+        """The line above or below the current one: the list shows three of six."""
+        lines, at = self.lines("Mono Filter"); self.pick("Mono Filter", lines[at + by])
         while self.tasks: self.run_task()
     def select(self, name, strength=1):
         self.choose("Filter Strength", strength)
-        for _ in range(7):
-            if self.value() == name: break
-            self.press()
-        assert self.value() == name
+        while self.value() != name: self.step(1 if FILTERS.index(name) > FILTERS.index(self.value()) else -1)
         return self
     def matrices(self, key, alternate=0, saturation=0):
         """Both matrices the camera's own setup c02d1a18 sends to the image processor for a mode."""
@@ -84,8 +76,8 @@ def t_install():
     assert cam.image() == MAIN, "nothing changes before a filter is chosen"
     check_menu(cam, ["Mono Filter", "Filter Strength"])
     assert cam.value() == "Off"
-    for name in FILTERS[1:] + ["Off"]:
-        cam.press(); assert cam.value() == name and cam.refreshed[-1] == 0
+    for name in FILTERS[1:]: cam.step(1); assert cam.value() == name
+    for name in FILTERS[-2::-1]: cam.step(-1); assert cam.value() == name
     for a in TABLES: assert bytes(cam.cpu.mem_read(a, SIZE)) == MAIN[a - BASE:a - BASE + SIZE], "Off is stock"
     for name in FILTERS[1:]:
         cam.select(name, 2)
@@ -157,9 +149,8 @@ def t_card():
         bad = bytearray(saved); bad[i] ^= 0x15
         c = Camera(files={CFG: bytes(bad)}).boot(); assert c.value() == "Off" and c.matrices(1)[0] == (512, 0, 0) * 3
     assert Camera(files={CFG: saved[:9]}).boot().value() == "Off"
-    late = Camera(files={CFG: saved}); Common.boot(late)             # a press before the file was read wins
-    r = late.row("Mono Filter"); late.call(late.word(r + 24), late.word(r + 28))
-    while late.tasks: late.run_task()
+    late = Camera(files={CFG: saved}); Common.boot(late)             # a choice before the file was read wins
+    late.step(1)
     assert late.value() == "Yellow" and struct.unpack("<4I", late.files[CFG])[1:3] == (1, 1)
 
 

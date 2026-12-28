@@ -9,11 +9,20 @@ file removes the feature.
 **Status: tested by emulation against the 3.02 image, including the camera's own
 matrix setup; not yet confirmed on a camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Mono Filter** on the fpSup page opens a page with these settings; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
-| Mono Filter | **Off**, Yellow, Orange, Red, Green, Blue | Press for the next one |
+| Mono Filter | **Off**, Yellow, Orange, Red, Green, Blue | The list shows three at a time; UP and DOWN scroll it |
 | Filter Strength | Soft, **Normal**, Strong | How far the filter goes |
 
 | Filter | Darker | Lighter |
@@ -53,5 +62,6 @@ needs no filter factor. The setting is kept in `fpSup/MONO.CFG`.
 ```bash
 python3 features/build_standalone.py monofilter dist/MONO.BIN
 python3 monofilter/test_monofilter.py MAIN.bin dist/MONO.BIN   # needs unicorn
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/MONO.BIN   # the menu, run by your card's loader
 python3 features/test_together.py MAIN.bin dist/*.BIN
 ```

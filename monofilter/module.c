@@ -4,7 +4,7 @@
  * matrix tables. Stock, the rows are neutral and the picture turns grey later.
  * Here all three outputs get the same mix of red, green and blue instead, as
  * the camera's own Duotone rows do. */
-#include "standalone.h"
+#include "menu.h"
 
 enum { TABLES = 2, MODES = 10, ROW_WORDS = 6, WORDS = MODES * ROW_WORDS, ONE = 512,
        FILTERS = 6, STRENGTHS = 3, CFG_MAGIC = 0x4e4f4d31, WORK_LOAD = 1, WORK_SAVE = 2 };
@@ -13,12 +13,12 @@ enum { TABLES = 2, MODES = 10, ROW_WORDS = 6, WORDS = MODES * ROW_WORDS, ONE = 5
 struct settings { uint32_t magic, filter, strength, check; };
 struct state {
     struct worker worker;
-    const struct service *svc;
     struct settings settings, card;
+    struct menu menu;
     struct row rows[2];
+    struct menu_window filters;
     const char *strengths[STRENGTHS];
     uint32_t touched;
-    char filter[16];
 };
 _Static_assert(offsetof(struct state, worker) == 0, "file objects need 8-byte alignment");
 const uint32_t fpl_state_bytes __attribute__((used)) = sizeof(struct state);
@@ -65,11 +65,6 @@ static void apply(const struct state *s)
 }
 
 /* ---- settings ---- */
-static void show(struct state *s)
-{
-    static const char names[FILTERS][8] = {"Off", "Yellow", "Orange", "Red", "Green", "Blue"};
-    for (unsigned i = 0; i < 8; i++) s->filter[i] = names[s->settings.filter][i];
-}
 static void run(void *context, uint32_t jobs)
 {
     struct state *s = context;
@@ -78,7 +73,6 @@ static void run(void *context, uint32_t jobs)
         c->filter < FILTERS && c->strength < STRENGTHS && c->check == checksum(&c->magic, 3) &&
         !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
         s->settings = *c;
-        show(s);
         apply(s);
     }
     if (jobs & WORK_SAVE) {
@@ -90,20 +84,23 @@ static void run(void *context, uint32_t jobs)
 static void changed(struct state *s)
 {
     __atomic_store_n(&s->touched, 1, __ATOMIC_RELEASE);
-    show(s);
     apply(s);
     request(&s->worker, WORK_SAVE);
 }
 
 /* ---- menu ---- */
-static int next_filter(void *arg)
+static int filter_get(void *arg)
+{
+    static const char names[FILTERS][8] = {"Off", "Yellow", "Orange", "Red", "Green", "Blue"};
+    struct state *s = arg;
+    return menu_window(&s->filters, names[0], sizeof names[0], FILTERS, s->settings.filter);
+}
+static int filter_set(void *arg, int v)
 {
     struct state *s = arg;
-    s->settings.filter = (s->settings.filter + 1) % FILTERS;
+    if (v < 0 || v > 2) return -1;
+    s->settings.filter = s->filters.first + (uint32_t)v;
     changed(s);
-    const uint32_t n = s->svc->page_count(s->svc);
-    for (uint32_t i = 0; i < n; i++)
-        if (s->svc->page_row(s->svc, i) == s->rows) s->svc->page_refresh(s->svc, (int)i);
     return 0;
 }
 static int strength_get(void *arg) { return (int)((struct state *)arg)->settings.strength; }
@@ -123,10 +120,9 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     (void)path;
     const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
     struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
-    s->svc = svc; s->worker.run = run; s->worker.context = s;
+    s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
     s->settings.strength = 1;
-    show(s);
     svc->borrow(svc, block, block + whole);             /* menu texts */
     flush();
     for (unsigned t = 0; t < TABLES; t++) {
@@ -135,11 +131,12 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
         if (svc->claim(svc, table[t], sizeof rows, rows, EXCLUSIVE) != 0) return 0;
     }
     s->strengths[0] = "Soft"; s->strengths[1] = "Normal"; s->strengths[2] = "Strong";
-    s->rows[0] = (struct row){.kind = ROW_ACTION, .title = "Mono Filter", .value = s->filter, .open = next_filter, .arg = s};
+    s->rows[0] = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "Mono Filter", .get = filter_get, .set = filter_set,
+        .choices = s->filters.choices, .arg = s};
     s->rows[1] = (struct row){.kind = ROW_LIST, .n_choices = STRENGTHS, .title = "Filter Strength", .get = strength_get,
         .set = strength_set, .choices = s->strengths, .arg = s};
-    svc->page_add(svc, s->rows);
-    svc->page_add(svc, s->rows + 1);
+    menu_scroll(&s->menu, 0, &s->filters);
+    menu_start(&s->menu, svc, "Mono Filter", s->rows, 2);
     request(&s->worker, WORK_LOAD);
     return 0;
 }
