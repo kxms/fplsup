@@ -5,9 +5,10 @@ the 65:24 panorama format of the Hasselblad XPan, a 1.17x crop (24 mm becomes 28
 and a rangefinder-like view for every aspect ratio. Nothing is flashed: the loader restores the changed
 words at power-off, and deleting the file removes the feature.
 
-**Status: XPan, the low histogram, the names in the quick menu, the 1.17x photo in the
-largest size and its lines in live view are confirmed on a camera. Other sizes, crop zoom
-and the first photo after power-on are tested by emulation against the 3.02 image only.**
+**Status: confirmed on a camera: XPan, the low histogram, the names in the quick menu, and
+1.17x with its lines and mask in live view, the size of the JPEG, the crop in the DNG,
+the first photo after power-on, the 1.53 crop zoom and the next smaller image size. The
+three smallest sizes are tested by emulation against the 3.02 image only.**
 
 ## Menu
 
@@ -99,8 +100,8 @@ rectangles for the frame, and a frame on all four sides needs all of them.
 - A photo developed again in the camera needs 1.17x chosen there.
 - Without this module the camera does not know the sizes of XPan and 1.17x. How it shows such
   photos in playback then is not tested.
-- The DNG is expected to keep the whole picture with the crop as information,
-  as with the camera's own ratios.
+- The DNG keeps the whole picture, 9520 x 6328, with the crop as information
+  (DefaultUserCrop), as with the camera's own ratios. Software may ignore it.
 - `CROP.CFG` also holds what the live view frame was last asked for: number of times,
   ratio, image size and area. It is written with the settings and never read back.
 
