@@ -66,6 +66,7 @@ class Camera:
             result = fn(*[cpu.reg_read(UC_ARM_REG_R0 + i) for i in range(4)])
             cpu.reg_write(UC_ARM_REG_R0, (result or 0) & 0xFFFFFFFF)
             cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+        if address in self.stubs: self.cpu.hook_del(self.stubs[address])
         self.stubs[address] = self.cpu.hook_add(UC_HOOK_CODE, hook, None, address, address)
 
     def word(self, a): return U32.unpack(self.cpu.mem_read(a, 4))[0]
