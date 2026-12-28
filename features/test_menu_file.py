@@ -7,7 +7,7 @@ import struct
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "lut"))
-from build_menu_page import BACK, ENTERED, HOME, SIGNAL, SUB, TITLE, File, Pack, Page, add_page
+from build_menu_page import BACK, ENTERED, HOME, HOME_OPEN, SIGNAL, SUB, TITLE, File, Pack, Page, add_page
 
 DATA = Path(sys.argv[1]).read_bytes()
 
@@ -44,8 +44,8 @@ for n in was:
 assert set(now) == set(was) | {SUB} and b.states == a.states + [SUB] and b.moves == a.moves + [(HOME, SUB, SUB), (SUB, HOME, BACK)]
 parts = {n: check(n, *now[n]) for n in now}
 texts = lambda n: [t for _, t in sorted(now[n][1].items())]
-assert texts(HOME).count(ENTERED) == 1 and SIGNAL not in texts(HOME) and TITLE not in texts(HOME)
-assert texts(SUB).count(SIGNAL) == 8 + 4 * 6 and texts(SUB).count(BACK) == 8 and texts(SUB).count(TITLE) == 1 and "fpSup" not in texts(SUB)
+assert texts(HOME).count(ENTERED) == len(HOME_OPEN) == 2 and SIGNAL not in texts(HOME) and TITLE not in texts(HOME)
+assert texts(SUB).count(SIGNAL) == 9 + 4 * 6 and texts(SUB).count(BACK) == 9 and texts(SUB).count(TITLE) == 1 and "fpSup" not in texts(SUB)
 assert not any(t.startswith("FT_GO") for t in texts(SUB))
 assert sorted(set(texts(SUB)) - set(texts(HOME))) == sorted({SIGNAL, BACK, TITLE, "none", *map(str, (0, 1, 2, 3, 4, 5, 6, *range(11, 17), *range(21, 27), 31, *range(32, 37), 10))}
                                                                & set(texts(SUB)))

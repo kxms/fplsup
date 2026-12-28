@@ -189,7 +189,7 @@ class Press:
         def see_():
             keep = r(0); cpu.reg_write(UC_ARM_REG_R0, self.SELECTED); see(); cpu.reg_write(UC_ARM_REG_R0, keep)
         cpu.hook_add(UC_HOOK_BLOCK, block)
-        cpu.hook_del(c.stubs[0xC0029320])
+        cpu.hook_del(c.stubs.pop(0xC0029320))
         for f, o in ((0xC0275878, self.PD), (0xC0258BC8, 0xC3204D30), (0xC0259388, 0xC320525C), (0xC0267868, 0xC320500C), (0xC026BBB8, 0xC3204CDC),
                      (0xC026CF80, 0xC3204C94), (0xC02A2920, 0xC3405120), (0xC0273770, 0xC33CE7AC), (0xC02873A8, 0xC33CFD80)): c.call(f, o)
         c.put(0xC3205380, 0xC091C184); see(); place(); self.aims = 0; self.init = False
