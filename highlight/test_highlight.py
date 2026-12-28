@@ -111,7 +111,7 @@ def reach(scene, ev, ignored):
 
 def install():
     check_file("Highlight Guard"); check_sites(SITES)
-    size = U32.unpack_from(BLOB, 12)[0]; assert size <= 8192
+    size = U32.unpack_from(BLOB, 12)[0]; assert size <= 9216
     for base in (0xC5000000, 0xC56789C0):
         c = Camera(block=base).boot(); check_menu(c, ["Highlight Guard"])
         assert [(a, n) for a, n, _ in c.journal] == SITES

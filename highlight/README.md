@@ -8,7 +8,16 @@ and deleting the file removes the feature.
 **Status: tested by emulation against the 3.02 image; not yet confirmed on a
 camera.**
 
-## Menu (fpSup page)
+## Menu
+
+OK on **Highlight Guard** on the fpSup page opens a page with its one setting; MENU
+goes back. The page looks like the fpSup page. It is part of a page file of its
+own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
+
+    python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
+
+Without it, or with a loader other than Preview 12, the settings are rows of the
+fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
 |---|---|---|
@@ -67,4 +76,5 @@ Weighted, and Fill Light and Tone Curve do not change the RAW exposure.
 python3 features/build_standalone.py highlight dist/HIGHLGT.BIN
 # needs unicorn; DATA.bin is the data section of your own unpacked firmware (loads at 0xC2F06A00)
 python3 highlight/test_highlight.py MAIN.bin dist/HIGHLGT.BIN DATA.bin
+python3 features/test_menu_page.py MAIN.bin FPLBOTH.BIN FPSUP.BIN dist/HIGHLGT.BIN   # the menu, run by your card's loader
 ```

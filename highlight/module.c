@@ -1,6 +1,6 @@
 /* Highlight Guard: darker automatic exposure for bright areas, fp L 3.02. */
 /* build: -Os */
-#include "standalone.h"
+#include "menu.h"
 
 #define FPL_CFG_PATH "\\fpSup\\HIGHLGT.CFG"
 enum { CFG_MAGIC = 0x44524748, CFG_WORDS = 3, WORK_LOAD = 1, WORK_SAVE = 2 };
@@ -15,6 +15,7 @@ enum { MISSES = 8 };
 struct state {
     struct worker worker;
     uint16_t grid[5][BLOCKS];           /* up to four colours, then brightness */
+    struct menu menu;
     struct row row;
     const char *names[3];
     volatile uint32_t value;
@@ -248,7 +249,7 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     struct row *r = &s->row;
     r->kind = ROW_LIST; r->n_choices = 3; r->title = "Highlight Guard";
     r->get = get; r->set = set; r->choices = s->names; r->arg = s;
-    svc->page_add(svc, r);
+    menu_start(&s->menu, svc, "Highlight Guard", r, 1);
     request(&s->worker, WORK_LOAD);
     return 0;
 }
