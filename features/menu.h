@@ -8,7 +8,8 @@
  * The loader hands these to the rows of its photo page, which are ours meanwhile.
  *
  * The loader's functions are not in the service table: they are looked for next
- * to page_row() and used only when every instruction is the known one. With any
+ * to page_row() and used only when every instruction is the known one, apart from
+ * addresses: the camera moves the loader to memory of its own. With any
  * other loader or page file the settings go to the fpSup page, one row each.
  *
  * Only ROW_TOGGLE and ROW_LIST belong here. OK opens a list of choices on
@@ -17,7 +18,7 @@
 #define FPL_MENU_H
 #include "standalone.h"
 
-enum { MENU_CODE = 67, MENU_CODE_SUM = 0xa0d8c1cf, MENU_PARTS_SUM = 0x22d400b8 };
+enum { MENU_CODE = 67, MENU_CODE_SUM = 0xa0d8c1cf, MENU_PARTS_SUM = 0xa724c0e3 };
 enum { MENU_POST = -0x7c, MENU_TAB = 0x33c0, MENU_SLOT = 0x3cf8 };          /* from the function found */
 /* in the loader's state */
 enum { MENU_COUNT = 0x4a34, MENU_LIST = 0x4a38, MENU_HOME = 0x4d64, MENU_PAGE = 0x4d68 };
@@ -179,7 +180,9 @@ static SMALL void menu_start(struct menu *m, const struct service *svc, const ch
     m->svc = svc; m->title = title; m->rows = rows; m->count = count;
     if (!count) return;
     const uint32_t show = count <= MENU_MOST ? menu_find(svc) : 0;
-    if (!show || menu_sum(menu_sum(menu_sum(2166136261u, show + MENU_POST, 31), show + MENU_TAB, 66), show + MENU_SLOT, 66) != MENU_PARTS_SUM ||
+    /* Words 20 and 21 of the second hold an address, and the loader runs wherever the camera had room. */
+    if (!show || menu_sum(menu_sum(menu_sum(menu_sum(2166136261u, show + MENU_POST, 31), show + MENU_TAB, 20), show + MENU_TAB + 88, 44),
+                          show + MENU_SLOT, 66) != MENU_PARTS_SUM ||
         !menu_file(m)) {
         for (uint32_t i = 0; i < count; i++) svc->page_add(svc, rows + i);
         return;
