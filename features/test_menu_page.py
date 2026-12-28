@@ -8,7 +8,7 @@ is replaced: the variables it would draw are kept here, and open(), press() and
 back() write what the page file writes for each key. Fails when any row opens a
 list with an empty line, a value cannot be reached, or a row is lost on the way.
 """
-from build_menu_page import File, TITLE, add_page
+from build_menu_page import HOME_OPEN, File, TITLE, add_page
 from hashlib import sha256
 from pathlib import Path
 import struct
@@ -51,7 +51,7 @@ BASE, STOP, STACK, STATE, JOURNAL, HOME, BLOCKS, HEAP = (
     0xC0000000, 0xC7F00000, 0xC7E00000, 0xD0000000, 0xD0010000, 0xD0100000, 0xD0200000, 0xD0400000)
 POST_INT, POST_TEXT, WATCH, VARIABLE = 0xC0590078, 0xC0590128, 0xC055D0C8, 0xC05D74E8
 JUMP, LIST = 1, 3                                              # kinds of rows, see standalone.h
-BACK, OPEN, UP, DOWN, CLOSED, ENTERED = 0, 1, 11, 21, 31, 200          # what the page tells, see build_menu_page.py
+BACK, OPEN, UP, DOWN, CLOSED = 0, 1, 11, 21, 31          # what the page tells, see build_menu_page.py
 
 
 class Menu:
@@ -67,6 +67,7 @@ class Menu:
         cpu.mem_write(LOADER, IMAGE)
         cpu.reg_write(UC_ARM_REG_C1_C0_2, 0xF00000); cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.vars, self.watch, self.heap, self.saved, self.stubs = {}, {}, HEAP, 0, {}
+        self.page_wrote = None
         self.listed, self.cursor = None, 0          # the row whose list is open, the mark in it
         zero = lambda *_: 0
         for a, f in ((0xC001D038, self.alloc), (POST_INT, self.post), (POST_TEXT, self.post), (WATCH, self.watching),
@@ -187,7 +188,10 @@ class Menu:
     def back(self, menu=True):
         """MENU on the settings page; or the fpSup page opens some other way."""
         if menu: self.write("PH_Choice2", BACK); self.write("FT_Go", 0)
-        self.write("PH_Choice5", ENTERED)
+        # The camera tells of a variable only when its value is another than before.
+        told = [v for was, v in zip((self.page_wrote, *HOME_OPEN), HOME_OPEN) if v != was]; self.page_wrote = HOME_OPEN[-1]
+        assert told, "the loader does not hear that the fpSup page is open"
+        for v in told: self.write("PH_Choice5", v)
         assert self.vars["PH_Choice2"] == self.vars["PH_Choice5"] == 255
     def list(self, title, steps, take=True):
         """OK on a row, UP (-1) and DOWN (1) in its list, then OK, or MENU to leave it. Returns what the list showed."""
