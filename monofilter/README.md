@@ -32,7 +32,7 @@ fpSup page instead (`features/menu.h`).
 | Blue | Skin, red and yellow things | Sky, haze |
 
 The filter works in Monochrome with every toning. Other color modes, Duotone,
-LUTs and DNG files stay as they are. Greys keep their brightness, so exposure
+LUTs and DNG files stay as they are. Grays keep their brightness, so exposure
 needs no filter factor. The setting is kept in `fpSup/MONO.CFG`.
 
 ## How it works
@@ -44,7 +44,7 @@ needs no filter factor. The setting is kept in `fpSup/MONO.CFG`.
   `c0b6fab0` and `c0b70140`. Stock they are neutral, and the camera removes the
   color in a later step.
 - A filter writes the same mix of red, green and blue to all three outputs, as
-  the camera's own Duotone rows do. The picture is grey from there on, whatever
+  the camera's own Duotone rows do. The picture is gray from there on, whatever
   the later steps weigh. "Off" writes the stock numbers back.
 - Every mix adds up to 512 (1.0) and stays between -511 and 1023, where
   `c02d1660` passes the numbers on without halving them.
