@@ -35,7 +35,7 @@ class Camera:
         cpu.mem_write(BASE, MAIN)
         cpu.reg_write(UC_ARM_REG_C1_C0_2, 0xF00000)
         cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
-        self.block, self.journal, self.rows, self.now = block, [], [], 1000
+        self.block, self.journal, self.rows, self.refreshed, self.now = block, [], [], [], 1000
         self.files, self.tasks, self.flushes, self.stubs = dict(files or {}), [], 0, {}
         self.conflict, self.flicker, self.borrowed = conflict, 1, None
         size = U32.unpack_from(BLOB, 12)[0]
@@ -45,6 +45,9 @@ class Camera:
         cpu.mem_write(SVC, struct.pack("<26I", *svc))
         self.stub(SVC + 0x1000, self.claim)          # +8
         self.stub(SVC + 0x1000 + 4 * 14, self.page)  # +64
+        self.stub(SVC + 0x1000 + 4 * 15, lambda s, i, *_: self.refreshed.append(i))  # +68
+        self.stub(SVC + 0x1000 + 4 * 16, lambda *_: len(self.rows))  # +72
+        self.stub(SVC + 0x1000 + 4 * 17, lambda s, i, *_: self.rows[i])  # +76
         self.stub(SVC + 0x1000 + 4 * 22, self.borrow)  # +96
         self.stub(0xC000E91C, self.flush)
         self.stub(0xC000EABC, lambda *a: 0)
@@ -129,6 +132,18 @@ class Camera:
         r = self.row(title); arg = self.word(r + 28)
         assert self.call(self.word(r + 16), arg, value) == 0
         assert self.call(self.word(r + 12), arg) == value
+    def lines(self, title):
+        """The list that OK opens on a row, and the place of the current line."""
+        r = self.row(title); at = self.call(self.word(r + 12), self.word(r + 28)); kind = self.word(r)
+        lines = ["Off", "On"] if kind == 2 else [self.text(p) if p else "" for p in self.words(self.word(r + 20), kind >> 16)]
+        assert kind & 0xFFFF in (2, 3) and 1 <= len(lines) <= 3 and all(t.strip() for t in lines), f"{title}: OK opens an empty list"
+        assert at < len(lines), (title, at)
+        return lines, at
+    def value(self, title): lines, at = self.lines(title); return lines[at]
+    def pick(self, title, line):
+        """Choose a line by its text; a list may show only a part of its values."""
+        lines, _ = self.lines(title); r = self.row(title)
+        assert self.call(self.word(r + 16), self.word(r + 28), lines.index(line)) == 0
     def image(self): return bytes(self.cpu.mem_read(BASE, len(MAIN)))
     def fn(self, name): return self.block + EXPORT[name]
 
@@ -142,17 +157,23 @@ def check_file(name):
 
 
 def check_sites(sites):
-    """No claimed word may belong to a site another module names."""
+    """No claimed word may belong to a site another module's code names. Its
+    test may name one, as DOUBLE's does to check the order they run in."""
     for p in FOLDER.parent.rglob("*"):
-        if p.suffix in (".c", ".h", ".S", ".py", ".inc", ".json") and FOLDER not in p.parents and "dist" not in p.parts:
+        if p.suffix in (".c", ".h", ".S", ".py", ".inc", ".json") and FOLDER not in p.parents and "dist" not in p.parts and not p.name.startswith("test_"):
             for m in re.findall(r"(?i)0xc0[0-9a-f]{6}", p.read_text(errors="ignore")):
                 assert not any(b <= (int(m, 16) & ~1) < b + n for b, n in sites), (p, m)
 
 
 def check_menu(cam, titles):
-    """Rows in order, every text inside the block that was lent to the menu."""
+    """Rows in order, every text inside the block that was lent to the menu.
+
+    OK opens a list on every row of a setting, so each needs one with a word in
+    every line. A ROW_ACTION has none: the camera would show an empty list."""
     assert [cam.text(cam.word(r + 4)) for r in cam.rows] == titles
-    for r in cam.rows:
-        kind = cam.word(r); assert kind in (2, 4, 3 | 3 << 16)
-        strings = [cam.word(r + 4)] + (list(cam.words(cam.word(r + 20), 3)) if kind & 255 == 3 else [cam.word(r + 8)] if kind == 4 else [])
+    for r, title in zip(cam.rows, titles):
+        assert cam.word(r) & 0xFFFF in (2, 3), f"{title}: OK opens an empty list"
+        assert cam.word(r + 12) and cam.word(r + 16) and not cam.word(r + 24)
+        lines, _ = cam.lines(title)
+        strings = [cam.word(r + 4)] + (list(cam.words(cam.word(r + 20), len(lines))) if cam.word(r) & 0xFFFF == 3 else [])
         assert all(cam.borrowed[0] <= s < cam.borrowed[1] for s in strings)
