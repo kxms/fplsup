@@ -6,14 +6,14 @@ and row noise from the RAW data, so the DNG and the JPEG both benefit. Nothing
 is flashed: the loader restores every changed word at power-off, and deleting
 the file removes the feature.
 
-**Status: tested by emulation against the 3.02 image and on 130 real fp L
-photos, 8 of them with lamp bands; not yet confirmed on a camera.**
+**Status: used on an fp L, where the flicker reduction appears to work. The numbers
+below come from emulation against the 3.02 image and from 130 real fp L photos, 8 of
+them with lamp bands, not from measurements on the camera.**
 
 ## Menu
 
 OK on **Flicker** on the fpSup page opens a page with these settings, on two
-tabs; MENU
-goes back. The page looks like the fpSup page. It is part of a page file of its
+tabs; MENU goes back. The page looks like the fpSup page. It is part of a page file of its
 own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
 
     python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
@@ -47,7 +47,7 @@ prints a `BANDnnn.LOG`.
   strength and phase are measured in 24 columns by 9 heights, for the rate and
   two overtones, and each of 24 x 32 tiles checks whether the planned correction
   matches its own rows. Where it does not, it is reduced or left out.
-- Row noise (`rows.c`): each row is compared with its neighbours in 32 columns;
+- Row noise (`rows.c`): each row is compared with its neighbors in 32 columns;
   only what both halves of the columns agree on is removed. 14 bit only.
 
 A 1000 Hz lamp, 8 real photos, 1/80 to 1/250 s, ISO 2500 to 6400: typical band
@@ -105,7 +105,7 @@ appear at all. Once the rate is known, Flicker Rate Match sets exactly 4.
   pass over the photo. Time per Photo shows the camera's own measurement.
 - Clipped highlights cannot be recovered.
 - A log being written while the next photo is taken can mix the two photos.
-- With Flicker Log on, each photo with corrected bands is described in `fpSup/BANDnnn.LOG`: per colour site, four
+- With Flicker Log on, each photo with corrected bands is described in `fpSup/BANDnnn.LOG`: per color site, four
   cosine and four sine terms of the natural log of the light, then the fine wave
   and the row noise found. For broad bands, multiplying
   `raw - black` by the exponential of that wave restores the original to about
