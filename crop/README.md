@@ -80,7 +80,7 @@ rectangles for the frame, and a frame on all four sides needs all of them.
   picture. For Lines, each bar shrinks to a strip of 4 pixels under its line of
   2: a white line with a black edge on both sides. In the same place the frame of 1.17x is
   drawn instead, or that of XPan in the place of a narrow ratio. `c02fb898` chooses the
-  colours, three of its numbers change with Crop View.
+  colors, three of its numbers change with Crop View.
 - The place of the histogram is stored twice: the frame in the live view pages
   `LV_STILL_MEDIUM` and `LV_STILL_LARGE`, the curve in a table of the drawing
   code (`c05a0188`). Both change when `c05e44d0` reads the page to open it, so
