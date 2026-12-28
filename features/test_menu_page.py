@@ -22,11 +22,29 @@ MAIN, CARD, OLD = (Path(p).read_bytes() for p in sys.argv[1:4])
 PAGES = add_page(File(OLD)).build()
 FILES = {Path(p).name: Path(p).read_bytes() for p in sys.argv[4:]}
 at = CARD.index(b"DHL1")
-_, LOADER, size = struct.unpack_from("<3I", CARD, at)
+_, LINKED, size, fixes, _, _, table, _ = struct.unpack_from("<8I", CARD, at)
 IMAGE = CARD[at + 32:at + 32 + size]
+LOADER = 0xD0800000         # the camera moves the loader into memory of its own; no address from the file holds
+
+
+def moved(image):
+    """The image as the camera runs it, its addresses changed by the table that comes with it."""
+    out, by = bytearray(image), LOADER - LINKED
+    for offset, kind, value, movable in struct.iter_unpack("<4I", CARD[at + table:at + table + 16 * fixes]):
+        assert movable and kind in (2, 28, 29, 43, 44), (hex(offset), kind)
+        word, value = struct.unpack_from("<I", image, offset)[0], value + by
+        if kind == 2: word = word + by & 0xFFFFFFFF
+        elif kind in (43, 44):
+            half = value >> 16 if kind == 44 else value & 0xFFFF
+            word = word & 0xFFF0F000 | (half & 0xF000) << 4 | half & 0xFFF
+        struct.pack_into("<I", out, offset, word)       # 28, 29: branches within the image stay as they are
+    return bytes(out)
+
+
 # Places in this one loader: services, show a page of rows, publish the pages, the GUI's own page
 # loading (not run), the HDR feature's row and its service pointer, the page owner.
 assert sha256(IMAGE).hexdigest() == "235926f8490fdb0c9f8aa20b38c690010c4946cfdc254dccb578cfbc846d24d7", "not the Preview 12 loader"
+IMAGE = moved(IMAGE)
 INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE = (LOADER + o for o in (0xD1CB0, 0xD1600, 0xD0A04, 0xD4B54, 0xCF2AC, 0xCF004, 0xCF3DC))
 RUNNING, UI_OWNER, UI_HOME, OWNERS = 0x499C, 0x4D60, 0x4D64, 0x2494
 BASE, STOP, STACK, STATE, JOURNAL, HOME, BLOCKS, HEAP = (
@@ -46,7 +64,7 @@ class Menu:
         cpu = self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         cpu.mem_map(BASE, 0x8000000); cpu.mem_write(BASE, MAIN)
         cpu.mem_map(0xD0000000, 0x1000000)
-        cpu.mem_map(LOADER, (len(IMAGE) + 0xFFFF) & ~0xFFFF); cpu.mem_write(LOADER, IMAGE)
+        cpu.mem_write(LOADER, IMAGE)
         cpu.reg_write(UC_ARM_REG_C1_C0_2, 0xF00000); cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.vars, self.watch, self.heap, self.saved, self.stubs = {}, {}, HEAP, 0, {}
         self.listed, self.cursor = None, 0          # the row whose list is open, the mark in it
