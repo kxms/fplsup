@@ -11,6 +11,7 @@ answers its keys. features/menu.h puts a feature's rows in it. Differences:
   The title is a text of its own, FT_TITLE.
   An open list tells of every UP and DOWN, so a feature can scroll it.
 It tells by writing PH_Choice2; the fpSup page writes PH_Choice5 when it opens.
+Only a new value is told, so it writes two, one after the other.
 The loader hands both to the rows a feature has given to its photo page.
 """
 from pathlib import Path
@@ -19,6 +20,7 @@ import sys
 
 HOME, SUB, BACK, TITLE = "FT_Y6", "FT_Sub", "PH_Home", "FT_TITLE" + "_" * 23
 SIGNAL, ENTERED = "PH_Choice2", "PH_Choice5"
+HOME_OPEN = 201, 200
 TELL_BACK, TELL_OPEN, TELL_UP, TELL_DOWN, TELL_CLOSED = 0, 1, 11, 21, 31     # + the row's place, 0 to 5
 OBJECT, EVENT, ACTION = 0x10003, 0x10006, 0x10009
 
@@ -184,7 +186,7 @@ def add_page(file):
     # The fpSup page: tell when it opens.
     enter = home.events()[0]
     assert any(r[1].get(36) == "FT_Focus" for r in home.actions(enter))
-    home.replace(enter, home.actions(enter) + [home.write(ENTERED, 200)])
+    home.replace(enter, home.actions(enter) + [home.write(ENTERED, v) for v in HOME_OPEN])
 
     # The settings page.
     for r in sub.records:
@@ -208,7 +210,7 @@ def add_page(file):
             old, owner = sub.actions(i), sub.word(r, 24)
             is_key = sub.word(r, 8) == sub.key_kind
             asks = [a for a in old if sub.word(a, 8) == app_state]
-            if is_key and sub.word(r, 20) == menu and len(old) == 1 and asks and len(asks[0][0]) == 48:
+            if is_key and sub.word(r, 20) == menu and asks and len(asks[0][0]) == (53 if owner == FOOTER else 48):
                 sub.replace(i, [sub.write(SIGNAL, TELL_BACK), sub.write("FT_Go", 0), ask(BACK)]); changed["menu"] += 1
             elif is_key and asks and owner == TAB_BAR and len(asks[-1][0]) == 41:
                 assert len(asks) == 1 and asks[0] is old[-1]
@@ -227,7 +229,7 @@ def add_page(file):
                 if what:
                     sub.replace(i, old + [sub.write(SIGNAL, what[1] + lists[owner])]); changed[what[0]] += 1
         i += 1
-    assert changed == {"menu": 8, "tab": 6, "open": 6, "up": 6, "down": 6, "closed": 6}, changed
+    assert changed == {"menu": 9, "tab": 6, "open": 6, "up": 6, "down": 6, "closed": 6}, changed
 
     # Put it together: same names for the same things, new places for the texts.
     made = {n: (d, refs[n]) for n, (_, d) in pack.pages.items()}
@@ -241,7 +243,7 @@ def add_page(file):
 
 
 # Places in the camera's own texts, as this page file has them.
-TAB_BAR = 0x37
+TAB_BAR, FOOTER = 0x37, 0x1f
 STEP_UP, STEP_DOWN = (0x254b8).to_bytes(4, "big"), (0x25428).to_bytes(4, "big")        # "dst - 1", "dst + 1"
 MENU12, MENU01, MENU = 0x1a7f0, 0x1a798, 0x1a784                                        # texts of the same name
 def closed(page, lists):
