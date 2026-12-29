@@ -13,7 +13,7 @@ three smallest sizes are tested by emulation against the 3.02 image only.**
 ## Menu
 
 OK on **Crop** on the fpSup page opens a page with these settings; MENU
-goes back. The page looks like the fpSup page. It is part of a page file of its
+goes back. The page looks like the fpSup page. Photo downloads include the page. It is part of a page file of its
 own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
 
     python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
@@ -96,7 +96,7 @@ rectangles for the frame, and a frame on all four sides needs all of them.
 - Change XPan Crop and 1.17x Crop only when the camera has finished saving photos.
 - Photos of the replaced ratio viewed while a crop has its place may be framed
   slightly wrong on the screen. The files are not affected.
-- Ultra HDR photos and 1.17x are not tested together.
+- Ultra HDR JPEG capture was verified on fp L 3.02 with XPan (9520 × 3512) and 1.17× (8128 × 5400). Apple ImageIO recognized both ISO gain maps. Smaller sizes and DNG+H still need hardware checks.
 - A photo developed again in the camera needs 1.17x chosen there.
 - Without this module the camera does not know the sizes of XPan and 1.17x. How it shows such
   photos in playback then is not tested.

@@ -92,8 +92,56 @@ try {
   assert.deepEqual(errors, []);
   execFileSync("python3", [resolve(process.argv[3] || "release/verify_downloads.py"), root, saved],
                {stdio: "inherit"});
-  console.log("PASS", downloads.length - 1, "browser downloads", requests.length,
-              "component requests including one retry");
+  console.log("PASS 240 base package downloads and retry");
+  const options = ["crop", "flicker", "autofocus", "grain", "monofilter", "halation", "doubleexp", "highlight"];
+  const choose = async names => page.evaluate(names => {
+    for (const input of document.querySelectorAll("input[data-addon]"))
+      if (input.checked !== names.includes(input.name)) input.click();
+  }, names);
+  await page.reload();
+  assert.equal(await page.locator("#testing input").count(), 7);
+  assert.equal(await page.locator("[data-addon]:checked").count(), 0);
+  assert.equal(await page.locator("#testing a").count(), 7);
+  await page.click("[name=lut]");
+  await choose(["crop"]);
+  assert(await page.isChecked("[name=lut]"));
+  await choose([]);
+  assert(!await page.isChecked("[name=lut]"));
+  await page.click("[name=lut]");
+  const cases = [];
+  async function modules(names, key) {
+    await choose(names);
+    const d = await download();
+    assert.equal(d.suggestedFilename(), await page.textContent("#file-name"));
+    const filename = d.suggestedFilename();
+    assert.equal(filename.includes("-test-"), names.some(x => x !== "crop"));
+    await d.saveAs(resolve(saved, filename));
+    await d.delete();
+    cases.push({filename, names, key});
+  }
+  await choose(["crop"]);
+  corrupt = true;
+  const before = downloads.length;
+  await page.click("#download");
+  await page.waitForSelector('[role=status]:has-text("失败")');
+  assert.equal(downloads.length, before);
+  for (const name of options) await modules([name], "both-lut-none");
+  await page.click('[data-lang=en]');
+  assert.equal(await page.textContent('#testing legend'), 'Testing');
+  for (const name of ["lut_adjustments","hdr","hybrid","flip","zoom","desqueeze"])
+    await page.click("[name=" + name + "]");
+  await choose(options);
+  assert(await page.isVisible("#capacity"));
+  assert.equal(await page.getAttribute("#download", "href"), null);
+  await modules(options.slice(0,-1), "photo-both-lut-adjustments-desqueeze-zoom-flip");
+  await page.click("[name=desqueeze]");
+  await modules(options, "photo-both-lut-adjustments-zoom-flip");
+  await modules(["crop"], "photo-both-lut-adjustments-zoom-flip");
+  await page.setViewportSize({width: 390, height: 844});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  execFileSync("python3", [resolve(process.argv[3] || "release/verify_downloads.py"), root, saved,
+                            JSON.stringify(cases)], {stdio: "inherit"});
+  assert.deepEqual(errors, []);
 } finally {
   if (saved) await rm(saved, {recursive: true, force: true});
   await browser?.close();

@@ -25,6 +25,8 @@ def add_packages(site, build, menu, icons, features):
     home = "SD/fpSup/UI/FPSUP.BIN"
     if digest(update[home]) != "624a22d3828707e8c39cbf9aa560da911d6b95f5778ca66789b7a22f6e4d94a4":
         raise ValueError("The photo build requires the grouped HDR and Hybrid Zoom menus")
+    from features.build_menu_page import File, add_page
+    update[home] = add_page(File(update[home])).build()
     profiles = {}
     for profile in ("lut", "lut-adjustments"):
         base = catalog.read(f"both-{profile}-desqueeze-zoom-flip")

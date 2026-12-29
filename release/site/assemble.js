@@ -22,15 +22,40 @@
     return pending.get(sha);
   }
 
-  window.assembleCard = async pkg => {
-    const members = pkg.entries.map(([id, stamp]) => {
+  function checksumFor(members) {
+    const files = Object.fromEntries(members.map(m => [m.name, m.rawHash]));
+    if (Object.keys(files).length !== members.length) throw new Error("Duplicate ZIP member");
+    const manifest = {model: "SIGMA fp L", firmware: "3.02", files};
+    return new TextEncoder().encode(JSON.stringify(manifest, null, 2) + "\n");
+  }
+
+  function filesFor(pkg) {
+    return pkg.entries.map(([id, stamp]) => {
       const [name, sha, crc, size, rawHash] = window.FPL_FILES[id];
       return {name, sha, crc, size, rawHash, stamp, method: 8};
     });
-    const streams = await Promise.all(members.map(m => part(m.sha)));
-    const files = Object.fromEntries(members.map(m => [m.name, m.rawHash]));
-    const manifest = {model: "SIGMA fp L", firmware: "3.02", files};
-    const checksum = new TextEncoder().encode(JSON.stringify(manifest, null, 2) + "\n");
+  }
+
+  window.withModules = (base, names) => {
+    if (!names.length) return base;
+    const members = filesFor(base);
+    const extra = names.flatMap(key => window.FPL_ADDONS[key].files).map(
+      ([name, sha, crc, size, rawHash, packed]) =>
+        ({name, sha, crc, size, rawHash, packed, stamp: 0x00210000, method: 8}));
+    const combined = members.concat(extra);
+    if (!members.some(m => m.name === "SD/fpSup/UI/FPSUP.BIN") ||
+        combined.filter(m => /^SD\/fpSup\/[^/]+\.BIN$/i.test(m.name) &&
+          !/\/(LUT_|COL-Share_)/.test(m.name)).length > 12)
+      throw new Error("Invalid module selection");
+    const delta = extra.reduce((n, m) => n + m.packed + 76 + 2 * m.name.length, 0);
+    const bytes = base.bytes + delta + checksumFor(combined).length - checksumFor(members).length;
+    const tag = names.some(key => key !== "crop") ? "-test-" : "-";
+    return {base, entries: base.entries, extra, bytes,
+            file: base.file.slice(0, -4) + tag + names.join("-") + ".zip"};
+  };
+
+  function build(members, streams, size) {
+    const checksum = checksumFor(members);
     let crc = -1;
     for (const byte of checksum) {
       crc ^= byte;
@@ -38,7 +63,7 @@
     }
     members.push({name: "SHA256.json", crc: ~crc, size: checksum.length, stamp: 0x00210000, method: 0});
     streams.push(checksum);
-    const bytes = new Uint8Array(pkg.bytes);
+    const bytes = new Uint8Array(size);
     const view = new DataView(bytes.buffer);
     let pos = 0;
     function word(n) { view.setUint16(pos, n, true); pos += 2; }
@@ -69,6 +94,27 @@
     long(0x06054b50); word(0); word(0); word(offsets.length); word(offsets.length);
     long(length); long(start); word(0);
     if (pos !== bytes.length) throw new Error("ZIP size mismatch");
-    return new Blob([await verify(bytes, pkg.sha256)], {type: "application/zip"});
+    return bytes;
+  }
+
+  window.assembleCard = async pkg => {
+    const base = pkg.base || pkg;
+    const members = filesFor(base);
+    const streams = await Promise.all(members.map(m => part(m.sha)));
+    const original = await verify(build([...members], [...streams], base.bytes), base.sha256);
+    if (!pkg.extra) return new Blob([original], {type: "application/zip"});
+    // The base archive is pinned. Verify both hashes of each optional component
+    // before writing its header and adding its raw digest to SHA256.json.
+    const extra = await Promise.all(pkg.extra.map(async m => {
+      const packed = await part(m.sha);
+      if (packed.byteLength !== m.packed) throw new Error("Module size mismatch");
+      const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      const raw = await new Response(stream).arrayBuffer();
+      if (raw.byteLength !== m.size) throw new Error("Module length mismatch");
+      await verify(raw, m.rawHash);
+      return packed;
+    }));
+    const bytes = build(members.concat(pkg.extra), streams.concat(extra), pkg.bytes);
+    return new Blob([bytes], {type: "application/zip"});
   };
 })();

@@ -46,9 +46,20 @@ def load(order):
     def row(svc, r, *_):
         kind = struct.unpack("<I", cpu.mem_read(r, 4))[0]; assert kind & 0xFFFF in (1, 2) or kind in (3 | n << 16 for n in (1, 2, 3)), "OK opens an empty list"
         titles.append(text(struct.unpack("<I", cpu.mem_read(r + 4, 4))[0])); return len(titles) - 1
+    # fpLSup's five policy modules require the v4 capture/display service.
+    # Match chain_service.h and refuse attempts to replace a registered policy.
+    chain = SVC + 0x200
+    cpu.mem_write(chain, struct.pack("<3I", 1, 12, 0))
+    services = {0x434C5046: chain}
+    def provide(svc, key, value, _):
+        if not value or key in services: return -1
+        services[key] = value
+        return 0
     calls = {SVC + 0x1000 + 4 * i: lambda *_: 0 for i in range(24)}
     calls.update({SVC + 0x1000: claim, SVC + 0x1000 + 56: row, 0xC000E91C: lambda *_: 0, 0xC000EABC: lambda *_: 0,
                   0xC0016A58: lambda *_: 5, 0xC0016BC0: lambda *_: 0, 0xC0029320: lambda *_: 1})
+    calls[SVC + 0x1000 + 48] = provide
+    calls[SVC + 0x1000 + 52] = lambda svc, key, *_: services.get(key, 0)
     def hook(cpu, at, size, user):
         r = calls[at](*[cpu.reg_read(UC_ARM_REG_R0 + i) for i in range(4)])
         cpu.reg_write(UC_ARM_REG_R0, r & 0xFFFFFFFF); cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
@@ -61,6 +72,9 @@ def load(order):
         for i, v in enumerate((at, SVC, 0)): cpu.reg_write(UC_ARM_REG_R0 + i, v)
         cpu.reg_write(UC_ARM_REG_SP, STACK); cpu.reg_write(UC_ARM_REG_LR, STOP); cpu.emu_start(at + h[4], STOP)
         assert cpu.reg_read(UC_ARM_REG_R0) == 0, name
+        if h[5] in services:
+            fn = services[h[5]]
+            assert fn & 1 and at + 49 <= fn < at + h[2] - 12, name
         at += h[3] + 64
     assert not refused, f"claimed twice: {refused}"
     for a, n, stock in claims: cpu.mem_write(a, stock)
@@ -69,6 +83,10 @@ def load(order):
 
 
 orders = [list(o) for o in itertools.islice(itertools.permutations(files), 6)]
+if len(files) > 3:
+    # Taking just the first six permutations would leave the first module fixed.
+    orders.extend(list(files)[i:] + list(files)[:i] for i in range(1, len(files)))
+    orders.append(list(reversed(files)))
 rows = [load(o) for o in orders]
 assert all(r == rows[0] for r in rows) and len(set(rows[0])) == len(rows[0]) <= ROWS
 print(f"{len(orders)} orders, no word claimed twice, all restored; menu: " + ", ".join(rows[0]))

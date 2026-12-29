@@ -2,12 +2,36 @@
   "use strict";
   const labels = {
     zh: {
+      title: "相机工具下载",
+      intro: "选择启动方式和所需功能，下载对应的 SD 卡包。",
+      crop: "XPan 与 1.17× 裁切",
+      cropDesc: "65:24 宽幅、1.17× 中央裁切、取景框线和低位直方图。两种裁切均已实拍验证 HDR JPEG。",
+      testing: "测试",
+      testNote: "以下模块供自愿试用，默认关闭。建议一次只试一个，先备份照片。如有问题，请在对应 PR 反馈。",
+      moduleHelp: "裁切和测试模块需要一种 LUT 以加载 fpSup 菜单。开机后进入「系统 → fpSup」设置。更新或停用时请移走旧功能 BIN，保留 LUT 和配置。",
+      capacity: "最多可加载 12 个独立模块，请取消一项再下载。",
+      flicker: "防频闪与行噪修正",
+      flickerDesc: "调整自动快门，减轻灯光条带和行噪。修正会影响 DNG 和 JPEG。",
+      autofocus: "相位追焦 AF-C",
+      autofocusDesc: "可选均衡、稳定、追踪模式，支持眼部十字标记。",
+      grain: "胶片颗粒",
+      grainDesc: "分别为色彩模式和 LUT 设置 JPEG 颗粒大小及强度。",
+      monofilter: "黑白滤镜",
+      monofilterDesc: "为黑白模式添加黄、橙、红、绿、蓝五种滤镜。",
+      halation: "胶片光晕",
+      halationDesc: "在 JPEG 的高亮边缘加入红橙色光晕。",
+      doubleexp: "双重曝光",
+      doubleexpDesc: "使用原厂 DNG+JPEG 先后拍两张，第二张 JPEG 合成两次曝光。两份 RAW 均保留。",
+      highlight: "高光保护",
+      highlightDesc: "在 P、A、S 挡自动降低曝光，减少大面积 RAW 高光溢出。",
+      feedback: "反馈",
+      testLabel: "测试 · ",
       photo: "照片功能", hybrid: "混合变焦", hybridDesc: "拧动变焦环连续裁切，取景和 JPG 同步。可选 2× 或 3× 上限。",
       photoNote: "照片功能包含两种启动方式，请保留一种 LUT。取景工具可自由选择。包含实验性 M 挡和 B 门 500 秒上限。",
-      photoHelp: "使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。",
+      photoHelp: "混合变焦请使用 STILL、3:2、9.5K 或 6.2K，原厂裁切设为 1.00×。",
       hdrSetup: "在画质菜单选 HDR 或 DNG+H，在「系统 → fpSup → HDR」调节强度和画质。",
       hybridSetup: "在「系统 → fpSup → Hybrid Zoom (Photo)」开启混合变焦，设置广角端保护和焦距显示。",
-      hdrDesc: "9.5K 和 6.2K，支持 Fine、Normal、Basic。可只存 HDR JPG，或另存 DNG。",
+      hdrDesc: "适配实际裁切范围，支持 Fine、Normal、Basic。可只存 HDR JPG，或另存 DNG。",
       startup: "启动方式", tools: "相机功能", instant: "瞬间启动", fast: "快速启动",
       instantDesc: "正常关机再开机时缩短加载时间。",
       fastDesc: "首次成功启动并正常关机后，可加速断电后的冷启动。",
@@ -32,12 +56,36 @@
       readme: "完整说明", preview: "预览版说明", source: "对应源码 ZIP", upstream: "基于 fpSup 上游项目",
     },
     en: {
+      title: "Camera tools",
+      intro: "Choose startup modes and features to build your SD card package.",
+      crop: "XPan and 1.17× crop",
+      cropDesc: "65:24 panorama, 1.17× center crop, frame lines and a low histogram. HDR JPEG verified in both crops.",
+      testing: "Testing",
+      testNote: "Opt-in modules for community testing. Back up your photos, try one at a time and report results on the linked PR.",
+      moduleHelp: "Crop and testing modules use a LUT profile for the fpSup menu. Configure under SYSTEM → fpSup. Move old feature BINs off the card before updating or disabling. Keep LUTs and settings.",
+      capacity: "The loader accepts 12 feature modules. Deselect one to download.",
+      flicker: "Flicker and row noise",
+      flickerDesc: "Adjust automatic shutter speeds and reduce banding and row noise in DNG and JPEG.",
+      autofocus: "Phase-detection AF-C",
+      autofocusDesc: "Balanced, Stable and Tracking modes with an optional eye crosshair.",
+      grain: "Film grain",
+      grainDesc: "Set JPEG grain strength and size per color mode or LUT.",
+      monofilter: "Monochrome filters",
+      monofilterDesc: "Yellow, orange, red, green and blue filters for Monochrome.",
+      halation: "Halation",
+      halationDesc: "Add a red-orange glow around bright edges in JPEGs.",
+      doubleexp: "Double exposure",
+      doubleexpDesc: "Use stock DNG+JPEG. Two shots blend into the second JPEG while both RAW files are kept.",
+      highlight: "Highlight Guard",
+      highlightDesc: "Reduce exposure in P, A and S to protect large bright areas in RAW.",
+      feedback: "Feedback",
+      testLabel: "Testing · ",
       photo: "Photo features", hybrid: "Hybrid Zoom", hybridDesc: "Turn the zoom ring for matching live view and JPEG framing. Choose a 2× or 3× limit.",
       photoNote: "Photo features include both startup modes and require one LUT version. Display tools are optional. Includes the experimental 500-second limit for M and Bulb.",
-      photoHelp: "Use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.",
+      photoHelp: "For Hybrid Zoom, use STILL, 3:2, 9.5K or 6.2K and 1.00× native crop.",
       hdrSetup: "Select HDR or DNG+H in Image Quality and adjust strength and quality under SYSTEM → fpSup → HDR.",
       hybridSetup: "Enable Hybrid Zoom (Photo) under SYSTEM → fpSup and choose wide-angle behavior and focal length display.",
-      hdrDesc: "9.5K or 6.2K at Fine, Normal or Basic. Save an HDR JPEG alone or with a DNG.",
+      hdrDesc: "Follows the JPEG crop at Fine, Normal or Basic. Save an HDR JPEG alone or with a DNG.",
       startup: "Startup", tools: "Camera tools", instant: "Instant Start", fast: "Fast Start",
       instantDesc: "Speeds up a normal power-switch restart.",
       fastDesc: "Speeds up cold boots after the first successful boot and shutdown.",
@@ -78,6 +126,24 @@
   document.querySelector("#photo-options").hidden = !hasPhoto;
   document.querySelector("#hybrid-option").hidden = !hasPhoto;
   hybrid.disabled = !hasPhoto;
+  const modules = window.FPL_ADDONS || {};
+  const tests = document.querySelector("#test-modules");
+  for (const [name, {pr}] of Object.entries(modules)) {
+    if (name === "crop") continue;
+    const row = document.createElement("div");
+    row.className = "test-row";
+    row.innerHTML = '<label class="option"><input type="checkbox" data-addon><span><strong></strong><small></small></span></label><a target="_blank" rel="noopener noreferrer"></a>';
+    row.querySelector("input").name = name;
+    row.querySelector("strong").dataset.text = name;
+    row.querySelector("small").dataset.text = name + "Desc";
+    const link = row.querySelector("a");
+    link.href = "https://github.com/kxms/fplsup/pull/" + pr;
+    link.textContent = "PR #" + pr;
+    tests.append(row);
+  }
+  document.querySelector("#testing").hidden = !tests.childElementCount;
+  document.querySelector("#crop-option").hidden = !modules.crop;
+  if (modules.crop && !hasPhoto) document.querySelector("#photo-options").hidden = false;
   const bundled = ["instant", "fast"].map(name => form.elements[name]);
   let previous;
   let automaticLut = false;
@@ -129,6 +195,9 @@
     const hdr = hasPhoto && hdrBox.checked;
     const zoom = hasPhoto && hybrid.checked;
     const mode = zoom ? (hdr ? "both" : "hybrid") : (hdr ? "hdr" : "");
+    const extras = [...form.querySelectorAll("[data-addon]:checked")].map(el => el.name);
+    const needLut = !!mode || extras.length > 0;
+    document.querySelector("#module-help").hidden = !extras.length;
     document.querySelector("#photo-note").hidden = !mode;
     if (mode && !previous) {
       previous = bundled.map(box => box.checked);
@@ -136,11 +205,13 @@
     } else if (!mode && previous) {
       bundled.forEach((box, i) => { box.checked = previous[i]; box.disabled = false; });
       previous = undefined;
-      if (automaticLut) originalLut.checked = false;
+    }
+    if (!needLut && automaticLut) {
+      originalLut.checked = false;
       automaticLut = false;
     }
     if (event?.target === newLut || event?.target === originalLut) automaticLut = false;
-    if (mode && !originalLut.checked && !newLut.checked) {
+    if (needLut && !originalLut.checked && !newLut.checked) {
       automaticLut = event?.target !== newLut && event?.target !== originalLut;
       (event?.target === newLut ? newLut : originalLut).checked = true;
     }
@@ -157,7 +228,13 @@
     const lutLabel = {lut: t.lutOriginal, "lut-adjustments": t.lutAdjustments}[lutKey];
     const prefix = mode ? `photo-${mode}` : boot;
     const key = [prefix, lutKey, display.join("-") || "none", ...(developer ? ["dev"] : [])].join("-");
-    const pkg = available[key]?.entries ? available[key] : null;
+    const overflow = display.length + Number(hdr) + Number(zoom) + extras.length > 12;
+    const warning = document.querySelector("#capacity");
+    warning.hidden = !overflow;
+    warning.textContent = overflow ? t.capacity : "";
+    const base = available[key];
+    const pkg = base?.entries && !overflow ? window.withModules(base, extras) : null;
+    tests.querySelectorAll("a").forEach(link => link.title = t.feedback + " · " + link.textContent);
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     document.querySelectorAll("[data-text]").forEach((el) => { el.textContent = t[el.dataset.text]; });
     document.querySelectorAll("[data-lang]").forEach((el) => {
@@ -167,6 +244,7 @@
       ...display.map((name) => t[name]),
       ...(hdr ? [t.hdr] : []),
       ...(zoom ? [t.hybrid] : []),
+      ...extras.map(name => (name === "crop" ? "" : t.testLabel) + t[name]),
       ...(developer ? [t.usb] : [])];
     document.querySelector("#selected-tools").replaceChildren(...list.map((label) => {
       const li = document.createElement("li");
@@ -175,7 +253,7 @@
     }));
     document.querySelector("#file-name").textContent = pkg ? pkg.file : "";
     document.querySelector("#file-size").textContent = pkg ? `${Math.ceil(pkg.bytes / 1024)} KB` : "";
-    if (selected !== pkg) {
+    if (selected?.file !== pkg?.file) {
       selected = pkg;
       job = null;
       status.hidden = true;
@@ -187,7 +265,7 @@
     } else {
       button.removeAttribute("href");
       button.removeAttribute("download");
-      button.textContent = boot ? t.unavailable : t.chooseStartup;
+      button.textContent = overflow ? t.download : boot ? t.unavailable : t.chooseStartup;
     }
     button.setAttribute("aria-disabled", String(!pkg || !!job));
     document.querySelector("#mode-note").textContent = t[`${boot}Note`] || "";
@@ -195,7 +273,7 @@
     document.querySelector("#display-help").textContent = t.displayHelp;
     document.querySelector("#hdr-help").hidden = !hdr && !zoom;
     document.querySelector("#hdr-help").textContent = mode
-      ? [t.photoHelp, hdr && t.hdrSetup, zoom && t.hybridSetup].filter(Boolean).join(" ") : "";
+      ? [zoom && t.photoHelp, hdr && t.hdrSetup, zoom && t.hybridSetup].filter(Boolean).join(" ") : "";
     document.querySelector("[data-text=installThree]").textContent = lutLabel ? t.installLut : t.installThree;
     document.querySelector("#readme").href = language === "zh" ? "README.zh-CN.md" : "README.en.md";
   }

@@ -1,8 +1,8 @@
 # Build the fpLSup card composer
 
-The full site uses six compiled cores for 240 selections. Three ordinary cores cover Instant Start, Fast Start and both together. Three photo cores cover HDR, Hybrid Zoom and both together. Photo cores always support both startup modes.
+The full site uses six compiled cores for 240 base selections. Eight optional modules are built once from crop/ and testing/. Their BINs and instructions are appended in the browser. The photo page is extended by features/build_menu_page.py. Three ordinary cores cover Instant Start, Fast Start and both together. Three photo cores cover HDR, Hybrid Zoom and both together. Photo cores always support both startup modes.
 
-The browser fetches only the selected components, generates `SHA256.json`, assembles the ZIP and verifies the complete archive before downloading it. No card ZIPs are stored on the site.
+The browser verifies the pinned base ZIP and compressed parts, checks the raw SHA-256 of optional modules, and generates the final ZIP with an updated `SHA256.json`. No card ZIPs are stored on the site.
 
 ## Inputs
 
@@ -36,7 +36,7 @@ Omit `--photo` for the 144 ordinary recipes. The builder generates the full Tool
 
 ## Verify and stage
 
-Serve the output over HTTPS or localhost. Serve `.deflate` parts as opaque binary files without a Content-Encoding override. The browser regression requires Google Chrome and Node.js. It downloads all 240 selections to a temporary directory, checks the ZIPs with Python, and removes the downloads.
+Serve the output over HTTPS or localhost. Serve `.deflate` parts as opaque binary files without a Content-Encoding override. The browser regression requires Google Chrome and Node.js. It downloads all 240 selections and 11 optional-module packages to a temporary directory, checks the ZIPs with Python, and removes the downloads.
 
 ```sh
 work=$(mktemp -d)

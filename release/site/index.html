@@ -23,7 +23,7 @@
   </header>
   <main class="wrap">
     <section class="intro" aria-labelledby="title">
-      <p class="model">SIGMA fp L <span>3.02</span></p>
+      <p class="model">SIGMA fp L <span>3.02</span> <span>Preview 13</span></p>
       <h1 id="title" data-text="title">相机工具下载</h1>
       <p class="intro-text" data-text="intro">选择启动方式和需要的功能，下载对应的 SD 卡包。</p>
     </section>
@@ -76,7 +76,16 @@
             <input type="checkbox" name="hybrid">
             <span><strong data-text="hybrid">混合变焦</strong><small data-text="hybridDesc"></small></span>
           </label>
+          <label class="option" id="crop-option" hidden>
+            <input type="checkbox" name="crop" data-addon>
+            <span><strong data-text="crop"></strong><small data-text="cropDesc"></small></span>
+          </label>
           <p class="note" id="photo-note" data-text="photoNote" hidden></p>
+        </fieldset>
+        <fieldset class="panel" id="testing" hidden>
+          <legend data-text="testing"></legend>
+          <p class="test-intro" data-text="testNote"></p>
+          <div id="test-modules"></div>
         </fieldset>
         <label class="option optional-tools panel">
           <input type="checkbox" name="developer">
@@ -89,6 +98,7 @@
           <ul id="selected-tools"></ul>
           <p class="file"><span id="file-size"></span><span id="file-name"></span></p>
         </div>
+        <p id="capacity" class="warning" role="alert" hidden></p>
         <a id="download" class="button" data-text="download" aria-disabled="true">下载 ZIP</a>
         <p id="mode-note" class="note"></p>
         <noscript>请启用 JavaScript 以选择卡包。 JavaScript is required to choose a card package.</noscript>
@@ -102,13 +112,14 @@
         <li data-text="installThree">把 .cube 直接放进 SD 卡根目录下的 fpSup/LUT/，没有 LUT 文件夹就新建。开机后在「系统 → fpSup → LUT Manager」开启并等待转换，再在 COLOR 里选择。卡包自带暖黄色 Amber17Unit，输入范围预设为 0–1。</li>
       </ol>
       <p id="display-help" class="note" hidden></p>
+      <p id="module-help" class="note" data-text="moduleHelp" hidden></p>
       <p id="hdr-help" class="note" hidden></p>
       <p class="doc-links"><a id="readme" href="README.zh-CN.md" data-text="readme">完整说明</a></p>
     </section>
   </main>
   <footer class="wrap footer">
     <a href="RELEASE.md" data-text="preview">预览版说明</a>
-    <a href="fpLSup-v0.1.0-preview.12-source.zip" download data-text="source">对应源码 ZIP</a>
+    <a href="fpLSup-v0.1.0-preview.13-source.zip" download data-text="source">对应源码 ZIP</a>
     <a href="https://github.com/ijigen/fpSup" data-text="upstream">基于 fpSup 上游项目</a>
   </footer>
 </body>

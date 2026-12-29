@@ -43,9 +43,22 @@ def moved(image):
 
 # Places in this one loader: services, show a page of rows, publish the pages, the GUI's own page
 # loading (not run), the HDR feature's row and its service pointer, the page owner.
-assert sha256(IMAGE).hexdigest() == "235926f8490fdb0c9f8aa20b38c690010c4946cfdc254dccb578cfbc846d24d7", "not the Preview 12 loader"
+# Verify the exact resident build before using its UI addresses. The combined
+# test image has the real Hybrid Zoom rows in addition to the HDR rows.
+MENU_LAYOUT = {
+    "3bdbd68135bf0bc893d52d9ca676092e1387e43fdc816e25ad12596722a6960a":
+        (0xD306C, 0xD29BC, 0xD1DC0, 0xD5F10, 0xD053C, 0xD0284, 0xD0798),
+    "111f655ba92350f2b6456c86b27da855011280ef00a8c99ad6d69eea71dd7589":
+        (0xD26D0, 0xD2020, 0xD1424, 0xD5574, 0xCFCCC, 0xCFA24, 0xCFDFC),
+    "235926f8490fdb0c9f8aa20b38c690010c4946cfdc254dccb578cfbc846d24d7":
+        (0xD1CB0, 0xD1600, 0xD0A04, 0xD4B54, 0xCF2AC, 0xCF004, 0xCF3DC),
+    "34c1cf1445fd46c1e3c1c3cfa6fa07fe98244819bbeb1602b414740cc3d32945":
+        (0xD34A4, 0xD2DF4, 0xD21F8, 0xD6348, 0xD0974, 0xD06BC, 0xD0BD0),
+}
+layout = MENU_LAYOUT.get(sha256(IMAGE).hexdigest())
+assert layout, "unverified loader layout"
 IMAGE = moved(IMAGE)
-INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE = (LOADER + o for o in (0xD1CB0, 0xD1600, 0xD0A04, 0xD4B54, 0xCF2AC, 0xCF004, 0xCF3DC))
+INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE = (LOADER + o for o in layout)
 RUNNING, UI_OWNER, UI_HOME, OWNERS = 0x499C, 0x4D60, 0x4D64, 0x2494
 BASE, STOP, STACK, STATE, JOURNAL, HOME, BLOCKS, HEAP = (
     0xC0000000, 0xC7F00000, 0xC7E00000, 0xD0000000, 0xD0010000, 0xD0100000, 0xD0200000, 0xD0400000)

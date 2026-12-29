@@ -13,6 +13,7 @@ def check(site, downloads):
     assert len(catalog.packages) == 240
     assert len(list(downloads.glob('*.zip'))) == 240
     parts = {x[1] for x in catalog.files}
+    parts.update(row[1] for addon in catalog.addons.values() for row in addon["files"])
     assert parts == {x.stem for x in catalog.parts.glob('*.deflate')}
     cores = {}
     variants = {}
@@ -62,5 +63,31 @@ def check(site, downloads):
     print('PASS 240 ZIPs, 6 cores, 2 LUT profiles, mutually exclusive USB modes, module IDs and checksums')
 
 
+def check_modules(site, downloads, cases):
+    catalog = Catalog(site)
+    assert len(catalog.addons) == 8
+    for case in cases:
+        base = catalog.read(case["key"])
+        del base["SHA256.json"]
+        for name in case["names"]:
+            for path, digest, crc, size, raw_hash, packed in catalog.addons[name]["files"]:
+                stream = (catalog.parts / (digest + ".deflate")).read_bytes()
+                assert len(stream) == packed and sha256(stream).hexdigest() == digest
+                raw = zlib.decompress(stream, -15)
+                assert len(raw) == size and zlib.crc32(raw) == crc and sha256(raw).hexdigest() == raw_hash
+                assert path not in base
+                base[path] = raw
+        with zipfile.ZipFile(downloads / case["filename"]) as archive:
+            assert archive.testzip() is None
+            assert len(archive.namelist()) == len(base) + 1
+            assert all(archive.read(path) == data for path, data in base.items())
+            hashes = json.loads(archive.read("SHA256.json"))["files"]
+            assert hashes == {path: sha256(raw).hexdigest() for path, raw in base.items()}
+    print("PASS", len(cases), "optional module ZIPs including both 12-module selections")
+
+
 if __name__ == '__main__':
-    check(*map(Path,sys.argv[1:]))
+    if len(sys.argv) == 4:
+        check_modules(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]))
+    else:
+        check(*map(Path, sys.argv[1:]))
