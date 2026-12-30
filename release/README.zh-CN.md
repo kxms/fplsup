@@ -22,7 +22,7 @@
 
 ## 测试
 
-[七种模块和反馈入口](https://github.com/kxms/fplsup/tree/main/testing)。默认全部关闭。建议一次只试一个，照片先备份。条带和行噪修正会影响 RAW。双重曝光使用原厂 DNG+JPEG。网页最多组合 12 个独立模块。裁切和测试模块需要 LUT 菜单，网页会自动选择一种 LUT。移走对应 BIN 后重启即可停用。
+[七种模块和反馈入口](https://github.com/kxms/fplsup/tree/main/testing)。默认全部关闭。建议一次只试一个，照片先备份。条带和行噪修正会影响 RAW。双重曝光使用原厂 DNG+JPEG。裁切和测试模块需要 LUT 菜单，网页会自动选择一种 LUT。移走对应 BIN 后重启即可停用。
 
 ## 照片功能
 

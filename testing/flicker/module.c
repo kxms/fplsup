@@ -1,5 +1,7 @@
 /* Flicker-safe shutter, light band and row noise correction for fp L 3.02. */
 /* build: -Oz */
+/* All choices fit the three visible lines. Omit the scroll handler to stay within 64 KiB. */
+#define FPL_MENU_FIXED_LISTS
 #include "menu.h"
 #include "band.h"
 #include "shutter.h"

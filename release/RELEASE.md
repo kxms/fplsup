@@ -1,10 +1,10 @@
-# fpLSup v0.1.0-preview.13
+# fpLSup v0.1.0-preview.14
 
-- XPan (65:24) and 1.17× center crop are available under Photo features. HDR now follows the developed image and JPEG crop. On fp L 3.02 we verified HDR JPEGs at 9520×5352, 9520×6328, 9520×3512 and 8128×5400. The two new crops still need checks at smaller sizes and with DNG+H.
-- [Testing](https://kxms.github.io/fplsup-downloads/tools/card-composer/#testing) offers seven optional modules by @suntorytimed. Our checks cover builds and emulation. Please try one at a time and use the linked PRs for feedback.
+- [中文使用手册](https://kxms.github.io/fplsup-downloads/#zh/index)配有机内菜单示意图，[下载页](https://kxms.github.io/fplsup-downloads/tools/card-composer/)提供中英文 PDF。
+- Loader v4 的独立功能模块上限由 12 个提高到 32 个。实际可加载数量仍受共享内存限制。请用同一份新卡包更新加载器和模块。当前 13 个模块已一起通过模拟加载，尚未在相机上验证。
 
-- 「照片功能」新增 XPan（65:24）和 1.17× 中央裁切。HDR 根据实际显影尺寸和 JPEG 裁切范围生成增益图。已在 fp L 3.02 实拍验证 9.5K 下的 16:9、3:2、XPan 和 1.17× HDR JPEG。小尺寸和 DNG+H 组合仍待验证。
-- 「测试」提供 @suntorytimed 的七个独立模块，默认关闭。我们完成了编译和模拟测试，欢迎逐个试用，在对应 PR 反馈。
+- The [English guide](https://kxms.github.io/fplsup-downloads/#en/index) includes simulated menu screens. Both PDF editions are on the [download page](https://kxms.github.io/fplsup-downloads/tools/card-composer/?lang=en).
+- Loader v4 now supports up to 32 independent feature modules, up from 12, subject to available shared memory. Update the loader and modules together from the same package. All 13 current modules have loaded together in emulation. Camera testing is pending.
 
 Before updating, back up your card. Remove previous feature BINs, including renamed copies such as `Test.BIN`. Keep your LUT library and settings. Only use trusted modules. CRC checks detect corruption but cannot authenticate code.
 

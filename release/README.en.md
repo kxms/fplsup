@@ -22,7 +22,7 @@ Assign the two crops to different factory ratios under SYSTEM → fpSup → Crop
 
 ## Testing
 
-[Modules and PR feedback](https://github.com/kxms/fplsup/tree/main/testing). All seven are off by default. Back up your pictures and try one at a time. Flicker corrections affect RAW. Double exposure uses stock DNG+JPEG. The composer allows up to 12 feature modules. Crop and testing use the LUT menu, so the composer selects a LUT profile when needed. Remove the matching BIN and restart to disable.
+[Modules and PR feedback](https://github.com/kxms/fplsup/tree/main/testing). All seven are off by default. Back up your pictures and try one at a time. Flicker corrections affect RAW. Double exposure uses stock DNG+JPEG. Crop and testing use the LUT menu, so the composer selects a LUT profile when needed. Remove the matching BIN and restart to disable.
 
 ## Photo features
 

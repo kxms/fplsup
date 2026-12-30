@@ -1,5 +1,6 @@
 // Reuse verified DEFLATE streams and generate the checksum file on demand.
 (() => {
+  window.FPL_FEATURE_LIMIT = 32;
   const pending = new Map();
   async function verify(bytes, expected) {
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -45,7 +46,7 @@
     const combined = members.concat(extra);
     if (!members.some(m => m.name === "SD/fpSup/UI/FPSUP.BIN") ||
         combined.filter(m => /^SD\/fpSup\/[^/]+\.BIN$/i.test(m.name) &&
-          !/\/(LUT_|COL-Share_)/.test(m.name)).length > 12)
+          !/\/(LUT_|COL-Share_)/.test(m.name)).length > window.FPL_FEATURE_LIMIT)
       throw new Error("Invalid module selection");
     const delta = extra.reduce((n, m) => n + m.packed + 76 + 2 * m.name.length, 0);
     const bytes = base.bytes + delta + checksumFor(combined).length - checksumFor(members).length;

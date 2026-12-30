@@ -14,9 +14,9 @@ These opt-in builds come from Stefan Weiberg (@suntorytimed). The seven PRs rema
 | [double exposure](doubleexp/README.md) | `DOUBLE.BIN` | [3be6e9ed](https://github.com/kxms/fplsup/commit/3be6e9eda4a5427e4266298546b0a00b64653d51) | [PR #9](https://github.com/kxms/fplsup/pull/9) |
 | [Highlight Guard for P, A and S](highlight/README.md) | `HIGHLGT.BIN` | [152c4f00](https://github.com/kxms/fplsup/commit/152c4f0041892556e8b2d138d3418054c6a3168e) | [PR #10](https://github.com/kxms/fplsup/pull/10) |
 
-Use the bin from your downloaded `SD/fpSup/` folder with its matching loader and UI. Keep your LUTs and settings. When updating, remove any previous copies of feature BINs, including renamed copies. The loader accepts at most 12 feature modules. To disable a test, remove its BIN with the camera off, then restart.
+Use the bin from your downloaded `SD/fpSup/` folder with its matching loader and UI. Keep your LUTs and settings. When updating, remove any previous copies of feature BINs, including renamed copies. The loader accepts up to 32 feature modules within a shared 256 KiB allocation budget. To disable a test, remove its BIN with the camera off, then restart.
 
-请使用同一下载包中的启动文件、菜单和模块。更新时移走旧功能 BIN 和改名副本，保留 LUT 和配置。最多同时加载 12 个独立功能模块。关闭相机后从卡上移走对应 BIN，重新开机即可停用。
+请使用同一下载包中的启动文件、菜单和模块。更新时移走旧功能 BIN 和改名副本，保留 LUT 和配置。最多加载 32 个独立功能模块，共用 256 KiB 分配额度。关闭相机后从卡上移走对应 BIN，重新开机即可停用。
 
 When reporting results, include the lens, shooting mode, file format, enabled modules, steps and observed result. Avoid sharing personal details in sample photos.
 

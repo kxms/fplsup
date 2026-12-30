@@ -66,6 +66,7 @@ def check(site, downloads):
 def check_modules(site, downloads, cases):
     catalog = Catalog(site)
     assert len(catalog.addons) == 8
+    counts = set()
     for case in cases:
         base = catalog.read(case["key"])
         del base["SHA256.json"]
@@ -77,13 +78,17 @@ def check_modules(site, downloads, cases):
                 assert len(raw) == size and zlib.crc32(raw) == crc and sha256(raw).hexdigest() == raw_hash
                 assert path not in base
                 base[path] = raw
+        blocks = [int.from_bytes(blob[12:16], "little") + 64 for blob in base.values()
+                  if blob[:4] == b"FSB4" and blob[-12:-4] == b"FPL302V1"]
+        assert len(blocks) <= 32 and sum(blocks) <= 262144
+        counts.add(len(blocks))
         with zipfile.ZipFile(downloads / case["filename"]) as archive:
             assert archive.testzip() is None
             assert len(archive.namelist()) == len(base) + 1
             assert all(archive.read(path) == data for path, data in base.items())
             hashes = json.loads(archive.read("SHA256.json"))["files"]
             assert hashes == {path: sha256(raw).hexdigest() for path, raw in base.items()}
-    print("PASS", len(cases), "optional module ZIPs including both 12-module selections")
+    print("PASS", len(cases), "optional module ZIPs, feature counts", sorted(counts))
 
 
 if __name__ == '__main__':

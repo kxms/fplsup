@@ -1,8 +1,8 @@
 # fpLSup
 
-**[在线卡包组合器 / Online card composer](https://kxms.github.io/fplsup-downloads/tools/card-composer/)**
+**SIGMA fp L · 3.02**
 
-For **SIGMA fp L firmware 3.02** · [简体中文](release/README.zh-CN.md) · [English](release/README.en.md) · [Build guide](release/BUILD.md)
+[中文使用手册](https://kxms.github.io/fplsup-downloads/#zh/index) · [English guide](https://kxms.github.io/fplsup-downloads/#en/index) · [卡包下载 / Download](https://kxms.github.io/fplsup-downloads/tools/card-composer/) · [Build guide](release/BUILD.md)
 
 ## 功能一览 · Features
 

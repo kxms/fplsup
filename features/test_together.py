@@ -14,7 +14,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC
 
 BASE, STOP, STACK, SVC = 0xC0000000, 0xC7F00000, 0xC7E00000, 0xC7D00000
-LIMIT, BYTES, TOTAL, ROWS = 12, 65536, 262144, 64
+LIMIT, BYTES, TOTAL, ROWS = 32, 65536, 262144, 64
 main = Path(sys.argv[1]).read_bytes()
 files = {Path(p).name: Path(p).read_bytes() for p in sys.argv[2:]}
 

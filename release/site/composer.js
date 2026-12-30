@@ -3,13 +3,14 @@
   const labels = {
     zh: {
       title: "相机工具下载",
+      guide: "网页版手册",
       intro: "选择启动方式和所需功能，下载对应的 SD 卡包。",
       crop: "XPan 与 1.17× 裁切",
       cropDesc: "65:24 宽幅、1.17× 中央裁切、取景框线和低位直方图。两种裁切均已实拍验证 HDR JPEG。",
       testing: "测试",
       testNote: "以下模块供自愿试用，默认关闭。建议一次只试一个，先备份照片。如有问题，请在对应 PR 反馈。",
       moduleHelp: "裁切和测试模块需要一种 LUT 以加载 fpSup 菜单。开机后进入「系统 → fpSup」设置。更新或停用时请移走旧功能 BIN，保留 LUT 和配置。",
-      capacity: "最多可加载 12 个独立模块，请取消一项再下载。",
+      capacity: `最多可加载 ${window.FPL_FEATURE_LIMIT} 个独立模块，请减少选择。`,
       flicker: "防频闪与行噪修正",
       flickerDesc: "调整自动快门，减轻灯光条带和行噪。修正会影响 DNG 和 JPEG。",
       autofocus: "相位追焦 AF-C",
@@ -57,13 +58,14 @@
     },
     en: {
       title: "Camera tools",
+      guide: "Online guide",
       intro: "Choose startup modes and features to build your SD card package.",
       crop: "XPan and 1.17× crop",
       cropDesc: "65:24 panorama, 1.17× center crop, frame lines and a low histogram. HDR JPEG verified in both crops.",
       testing: "Testing",
       testNote: "Opt-in modules for community testing. Back up your photos, try one at a time and report results on the linked PR.",
       moduleHelp: "Crop and testing modules use a LUT profile for the fpSup menu. Configure under SYSTEM → fpSup. Move old feature BINs off the card before updating or disabling. Keep LUTs and settings.",
-      capacity: "The loader accepts 12 feature modules. Deselect one to download.",
+      capacity: `Select up to ${window.FPL_FEATURE_LIMIT} feature modules.`,
       flicker: "Flicker and row noise",
       flickerDesc: "Adjust automatic shutter speeds and reduce banding and row noise in DNG and JPEG.",
       autofocus: "Phase-detection AF-C",
@@ -147,7 +149,7 @@
   const bundled = ["instant", "fast"].map(name => form.elements[name]);
   let previous;
   let automaticLut = false;
-  let language = "zh";
+  let language = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh";
 
   let selected;
   let job;
@@ -228,7 +230,7 @@
     const lutLabel = {lut: t.lutOriginal, "lut-adjustments": t.lutAdjustments}[lutKey];
     const prefix = mode ? `photo-${mode}` : boot;
     const key = [prefix, lutKey, display.join("-") || "none", ...(developer ? ["dev"] : [])].join("-");
-    const overflow = display.length + Number(hdr) + Number(zoom) + extras.length > 12;
+    const overflow = display.length + Number(hdr) + Number(zoom) + extras.length > window.FPL_FEATURE_LIMIT;
     const warning = document.querySelector("#capacity");
     warning.hidden = !overflow;
     warning.textContent = overflow ? t.capacity : "";
@@ -275,6 +277,7 @@
     document.querySelector("#hdr-help").textContent = mode
       ? [zoom && t.photoHelp, hdr && t.hdrSetup, zoom && t.hybridSetup].filter(Boolean).join(" ") : "";
     document.querySelector("[data-text=installThree]").textContent = lutLabel ? t.installLut : t.installThree;
+    document.querySelector("#guide").href = "../../#" + language + "/index";
     document.querySelector("#readme").href = language === "zh" ? "README.zh-CN.md" : "README.en.md";
   }
 

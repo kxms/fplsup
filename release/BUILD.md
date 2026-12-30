@@ -21,6 +21,8 @@ See [source attribution](../THIRD_PARTY_NOTICES.md) for the upstream revisions. 
 
 Build both LUT profiles. For the adjustable profile use `--independent-mode` with both the runtime and COL-Share builders, then build its own empty library. Both profiles use the same ordinary SERVICES directory. The ordinary loader accepts the exact four-byte marker `OFF1` in `FPLLUT.CFG` to skip LUT and home setup. The other profiles still require a valid LUT pair.
 
+Rebuild both service objects when changing feature capacity. The SD reader accepts up to 32 independent features (64 KiB per block, 256 KiB total including 64 bytes of alignment allowance per block). The home menu, COL-Share and LUT have separate reservations.
+
 Build PHOTO_SERVICES separately without `--optional-lut`. Generate `PHOTO_SERVICES/photo-home.bin` with `lut/build_photo_pages.py`. Use the HDR menu rebased against the full shared Tools pool and the matching NBR quality icons. Keep all inputs outside the output directory.
 
 ## Build
@@ -36,7 +38,7 @@ Omit `--photo` for the 144 ordinary recipes. The builder generates the full Tool
 
 ## Verify and stage
 
-Serve the output over HTTPS or localhost. Serve `.deflate` parts as opaque binary files without a Content-Encoding override. The browser regression requires Google Chrome and Node.js. It downloads all 240 selections and 11 optional-module packages to a temporary directory, checks the ZIPs with Python, and removes the downloads.
+Serve the output over HTTPS or localhost. Serve `.deflate` parts as opaque binary files without a Content-Encoding override. The browser regression requires Google Chrome and Node.js. It downloads all 240 selections and 12 optional-module packages to a temporary directory, checks the ZIPs with Python, and removes the downloads.
 
 ```sh
 work=$(mktemp -d)
@@ -46,5 +48,16 @@ node "$work/test_dynamic.mjs" dist release/verify_downloads.py
 ```
 
 For a release, include the corresponding source archive referenced by `index.html`, the license and third-party notices. Use a clean staging directory. Keep source firmware, card backups, logs and test downloads outside it. Upload referenced components before switching the manifest. Preserve parts needed by cached manifests during deployment.
+
+Build the [bilingual manual](../display/menu_preview/README.md) with the new
+photo packages. On the downloads site, keep the card composer at
+`tools/card-composer/` and install the web guide at the root. Before generating
+checksums, copy both PDF editions alongside the composer and check that the
+version in its source link matches the archive.
+
+```sh
+cp "$OUT/fpLSup.html" "$PAGES/index.html"
+cp "$OUT/output/pdf/fpLSup-zh.pdf" "$OUT/output/pdf/fpLSup-en.pdf" dist/
+```
 
 Hardware checks include cold and warm restarts with LUT disabled and enabled, USB photo transfer, developer USB mode, menu changes when a module is removed or renamed, and focal length display while turning the zoom ring.
