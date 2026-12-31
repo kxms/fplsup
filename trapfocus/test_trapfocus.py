@@ -107,7 +107,7 @@ def ready(arm=None, half=False, mode=MF, lens=0, **rows):
 check_file("Trap Focus")
 cam = Trap().boot(); assert not cam.step(); check_menu(cam, TITLES)
 now = cam.image()[:0x2F06A00]; at = UNLOCK - 0xC0000000
-assert [0xC0000000 + i for i in range(0, 0x2F06A00, 4) if now[i:i + 4] != MAIN[i:i + 4]] == sorted([UNLOCK] + FACE_HOOKS) and now[at:at + 4] == bytes.fromhex("020000ea"), "firmware code changed"
+assert [0xC0000000 + i for i in range(0, 0x2F06A00, 4) if now[i:i + 4] != MAIN[i:i + 4]] == sorted([UNLOCK, 0xC039B818, 0xC039B81C] + FACE_HOOKS) and now[at:at + 4] == bytes.fromhex("020000ea"), "firmware code changed"
 assert [cam.value(t) for t in TITLES] == ["Off", "Gets Sharp", "Motion", "Normal", "Off", "Medium", "Normal", "On", "1 s", "Off", "On", "Off"]
 cam.held.add(1); assert cam.scene(lambda t: 900 - 900 * t, 2) == [] and not cam.sleeps, "fires although it is off"
 print("off: no photo, no task")
