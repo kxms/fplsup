@@ -11,13 +11,15 @@ Use the existing PR #2 gain calculation, JPEG muxer, and JPEG-based image indexi
 
 For a custom HDR selection, bind the gain calculation to the same exposure as the factory JPEG. Capture the mode per shot, so changes in the menu during saving affect only subsequent exposures. Leave the other factory choices available with their ordinary save behavior. Add menu entries only once both file plans work.
 
-Reuse the stock in-memory source while the factory image pipeline owns it. Run the existing Bayer sampling during image processing and keep the resulting private 2384 × 1584 uint16 grid, approximately 7.55 MB, until that shot's SDR image arrives. The full Bayer frame is not retained by the HDR job. A pending JPEG writer must pair with the same capture identity, not the most recent pointer or shot. On a failed HDR calculation the factory JPEG remains a valid fallback, and the status must report that this shot was SDR.
+Reuse the stock in-memory source while the factory image pipeline owns it. Run the existing Bayer sampling during image processing and keep the resulting private uint16 grid, up to 2384 × 1584 pixels (approximately 7.55 MB), until that shot's SDR image arrives. The full Bayer frame is not retained by the HDR job. A pending JPEG writer must pair with the same capture identity, not the most recent pointer or shot. On a failed HDR calculation the factory JPEG remains a valid fallback, and the status must report that this shot was SDR.
 
 In HDR mode, the selected factory file plan must have no DNG encode or write job. Never encode a temporary DNG and delete it to implement this mode. In HDR + DNG, only the factory DNG is written; the HDR calculation uses the same in-memory inputs as in HDR mode.
 
 ## Photo Kit
 
-Both modes support 9.5K and 6.2K at 3:2. The HDR menu selects the JPEG preset
+Both modes derive the gain map from the actual developed canvas and the final
+JPEG crop. See the [crop interface](OUTPUT_WINDOW.md) for supported coordinates
+and hardware limits. The HDR menu selects the JPEG preset
 (Fine, Normal or Basic) and strength independently. The capture plan uses the
 same exposure and crop window for RAW sampling and JPEG output.
 
