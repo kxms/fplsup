@@ -47,34 +47,4 @@ fpl_finish_original:
     sub sp, sp, #28
     ldr pc, 1f
 1:  .word 0xc024ec38
-
-/* Focus frame: draw (c02f3760), erase (c02fdc30), layer teardown (c02fdf08). */
-.global fpl_draw_original
-.type fpl_draw_original, %function
-fpl_draw_original:
-    push {r4-r11, lr}
-    sub sp, sp, #32
-    ldr pc, 1f
-1:  .word 0xc02f3768
-.global fpl_erase_hook
-.type fpl_erase_hook, %function
-fpl_erase_hook:
-    push {r0, r1, r2, lr}
-    sub r0, r0, #0x3c
-    bl fpl_eye_hide
-    pop {r0, r1, r2, lr}
-    push {r4, r5, lr}
-    sub sp, sp, #8
-    ldr pc, 1f
-1:  .word 0xc02fdc38
-.global fpl_layer_hook
-.type fpl_layer_hook, %function
-fpl_layer_hook:
-    push {r0, r1, r2, lr}
-    bl fpl_eye_hide
-    pop {r0, r1, r2, lr}
-    push {r4, r5, r6, lr}
-    sub sp, sp, #8
-    ldr pc, 1f
-1:  .word 0xc02fdf10
 .balign 4

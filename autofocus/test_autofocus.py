@@ -25,14 +25,14 @@ def const(t):
 for a, s, v, g in re.findall(r"ONE\((0x\w+)u, (\w+(?:\([^)]*\))?), (\w+(?:\([^)]*\))?), GROUP_(\w+)\)", source):
     PATCHES.append((int(a, 16), const(s), [const(v)] * 3, g))
 assert len(PATCHES) == source.count("    AF(0x") + source.count("    ONE(0x") == 30
-HOOKS = (0xC02732A8, 0xC0273330, 0xC0287618, 0xC028A6A0, 0xC024EC30, 0xC02A4848, 0xC02F3760, 0xC02FDC30, 0xC02FDF08)
+HOOKS = (0xC02732A8, 0xC0273330, 0xC0287618, 0xC028A6A0, 0xC024EC30, 0xC02A4848)
 
 
 def patches():
     check_file("AF-C Focus")
     for base in (0xC5000000, 0xC56789C0):
         cam = Camera(base).boot()
-        check_menu(cam, ["AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair", "AF-C Log"])
+        check_menu(cam, ["AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "AF-C Log"])
         on, mode = {"AF": 1, "FACE": 1}, 0
         def expect():
             want = bytearray(MAIN)
@@ -275,63 +275,12 @@ def press3():
     print("press stock: sweeps in 8 s and mean, worst error: " + "; ".join(f"{t} {a} ({b:.1f}, {w:.1f})" for t, (a, b, w) in zip(("still", "busy picture", "nothing found", "face, moving camera", "AF-S", "walking", "walking across"), n)) + "; Tuning off and AF-S equal stock")
 
 
-def eye():
-    """The camera's frame drawing with a face and an eye, boxes recorded instead of shown."""
-    D, S, L, V, P = 0xC343698C, SCRATCH + 0x6000, [SCRATCH + 0x6800, SCRATCH + 0x6A00], 0xC0B8B57C, SCRATCH + 0x6C00
-    c = Camera().boot(); drawn = []; lines = {}; still = [0]; cfg = SCRATCH + 0x7000
-    c.put(D, L[0], L[1], 0, 0, SCRATCH + 0x7800, 0, S)
-    for i, l in enumerate(L):
-        c.put(l + 0x10, (640, 1920)[i]); c.put(l + 0x1C, V); c.put(l + 0x40, P + 32 * i)
-        c.cpu.mem_write(P + 32 * i, bytes(range(32 * i, 32 * i + 28))); c.cpu.mem_write(P + 32 * i + 0x16, b"\x01")
-    pastes = [bytes(c.cpu.mem_read(P + 32 * i, 28)) for i in (0, 1)]
-    locks = [0]
-    c.stub(0xC0010298, lambda *a: locks.__setitem__(0, locks[0] + 1)); c.stub(0xC00102D0, lambda *a: locks.__setitem__(0, locks[0] - 1))
-    c.stub(c.word(V + 12), lambda l, i, r, *a: drawn.append((L.index(l), i, c.words(r, 4))))
-    def slot(p):
-        b = bytes(c.cpu.mem_read(p, 28)); i = next(i for i in (0, 1) if b[:9] == pastes[i][:9] and b[11:] == pastes[i][11:])
-        assert (b[9], b[10]) in ((3, 14), (4, 17)) and p not in (P, P + 32); return i, b[10]
-    low = [STACK]
-    def draw(p, r, show, *_): low[0] = min(low[0], c.cpu.reg_read(UC_ARM_REG_SP)); assert show == 1; lines[slot(p)] = c.words(r, 4)
-    c.stub(0xC02F2A00, draw); c.stub(0xC02F2978, lambda p, *a: lines.pop(slot(p), None) and 0)
-    c.stub(0xC0021B20, lambda *a: cfg); c.stub(0xC0021B60, lambda *a: cfg); c.put(cfg + 0x44, 0)
-    face, eyes = (2000, 1000, 1200, 1600), ((2300, 1500, 200, 160), (2700, 1500, 200, 160))
-    c.put(S + 0xC, *face); c.put(S + 0xC + 0x34, *eyes[0]); c.put(S + 0xC + 0x68, *eyes[1]); c.put(S + 792, 6000, 4000); c.put(S + 0x470, 2)
-    def frame_(sel, index=0): 
-        drawn.clear(); c.put(S + 4, sel); c.call(0xC02F3760, D, index, S + 0xC + sel * 0x34, S + 792, 0); assert not locks[0]
-        return [d[2] for d in drawn]
-    box = lambda b, w: tuple((w << 7) // 6000 * v >> 7 for v in b)
-    c.choose("Eye Crosshair", 0)
-    assert frame_(1) == [box(eyes[0], 640), box(eyes[0], 1920)] and not lines        # off = stock
-    c.choose("Eye Crosshair", 1)
-    for sel in (1, 2):
-        assert frame_(sel) == [box(face, 640), box(face, 1920)] and len(lines) == 4
-        for i, w in enumerate((640, 1920)):
-            x, y, fw, fh = box(face, w); ex, ey, ew, eh = box(eyes[sel - 1], w)
-            hx, hy, hw, ht = lines[i, 17]; vx, vy, vw, vh = lines[i, 14]
-            assert ex <= vx <= ex + ew and ey <= hy <= ey + eh and ht == vw == (3 if w >= 0x500 else 2)
-            assert x < hx and hx + hw < x + fw and y < vy and vy + vh < y + fh
-    assert frame_(0) == [box(face, 640), box(face, 1920)] and not lines             # no eye: ordinary face box
-    frame_(1); assert len(lines) == 4; c.stub(0xC02F29F0, lambda *a: 0)
-    c.put(L[0] + 0x3C, 0); body = []
-    for at, layer in ((0xC02FDC38, 0), (0xC02FDF10, 1)):
-        def stop(cpu, a, size, user): body.append(cpu.reg_read(UC_ARM_REG_R0)); cpu.emu_stop()
-        h = c.cpu.hook_add(UC_HOOK_CODE, stop, None, at, at); c.cpu.reg_write(UC_ARM_REG_SP, STACK); c.cpu.reg_write(UC_ARM_REG_LR, STOP)
-        arg = L[layer] + (0x3C if layer == 0 else 0); c.cpu.reg_write(UC_ARM_REG_R0, arg); c.cpu.emu_start(at - 8, STOP); c.cpu.hook_del(h)
-        assert body[-1] == arg and all(k[0] != layer for k in lines)
-    assert not lines
-    for change, back in (((S + 0x470, 1), 2), ((cfg + 0x44, 1), 0), ((S + 0xC + 0x34, 100), eyes[0][0]), ((S + 0xC + 8, 0), face[2])):
-        frame_(1); assert len(lines) == 4; c.put(*change); got = frame_(1); assert not lines and got[0] == box(c.words(S + 0x40, 4), 640); c.put(change[0], back)
-    frame_(1); c.choose("Eye Crosshair", 0); frame_(1); assert not lines
-    assert [bytes(c.cpu.mem_read(P + 32 * i, 28)) for i in (0, 1)] == pastes
-    print(f"eye: face box with crossing lines, ordinary box without an eye, lines always removed; {STACK - low[0]} bytes of stack")
-
-
 def files():
-    path, titles = "\\fpSup\\AF-C.CFG", ("AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "Eye Crosshair", "AF-C Log")
+    path, titles = "\\fpSup\\AF-C.CFG", ("AF-C Mode", "AF-C Tuning", "AF Face/Eye Hold", "AF-C Log")
     value = lambda c, t: c.call(c.word(c.row(t) + 12), c.word(c.row(t) + 28))
     cam = Camera().boot(); cam.run_task(); assert not cam.files
-    usual = [value(cam, t) for t in titles]; assert usual == [0, 1, 1, 1, 0]
-    changes = {"AF-C Mode": 2, "AF Face/Eye Hold": 0, "Eye Crosshair": 0, "AF-C Log": 1}
+    usual = [value(cam, t) for t in titles]; assert usual == [0, 1, 1, 0]
+    changes = {"AF-C Mode": 2, "AF Face/Eye Hold": 0, "AF-C Log": 1}
     for t, v in changes.items(): cam.choose(t, v)
     want = [changes.get(t, u) for t, u in zip(titles, usual)]
     assert len(cam.tasks) == 1; cam.run_task(); saved = dict(cam.files); assert list(saved) == [path]
@@ -345,11 +294,11 @@ def files():
         w = (U32.unpack_from(good)[0], *v); h = 2166136261
         for x in w: h = (h ^ x) * 16777619 & 0xFFFFFFFF
         return struct.pack("<6I", *w, h)
-    c = Camera(files={path: older(1, 0, 1, 0)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [1, 0, 1, 0, 0]
+    c = Camera(files={path: older(1, 0, 1, 0)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [1, 0, 1, 0]
     late = Camera(files=saved).boot(); late.choose(titles[0], 1); late.run_task(); assert value(late, titles[0]) == 1
     print("files: settings survive, damaged settings are ignored")
 
 
 if __name__ == "__main__":
-    for name in sys.argv[3:] or ("patches", "native", "press0", "press1", "press2", "press3", "eye", "files"):
+    for name in sys.argv[3:] or ("patches", "native", "press0", "press1", "press2", "press3", "files"):
         {f"press{m}": lambda m=m: press(m) for m in range(3)}.get(name, globals().get(name))()
