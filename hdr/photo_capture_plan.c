@@ -1,12 +1,6 @@
 #include "photo_capture_plan.h"
 #include "still_output.h"
 
-static bool supported_size(uint32_t width, uint32_t height)
-{
-    return (width == 9520u && height == 6328u) ||
-           (width == 6240u && height == 4144u);
-}
-
 static bool same_geometry(const struct fpl_hdr_capture_geometry *a,
                            const struct fpl_hdr_capture_geometry *b)
 {
@@ -27,21 +21,27 @@ static bool same_selection(const struct fpl_photo_selection *a,
            a->hdr_quality == b->hdr_quality && a->strength == b->strength;
 }
 
-bool fpl_photo_capture_begin(struct fpl_photo_capture_plan *out, uint64_t exposure,
-                             const struct fpl_photo_selection *s, uint32_t factory)
+static bool valid_route(const struct fpl_photo_selection *s, uint32_t factory)
 {
-    if (!out || !s || !exposure || !supported_size(s->width, s->height) ||
-        s->zoom_percent < 100u || s->zoom_percent > 300u ||
-        (unsigned)s->mode > FPL_HDR_CAPTURE_JPEG ||
+    if (!s || s->zoom_percent < 100u || s->zoom_percent > 300u ||
         (unsigned)s->hdr_quality >= FPL_HDR_JPEG_QUALITY_COUNT ||
         (unsigned)s->strength >= FPL_HDR_STRENGTH_COUNT)
         return false;
+    switch (s->mode) {
+    case FPL_HDR_CAPTURE_JPEG: return factory == 2u;
+    case FPL_HDR_CAPTURE_WITH_DNG: return factory == 0u;
+    case FPL_HDR_CAPTURE_STOCK: return factory >= 2u && factory <= 4u;
+    default: return false;
+    }
+}
 
+bool fpl_photo_capture_begin(struct fpl_photo_capture_plan *out, uint64_t exposure,
+                             const struct fpl_photo_selection *s, uint32_t factory)
+{
+    if (!out || !exposure || !valid_route(s, factory) || !fpl_hdr_still_size(s->width, s->height))
+        return false;
     const bool hdr = s->mode != FPL_HDR_CAPTURE_STOCK;
     const bool dng = s->mode == FPL_HDR_CAPTURE_WITH_DNG;
-    if ((hdr && factory != (dng ? 0u : 2u)) ||
-        (!hdr && (factory < 2u || factory > 4u)))
-        return false;
     if (out->stage != FPL_PHOTO_PLAN_EMPTY)
         return out->stage >= FPL_PHOTO_PLAN_SELECTED && out->stage <= FPL_PHOTO_PLAN_ENCODED &&
                out->exposure == exposure && out->factory_quality == factory &&
@@ -86,13 +86,19 @@ bool fpl_photo_capture_encoded(struct fpl_photo_capture_plan *p, uint64_t exposu
 {
     if (!p || (p->stage != FPL_PHOTO_PLAN_GEOMETRY && p->stage != FPL_PHOTO_PLAN_ENCODED) ||
         exposure != p->exposure ||
-        quality != p->jpeg_quality || w != p->selection.width || h != p->selection.height)
+        quality != p->jpeg_quality)
         return false;
     struct fpl_hdr_capture_geometry g = p->geometry;
-    if (!fpl_hdr_capture_geometry_encoder(&g, yw, yh, x, y, w, h))
+    struct fpl_hdr_output output;
+    if (!fpl_hdr_plan_output(&output, yw, yh, x, y, w, h) ||
+        !fpl_hdr_capture_geometry_encoder(&g, yw, yh, x, y, w, h))
         return false;
     if (p->stage == FPL_PHOTO_PLAN_ENCODED)
         return same_geometry(&p->geometry, &g);
+    if (p->build_gainmap) {
+        p->map_width = output.map_w;
+        p->map_height = output.map_h;
+    }
     p->geometry = g;
     p->stage = FPL_PHOTO_PLAN_ENCODED;
     return true;
@@ -104,18 +110,15 @@ bool fpl_photo_flow_select(struct fpl_photo_capture_flow *f, uint64_t exposure,
     if (!f || !s || !exposure || !ticket || (uint16_t)ticket != s->zoom_percent ||
         s->width || s->height)
         return false;
-    struct fpl_photo_selection checked = *s;
-    checked.width = 9520u;
-    checked.height = 6328u;
-    struct fpl_photo_capture_plan validate = {0};
-    if (!fpl_photo_capture_begin(&validate, exposure, &checked, factory))
-        return false; /* Only validates route/presets, never publishes a size. */
+    if (!valid_route(s, factory))
+        return false; /* The Bayer job will supply the actual dimensions. */
     if (f->exposure && !f->finished)
         return f->exposure == exposure && f->ticket == ticket && f->factory_quality == factory &&
                same_selection(&f->selection, s);
     *f = (struct fpl_photo_capture_flow){
         .selection = *s, .exposure = exposure, .ticket = ticket, .factory_quality = factory,
-        .effective_quality = s->mode == FPL_HDR_CAPTURE_STOCK ? validate.jpeg_quality : FPL_HDR_JPEG_FINE,
+        .effective_quality = s->mode == FPL_HDR_CAPTURE_STOCK ?
+            (enum fpl_hdr_jpeg_quality)(factory - 2u) : FPL_HDR_JPEG_FINE,
     };
     return true;
 }
@@ -210,7 +213,7 @@ bool fpl_photo_flow_encoded(struct fpl_photo_capture_flow *f, uint64_t exposure,
                             uint32_t width, uint32_t height)
 {
     if (!active_flow(f, exposure) || !f->bayer ||
-        width != f->plan.selection.width || height != f->plan.selection.height)
+        yw != f->plan.selection.width || yh != f->plan.selection.height)
         return false;
     const bool accepted = fpl_photo_capture_encoded(&f->plan, exposure, yw, yh, x, y,
                                                     width, height, f->effective_quality);

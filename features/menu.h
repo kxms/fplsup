@@ -19,7 +19,9 @@
 #include "standalone.h"
 
 enum { MENU_CODE = 67, MENU_CODE_SUM = 0xa0d8c1cf, MENU_PARTS_SUM = 0xa724c0e3 };
-enum { MENU_POST = -0x7c, MENU_TAB = 0x33c0, MENU_SLOT = 0x3cf8 };          /* from the function found */
+/* The 32-feature loader moved the two draw helpers together. Both
+ * layouts must match exactly the same instruction signatures. */
+enum { MENU_POST = -0x7c, MENU_TAB = 0x3330, MENU_TAB_13 = 0x33c0, SLOT_FROM_TAB = 0x938 };
 /* in the loader's state */
 enum { MENU_COUNT = 0x4a34, MENU_LIST = 0x4a38, MENU_HOME = 0x4d64, MENU_PAGE = 0x4d68 };
 enum { MENU_VARIABLES = 218, MENU_SHOWN = 6, MENU_TITLE_ROW = 5, MENU_TABS = 98, MENU_TABS_END = 126 };    /* in the page file */
@@ -33,6 +35,7 @@ struct menu {
     const char *title;
     const struct row *rows;             /* the settings */
     uint32_t count;
+    uint32_t tab;
     uint32_t show;                      /* the loader's function, 0 = no pages */
     char *heading, *request;            /* title of the page, name of the page to open */
     uint32_t active, listen;            /* our rows are in the loader's list; the page's word counts */
@@ -88,8 +91,8 @@ static SMALL void menu_draw(const struct menu *m)
 {
     menu_post(m, MENU_TITLE_ROW, *menu_state(m, MENU_COUNT) > MENU_SHOWN);
     for (uint32_t i = MENU_TABS; i < MENU_TABS_END; i++)
-        menu_post(m, i, CALL(uint32_t (*)(const struct service *, uint32_t), m->show + MENU_TAB)(m->svc, i));
-    for (uint32_t i = 0; i < MENU_SHOWN; i++) CALL(void (*)(const struct service *, uint32_t), m->show + MENU_SLOT)(m->svc, i);
+        menu_post(m, i, CALL(uint32_t (*)(const struct service *, uint32_t), m->tab)(m->svc, i));
+    for (uint32_t i = 0; i < MENU_SHOWN; i++) CALL(void (*)(const struct service *, uint32_t), m->tab + SLOT_FROM_TAB)(m->svc, i);
 }
 static SMALL void menu_put(char *to, const char *text)
 {
@@ -142,6 +145,7 @@ static SMALL int menu_told(void *arg, int v)
     struct menu *m = arg;
     if (!m->active) return 0;
     if (v == TELL_BACK) { menu_back(m); return 0; }
+#ifndef FPL_MENU_FIXED_LISTS
     const uint32_t what = (uint32_t)v - 1, place = what % 10, page = *menu_state(m, MENU_PAGE);
     const uint32_t row = m->count > MENU_SHOWN ? 5 * page + place - 1 : place;
     struct menu_window *w = row < m->count ? m->window[row] : 0;
@@ -163,6 +167,7 @@ static SMALL int menu_told(void *arg, int v)
         w->first++;
     }
     m->svc->page_refresh(m->svc, (int)row);
+#endif
     return 0;
 }
 static SMALL int menu_idle(void *arg) { (void)arg; return 0; }
@@ -175,15 +180,24 @@ static SMALL int menu_entered(void *arg)        /* the fpSup page opened */
 
 /* ---- for the feature ---- */
 /* From fpl_entry, after borrow(). Rows and texts stay where they are. */
+static SMALL bool menu_draw_matches(uint32_t show, uint32_t tab)
+{
+    /* Words 20 and 21 hold a relocated address. */
+    uint32_t h = menu_sum(2166136261u, show + MENU_POST, 31);
+    h = menu_sum(h, tab, 20);
+    h = menu_sum(h, tab + 88, 44);
+    return menu_sum(h, tab + SLOT_FROM_TAB, 66) == MENU_PARTS_SUM;
+}
+
 static SMALL void menu_start(struct menu *m, const struct service *svc, const char *title, const struct row *rows, uint32_t count)
 {
     m->svc = svc; m->title = title; m->rows = rows; m->count = count;
     if (!count) return;
     const uint32_t show = count <= MENU_MOST ? menu_find(svc) : 0;
-    /* Words 20 and 21 of the second hold an address, and the loader runs wherever the camera had room. */
-    if (!show || menu_sum(menu_sum(menu_sum(menu_sum(2166136261u, show + MENU_POST, 31), show + MENU_TAB, 20), show + MENU_TAB + 88, 44),
-                          show + MENU_SLOT, 66) != MENU_PARTS_SUM ||
-        !menu_file(m)) {
+    if (show && menu_draw_matches(show, show + MENU_TAB)) m->tab = show + MENU_TAB;
+    else if (show && menu_draw_matches(show, show + MENU_TAB_13)) m->tab = show + MENU_TAB_13;
+    else m->tab = 0;
+    if (!m->tab || !menu_file(m)) {
         for (uint32_t i = 0; i < count; i++) svc->page_add(svc, rows + i);
         return;
     }
@@ -205,6 +219,7 @@ static SMALL void menu_refresh(const struct menu *m, uint32_t row)
         if (m->svc->page_row(m->svc, i) == m->rows + row) m->svc->page_refresh(m->svc, (int)i);
 }
 
+#ifndef FPL_MENU_FIXED_LISTS
 /* For get() of a row with many values, whose choices are those of a window:
  * three neighbours, the current one among them, or what was scrolled to. set(v)
  * means first + v. Before menu_start(), menu_scroll() names the window. */
@@ -219,4 +234,5 @@ static SMALL int menu_window(struct menu_window *w, const char *names, uint32_t 
     return (int)w->cursor;
 }
 static inline void menu_scroll(struct menu *m, uint32_t row, struct menu_window *w) { m->window[row] = w; }
+#endif
 #endif

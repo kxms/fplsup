@@ -440,6 +440,8 @@ def build(output, compiler="clang", display_hooks=False, color_hooks=False, file
                 service_receipt.get("object_sha256") != sha256(lut_service_object).hexdigest()):
             raise ValueError("Expected a matching offline LUT service object and receipt")
         if lut_boot_handoff:
+            if service_receipt.get("feature_limit") != 32:
+                raise ValueError("Rebuild v4 loader services for 32 features with lut/build_loader_services.py")
             from display.build_screenflip import build_features
             features_v4 = build_features(compiler)
             lut_service_entries += ("fpl_v4_prepare_boot", "fpl_v4_finish_boot", "fpl_v4_discard_boot",

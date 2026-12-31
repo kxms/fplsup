@@ -16,11 +16,19 @@ For **SIGMA fp L firmware 3.02**. Choose your startup mode and camera tools. The
 
 Before copying an update, move old feature BINs out of `fpSup/`, including renamed copies such as `Test.BIN`. Keep the LUT library, caches and settings. Duplicate module IDs are skipped. Install only trusted modules.
 
+## XPan and 1.17× crops
+
+Assign the two crops to different factory ratios under SYSTEM → fpSup → Crop, then select a ratio in the camera's aspect ratio menu. Standalone settings may appear directly under fpSup. Wait for the card to finish writing before changing assignments. Both crops passed full-size HDR JPEG capture tests.
+
+## Testing
+
+[Modules and PR feedback](https://github.com/kxms/fplsup/tree/main/testing). All seven are off by default. Back up your pictures and try one at a time. Flicker corrections affect RAW. Double exposure uses stock DNG+JPEG. Crop and testing use the LUT menu, so the composer selects a LUT profile when needed. Remove the matching BIN and restart to disable.
+
 ## Photo features
 
 Choose Ultra HDR, Hybrid Zoom or both. Photo features include both startup modes. Select any combination of Desqueeze, Tap Zoom and Screen Flip, or leave all three off. Choose either LUT version and optionally add USB tools.
 
-- Use STILL, 3:2, 9.5K or 6.2K and set the camera’s own crop to 1.00×.
+- For Hybrid Zoom, use STILL, 3:2, 9.5K or 6.2K and set the camera’s own crop to 1.00×.
 - In Image Quality select HDR for a JPEG or DNG+H for a JPEG plus a DNG. Under SYSTEM → fpSup → HDR, choose Mild, Bright or Strong and Fine, Normal or Basic.
 - Under SYSTEM → fpSup → Hybrid Zoom (Photo), enable zoom and choose a 2× or 3× limit. You can delay cropping at the wide end and display the combined focal length. If touch focus clears the viewfinder crop, half-press the shutter to restore it.
 
