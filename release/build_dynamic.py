@@ -9,6 +9,7 @@ import zlib
 DEFAULT_STAMP = 0x00210000  # 1980-01-01, DOS date/time
 PACKAGES = "window.FPL_PACKAGES = "
 FILES = "window.FPL_FILES = "
+ADDONS = "window.FPL_ADDONS = "
 
 
 def compact(value):
@@ -57,12 +58,15 @@ class Catalog:
         self.parts = site / "parts"
         self.parts.mkdir(exist_ok=True)
         self.packages = {}
+        self.addons = {}
         self.files = []
         self.cache = {}
         self.ids = {}
         manifest = site / "packages.js"
         if manifest.exists():
-            first, second = manifest.read_text().splitlines()
+            first, second, *rest = manifest.read_text().splitlines()
+            if rest:
+                self.addons = json.loads(rest[0].removeprefix(ADDONS).removesuffix(";"))
             self.packages = json.loads(first.removeprefix(PACKAGES).removesuffix(";"))
             self.files = json.loads(second.removeprefix(FILES).removesuffix(";"))
             self.ids = {tuple(item): i for i, item in enumerate(self.files)}
@@ -127,6 +131,7 @@ class Catalog:
         packages = {k: dict(p, entries=[[mapping[i], t] for i, t in p["entries"]])
                     for k, p in self.packages.items()}
         script = f"{PACKAGES}{compact(packages)};\n{FILES}{compact(files)};\n"
+        script += f"{ADDONS}{compact(self.addons)};\n"
         html = self.site / "index.html"
         text = html.read_text()
         for name, data in (("packages", script.encode()), ("assemble", (self.site / "assemble.js").read_bytes()),
@@ -135,6 +140,8 @@ class Catalog:
                                   f'src="{name}.js?v={sha256(data).hexdigest()[:12]}"', text)
             if count != 1:
                 raise ValueError(f"Missing script: {name}")
+        css = sha256((self.site / "styles.css").read_bytes()).hexdigest()[:12]
+        text = re.sub(r'href="styles\.css(?:\?[^"]*)?"', f'href="styles.css?v={css}"', text)
         temp = self.site / "packages.js.tmp"
         temp.write_text(script)
         temp.replace(self.site / "packages.js")
