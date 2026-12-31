@@ -2,6 +2,9 @@
  * FEATURE_NAME. build_standalone.py fills the sizes and appends the trailer. */
 .syntax unified
 .fpu neon-vfpv4
+.ifndef TASK_STACK              /* of the background task; a module that calls deeper sets it before */
+.equ TASK_STACK, 8192
+.endif
 .text
 .global fpl_header
 fpl_header:
@@ -76,7 +79,7 @@ fpl_task_start:
     str r0, [sp, #8]
     mov r1, #28
     str r1, [sp, #12]
-    mov r1, #8192
+    mov r1, #TASK_STACK
     str r1, [sp, #16]
     ldr r1, .Lid
     str r1, [sp, #20]
