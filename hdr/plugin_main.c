@@ -498,16 +498,18 @@ static bool photo_bayer(uint32_t address)
         return false;
     const uint32_t width = request[0x2cu / 4u] & 0xffffu;
     const uint32_t height = request[0x2cu / 4u] >> 16;
-    if (!((width == 9520u && height == 6328u) || (width == 6240u && height == 4144u)))
-        return false; /* An auxiliary job cannot consume the main photo. */
+    /* Only the old two full-canvas profiles have a measured two-output
+     * path without a bound constructor. Other sizes require its identity. */
+    const bool legacy = (width == 9520u && height == 6328u) || (width == 6240u && height == 4144u);
+    if (!fpl_hdr_still_size(width, height) || (!legacy && !g_photo_bayer_outputs.ticket))
+        return false;
     const uint32_t raw_size = request[0x30u / 4u];
     const uint16_t previous = (uint16_t)request[FPL_NATIVE_ZOOM_RATIO_WORD];
     const uint16_t percent = (uint16_t)g_photo_flow.ticket;
-    const bool supported = raw_size == (9536u | 6344u << 16) ||
-                           raw_size == (6256u | 4160u << 16);
+    const uint32_t rw = raw_size & 0xffffu, rh = raw_size >> 16;
     /* HDR+DNG can retain a full RAW while resampling a smaller JPEG. The
      * private native resolved-window observer supplies its actual crop later. */
-    if (!supported)
+    if (!fpl_hdr_sensor_size(rw, rh) || width > rw || height > rh)
         return false;
     if (request[33] > 2u || !fpl_photo_bayer_outputs_match(&g_photo_bayer_outputs,
         g_photo_flow.ticket, g_photo.frame, g_photo.raw, task,
@@ -552,11 +554,8 @@ static enum photo_encoder_result photo_encoder(uint32_t native_stack, uint32_t y
     if (!fpl_photo_owner_matches(&expected, &current, stack[15], owners[0], owners[1])) {
         return PHOTO_ENCODER_OTHER;
     }
-    if (w != g_photo_plan.selection.width || h != g_photo_plan.selection.height) {
-        return PHOTO_ENCODER_OTHER;
-    }
     if (!fpl_photo_flow_bind_encoder(&g_photo_flow, g_photo_flow.exposure, &expected, &current,
-                                     stack[15], owners[0], owners[1], capture_task(), w, h)) {
+                                     stack[15], owners[0], owners[1], capture_task(), yw, yh)) {
         return PHOTO_ENCODER_OTHER;
     }
     const bool accepted = fpl_photo_flow_encoded(&g_photo_flow, g_photo_flow.exposure,
@@ -693,7 +692,8 @@ static uint32_t geometry_align_grid(void *context)
 }
 
 static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_t mw, uint32_t mh,
-                                  uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
+                                  uint32_t x, uint32_t y, uint32_t cw, uint32_t ch,
+                                  struct fpl_hdr_output *output)
 {
     struct fpl_hdr_geometry_report *report = &g_geometry_shot;
     if (!geometry_ready() || !g_geometry_claimed || report->frame != g_shot_frame || report->jpeg_id)
@@ -722,17 +722,19 @@ static bool geometry_prepare_gain(uint32_t jpeg, uint32_t w, uint32_t h, uint32_
     if (g_bayer_pending || report->source_read != 2u) {
         return false;
     }
-    if (!fpl_hdr_capture_geometry_encoder(&g_source_geometry, w, h, x, y, cw, ch) ||
-        x || y || cw != w || ch != h) {
+    /* Both grids are aligned on the complete Bayer output. The JPEG crop
+     * is applied once to both, after the ISP has resized the SDR canvas. */
+    struct fpl_hdr_capture_geometry encoded = g_source_geometry;
+    if (!fpl_hdr_capture_geometry_encoder(&encoded, w, h, x, y, cw, ch) ||
+        !fpl_hdr_plan_output(output, w, h, x, y, cw, ch) ||
+        output->grid_w != mw || output->grid_h != mh) {
         return false;
     }
-    if (g_work_bytes != g_yuv_bytes) {
+    if (g_work_bytes != g_yuv_bytes || g_work_bytes != mw * mh * 2u) {
         return false;
     }
 
     if (g_fused_grid) {
-        if (mw != 2384u || mh != 1584u || w != 9520u || h != 6328u)
-            return false;
         report->alignment_status = FPL_HDR_ALIGNMENT_APPLIED;
 #ifdef FPL_HDR_TELEMETRY
         report->alignment_us = 0; /* Included in the Bayer stage. */
@@ -1021,16 +1023,16 @@ static void cb_bayer_window(uint32_t object, uint32_t engine, uint32_t strip)
 #endif
     fw_dcache_clean_inv();
     /* Sample the distortion-corrected grid while the native RAW is owned.
-     * Other frame sizes and unsupported profiles keep the two-pass path. */
+     * Keep the two-pass path if the fused sampler cannot use this profile. */
     const struct hires_bayer_job *j = &g_bayer_job;
     const struct fpl_hdr_geometry_report *r = &g_geometry_shot;
     g_fused_grid = false;
     if (r->frame == g_shot_frame && r->sequence[FPL_GEOMETRY_A] && r->sequence[FPL_GEOMETRY_B] &&
         r->bank[0] == STILL_ISP_BANK && r->bank[1] == STILL_ISP_BANK &&
         fpl_hdr_decode_forward_control(r->table_a[0], NULL) &&
-        fpl_hdr_capture_geometry_valid(&geometry) && j->gm_w == 2384u && j->gm_h == 1584u &&
-        j->raw_w == 9536u && j->raw_h == 6344u && g_full_w == 9520u && g_full_h == 6328u &&
-        g_work_buf && g_work_bytes >= 2384u * 1584u * 2u) {
+        fpl_hdr_capture_geometry_valid(&geometry) &&
+        j->gm_w == g_hires_w && j->gm_h == g_hires_h &&
+        g_work_buf && g_work_bytes >= j->gm_w * j->gm_h * 2u) {
         struct fused_args args = {j->raw, j->hdr_u16, r->table_b, j->raw_fmt,
                                   j->gm_w, j->gm_h, j->raw_w, j->raw_h,
                                   j->out_w, j->out_h, j->ox, j->oy};
@@ -1388,8 +1390,10 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             g_yuv_buf = (uint8_t *)yb;
             g_yuv_bytes = yuv_need;
 #ifdef FPL_HDR_GEOMETRY_DIAG
-            if (!geometry_prepare_gain(jpeg_buf, total_w, total_h, hw_w, hw_h,
-                                       crop_x, crop_y, crop_w, crop_h)) {
+            struct fpl_hdr_output output;
+            if (!valid_dram_ptr(yuv_cpu, total_w * total_h * 2u) ||
+                !geometry_prepare_gain(jpeg_buf, total_w, total_h, hw_w, hw_h,
+                                       crop_x, crop_y, crop_w, crop_h, &output)) {
                 reset_shot_state();
                 return;
             }
@@ -1410,6 +1414,17 @@ static void cb_encoder(uint32_t r4_obj, uint32_t r0_status, uint32_t native_stac
             }
 
             fw_dcache_clean_inv();
+#ifdef FPL_HDR_GEOMETRY_DIAG
+            if (!fpl_hdr_crop_grids(&output, to_cached_dram(g_work_buf),
+                                    to_cached_dram(g_yuv_buf), g_work_bytes / 2u)) {
+                reset_shot_state();
+                return;
+            }
+            hw_w = output.map_w;
+            hw_h = output.map_h;
+            g_geometry_shot.map_w = hw_w;
+            g_geometry_shot.map_h = hw_h;
+#endif
             struct hires_yuyv_job hj = {
                 .hdr_u16 = (uint16_t *)to_cached_dram(g_work_buf),
                 .yuv_inout = (uint8_t *)to_cached_dram(g_yuv_buf),
@@ -1510,15 +1525,19 @@ static void cb_jpeg_quality(uint32_t object, uint32_t native_stack, uint32_t unu
     if ((descriptor & 3u) || !valid_ram_ptr(descriptor, 0x24u))
         return;
     const volatile uint32_t *image = (const volatile uint32_t *)(uintptr_t)descriptor;
-    if (image[0] != g_full_w || image[1] != g_full_h || image[2] || image[3] ||
-        image[4] != g_full_w || image[5] != g_full_h)
+    const uint32_t w = image[4], h = image[5];
+    struct fpl_hdr_output output;
+    if (image[0] != g_full_w || image[1] != g_full_h ||
+        !fpl_hdr_plan_output(&output, g_full_w, g_full_h, image[2], image[3], w, h))
         return;
     /* The stock constructor used Fine to allocate the file buffer. Set only
      * the smaller target in this encoder invocation's local parameter block. */
-    const uint32_t fine = stock_jpeg_target(g_full_w, g_full_h, fpl_hdr_jpeg_divisor(FPL_HDR_JPEG_FINE));
-    if (!fine || stack[11] != fine)
+    const uint32_t fine = stack[11];
+    const unsigned fine_divisor = fpl_hdr_jpeg_divisor(FPL_HDR_JPEG_FINE);
+    if (!fine || (fine != stock_jpeg_target(w, h, fine_divisor) &&
+                  fine != stock_jpeg_target(g_full_w, g_full_h, fine_divisor)))
         return;
-    const uint32_t target = stock_jpeg_target(g_full_w, g_full_h, divisor);
+    const uint32_t target = stock_jpeg_target(w, h, divisor);
     if (target && target < fine) {
         stack[11] = target;
 #ifdef FPL_HDR_PHOTO_ZOOM
@@ -1946,11 +1965,15 @@ static void cb_bayer_submit(uint32_t req, uint32_t u1, uint32_t u2)
                 fpl_plugin_diag[14] = raw_w | (raw_fmt << 16);
                 fpl_plugin_diag[15] = raw_h;
 
-                /* Prefer BF/4K-parity hires path when >= 2560 px wide and DRAM headroom is available. */
+                /* The v4 capture path sizes the sampling grid from the actual canvas. */
                 static const uint32_t cls[4] = {9u, 11u, 10u, 0u};
                 void *wb = NULL;
                 uint32_t hw_w = 0u, hw_h = 0u;
+#ifdef FPL_HDR_GEOMETRY_DIAG
+                if (fpl_hdr_still_size(out_w, out_h)) {
+#else
                 if (out_w >= 1920u && out_h >= 1024u) {
+#endif
 #ifdef FPL_HDR_QUALITY_MODES
                     fpl_hdr_still_map_size(out_w, out_h, &hw_w, &hw_h);
 #else

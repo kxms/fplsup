@@ -9,7 +9,7 @@
  * No device addresses, callbacks, storage operations or global settings. A
  * caller owns one plan per exposure and serializes changes to that plan. */
 struct fpl_photo_selection {
-    uint32_t width, height;
+    uint32_t width, height; /* Bayer output canvas, before the JPEG window */
     uint32_t zoom_percent;
     enum fpl_hdr_capture_mode mode;
     enum fpl_hdr_jpeg_quality hdr_quality;
@@ -29,7 +29,7 @@ struct fpl_photo_capture_plan {
     uint32_t factory_quality;
     enum fpl_hdr_jpeg_quality jpeg_quality;
     uint32_t jpeg_budget_divisor;
-    uint32_t map_width, map_height;
+    uint32_t map_width, map_height; /* full grid until encode, then final map */
     bool write_jpeg, write_dng, build_gainmap;
     struct fpl_hdr_capture_geometry geometry;
     enum fpl_photo_plan_stage stage;
@@ -97,7 +97,7 @@ bool fpl_photo_flow_bind_encoder(struct fpl_photo_capture_flow *, uint64_t expos
                                   const struct fpl_photo_owner_identity *expected,
                                   const struct fpl_photo_owner_identity *current,
                                   uint32_t manager, uint32_t first_owner, uint32_t second_owner,
-                                  uint32_t task, uint32_t width, uint32_t height);
+                                  uint32_t task, uint32_t yuv_width, uint32_t yuv_height);
 bool fpl_photo_flow_resolved(struct fpl_photo_capture_flow *, uint64_t exposure,
                              const struct fpl_hdr_capture_geometry *);
 bool fpl_photo_flow_quality_verified(struct fpl_photo_capture_flow *, uint64_t exposure,

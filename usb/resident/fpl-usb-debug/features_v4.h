@@ -7,7 +7,7 @@ extern uint32_t fpl_usb_crc(const uint8_t *,unsigned);
 
 /* The SD reader owns discovery. No file operations on the GUI thread.
  * FPL302V1 modules are native code. Only use a trusted SD card. */
-enum { FEATURE_LIMIT=12, FEATURE_BYTES=65536, FEATURE_TOTAL=262144 };
+enum { FEATURE_LIMIT=32, FEATURE_BYTES=65536, FEATURE_TOTAL=262144 };
 struct feature_slot {
     char path[48];
     uint32_t raw, policy;
