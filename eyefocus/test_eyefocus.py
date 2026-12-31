@@ -11,7 +11,7 @@ from focus_camera import *  # noqa: E402,F403
 TITLES = ["Eye Crosshair", "Choose Among Faces", "Eye Confirm", "Eye Confirm Zone", "Enlarge on Eye", "Enlarged View Follows"]
 LENS, FRAME_COPY, FRAME = 0xC04A2D80, 0xC3434B90, 0xC343698C
 GREEN, BLACK, WHITE, GRAY = 0xF2F5, 0xF002, 0xFFFD, 0xF9A8
-HOOKS = [0xC02F3760, 0xC02FDC30, 0xC02FDF08, 0xC04815E8, 0xC0481D20, 0xC04A2D80, 0xC05A6EE0, 0xC05A6F48]
+HOOKS = [0xC039B818, 0xC02F3760, 0xC02FDC30, 0xC02FDF08, 0xC04815E8, 0xC0481D20, 0xC04A2D80, 0xC05A6EE0, 0xC05A6F48]
 FACE, EYE = (4000, 1000, 900, 1200), (4300, 1400, 180, 120)      # in a frame of 6000 x 4000
 ex, ey = 4390 * W // 6000, 1460 * H // 4000
 
@@ -37,12 +37,13 @@ class Eyes(FocusCamera):
         self.put(OBJECT, *[0] * 40); self.put(OBJECT + 0x18, zoom); self.put(OBJECT + 0x50, x, y); self.put(OBJECT + 0x5C, 1)
         self.call(LENS, OBJECT); self.call(LENS_SHOW, OBJECT); self.late, self.shown = late, []; self.scened = None; return self
     late = 3                            # turns until the picture shows the window's new place
-    def watch(self, count, dx=0, dy=0, fine=20):
+    work = 25_000                       # us a turn takes besides its sleep
+    def watch(self, count, dx=0, dy=0, soft=1):
         """So many turns with a picture that goes where the window goes, a little later."""
         for i in range(count):
             self.shown = getattr(self, "shown", []) + [self.applied]; old = self.shown[max(-1 - self.late, -len(self.shown))]
-            if (old, dx, dy, fine) != getattr(self, "scened", None): self.scene(dx, dy, fine, old); self.scened = old, dx, dy, fine
-            self.show()
+            if (old, dx, dy, soft) != getattr(self, "scened", None): self.scene(dx, dy, soft, old); self.scened = old, dx, dy, soft
+            self.show(); self.now += self.work
         return self.last
     applied = None
     def apply(self, system, percent, *_):
@@ -50,15 +51,17 @@ class Eyes(FocusCamera):
         if percent == 100: return 1             # only set up again, see below
         assert (system, percent) == (SYSTEM, {1: 400, 2: 800}[self.word(OBJECT + 0x18)]); self.applied = tuple(self.window()); return 1
     def window(self): return self.words(SETTINGS_BLOCK + 0x5A4, 4)
-    def scene(self, dx=0, dy=0, fine=20, window=None):
-        """What the window shows of a scene that has moved; fine: how sharp its small detail is."""
-        x0, y0, w, h = window or self.window(); out = bytearray(); r = Eyes.things
+    def scene(self, dx=0, dy=0, soft=1, window=None):
+        """What the window shows of a scene that has moved: large shapes, and edges that are `soft` pixels wide (twice as wide enlarged 8 times)."""
+        x0, y0, w, h = window or self.window(); out = bytearray(); r = Eyes.things; many = WIDE / w; soft = soft * 256 / w; edge = []
+        for x in range(WIDE):
+            at = (x0 * many + x - dx * many) / (7 * many); way = (at + .5) % 1 - .5; part = min(max(way * 7 * many / soft, -.5), .5); edge.append(int(20 + 40 * (part if round(at) % 2 else -part)))
         for by in range(HIGH // 8):
-            v = (y0 + by * 8 * h / HIGH - dy) / 18 + 199; m = v % 1; a, b = r[int(v) % 199], r[(int(v) + 1) % 199]; row = bytearray(2 * WIDE); light = bytearray()
+            v = (y0 + by * 8 * h / HIGH - dy) / 18 + 199; m = v % 1; a, b = r[int(v) % 199], r[(int(v) + 1) % 199]; row = bytearray(2 * WIDE); light = []
             for bx in range(WIDE // 4):
                 u = (x0 + bx * 4 * w / WIDE - dx) / 18 + 211; n = u % 1; p = int(u) % 211; o = p + 1 if p < 210 else 0
-                g = int((a[p] * (1 - n) + a[o] * n) * (1 - m) + (b[p] * (1 - n) + b[o] * n) * m); light += bytes((g, g, g + fine, g + fine))
-            row[0::2] = light; out += bytes(row) * 8
+                light += [int((a[p] * (1 - n) + a[o] * n) * (1 - m) + (b[p] * (1 - n) + b[o] * n) * m)] * 4
+            row[0::2] = bytes(map(int.__add__, light, edge)); out += bytes(row) * 8
         self.put(LIVE, WIDE, HIGH, 0, 0, WIDE, HIGH, 0, PIXELS, 0, 0); self.cpu.mem_write(PIXELS, bytes(out)); return self
 
 
@@ -114,12 +117,10 @@ cam.put(FACES_STATE, 2); assert not any(cam.live(30, 0, noise=0)), "a face from 
 cam = ready(); cam.put(STATUS + 0x714, 6000, 3375); b = box(cam.live(3, 600, noise=0)); assert b[1] <= (1460 + 312) * H // 4000 <= b[3], "a live picture of 16:9"
 print("the detected eye is shown, the camera's frame turns green, the corners go where it goes, and nothing stays when detection ends")
 
-cam = ready(); cam.put(FACE_FRAMES, 1); cam.live(6, 600, noise=0); cam.zoom(ex, ey); cam.put(FACES_STATE, 3); cam.face()
-assert not any(cam.live(9, 600, noise=0)); b = box(cam.live(30, 0, noise=0)); assert b == (0, 0, W, H) and set(cam.last) == {0, GREEN}, b
-assert not any(cam.live(20, 600, noise=0)); cam.live(14, 0, noise=0); assert GREEN in cam.last
-cam.zoom(); assert not any(cam.live(20, 0, noise=0)), "the border stays after the enlarged view"
+cam = ready(); cam.put(FACE_FRAMES, 1); cam.live(6, 600, noise=0); cam.zoom(ex, ey); cam.put(FACES_STATE, 3); cam.face(); cam.picture(lambda x, y: 60 + x // 12)
+assert not any(cam.live(40, 0, noise=0)), "the readings say sharp, whatever is in the enlarged view"; cam.zoom(); assert not any(cam.live(4, 600, noise=0))
 cam = ready(False); cam.live(4, 600); cam.zoom(ex, ey); assert not any(cam.live(30, 0, noise=0)), "enlarged without a face"
-print("enlarged: a green border while the eye is sharp, however large the face is")
+print("enlarged: readings that say the same all the time do not count")
 
 # --- the enlarged view follows the eye, and the picture itself says when it is sharp ---
 def enlarged(zoom=1, at=(700, 260), late=3, **more):
@@ -146,21 +147,29 @@ assert abs(middle_of(cam)[0] - ex + 40) <= 20, (middle_of(cam), ex)
 print("enlarged: the view follows the eye without going too far, however late the picture is, and waits while the eye is away")
 
 border = lambda cam: GREEN in cam.last
-cam = enlarged(fine=4)
-for fine in (4, 5, 7, 9, 12, 15, 18, 20): cam.watch(4, fine=fine); assert not border(cam), "on the way up nobody can know that this is the top"
-for fine in (17, 13, 10): cam.watch(6, fine=fine)
-assert not border(cam)
-for fine in (14, 17, 20): cam.watch(6, fine=fine)
-assert border(cam) and box(cam.last) == (0, 0, W, H); cam.watch(6, -6, 3); assert border(cam)
+for zoom in (1, 2):
+    cam = enlarged(zoom, soft=12); assert not border(cam)
+    for soft in (10, 8, 6, 5): cam.watch(6, soft=soft); assert not border(cam), ("not sharp yet", zoom, soft)
+    cam.watch(3); assert border(cam) and box(cam.last) == (0, 0, W, H), "the first time it gets sharp, without going past it"
+    for soft in (5, 1, 6, 1, 12, 1): cam.watch(8, soft=soft); assert border(cam) == (soft == 1), (zoom, soft)
+cam.watch(6, -6, 3); assert border(cam)
 for i in range(20): cam.watch(1, -30, 3); assert border(cam), "the view goes along and stays green"
-assert middle_of(cam)[0] < 690; cam.watch(6, -30, 3, fine=12); assert not border(cam); cam.watch(6, -30, 3); assert border(cam)
-cam.watch(8, -30, 3, fine=40); assert not border(cam), "there was more to come"
-cam.watch(8, -30, 3, fine=20); cam.watch(8, -30, 3, fine=40); assert border(cam); cam.choose("Eye Confirm", 0); cam.show(3); assert not any(cam.last)
-cam = enlarged(fine=9); cam.watch(8, fine=4)
-for fine in (6, 9, 13, 18, 20): cam.watch(4, fine=fine); assert not border(cam), "the wrong way first"
-cam = enlarged(fine=9)
-for i in range(20): cam.watch(2, fine=9 if i % 3 else 5); assert not border(cam), "a shaking hand"
-print("enlarged without phase readings: green at the top once that was passed, never on the way there")
+assert middle_of(cam)[0] < 690; cam.watch(8, -30, 3, soft=8); assert not border(cam); cam.watch(4, -30, 3); assert border(cam)
+for i in range(24): cam.watch(1, -30, 3, soft=1 if i % 4 else 9); assert border(cam), "a shaking hand"
+cam.choose("Eye Confirm", 0); cam.show(3); assert not any(cam.last)
+cam = enlarged(soft=9)
+for i in range(20): cam.watch(2, soft=9 if i % 3 else 14); assert not border(cam), "blurred and shaking"
+cam = enlarged(soft=8); cam.watch(1); cam.watch(12, soft=8); assert not border(cam); cam.watch(4, soft=1.5); assert border(cam), "one good picture does not raise the mark"
+for title, most in (("Exact", 1.5), ("Normal", 2.5), ("Wide", 3)):
+    seen = {}
+    for soft in (1, 1.5, 2.5, 3, 5): cam = enlarged(soft=12); cam.pick("Eye Confirm Zone", title); cam.watch(6, soft=soft); seen[soft] = border(cam)
+    assert seen == {k: k <= most for k in seen}, (title, seen)
+cam = enlarged(soft=12); cam.work = 12_000; cam.watch(8, soft=8); n = cam.now
+while not border(cam): cam.watch(1)
+took = cam.now - n; n = cam.now
+while border(cam): cam.watch(1, soft=8)
+assert took <= 90_000 and cam.now - n <= 220_000, (took, cam.now - n)
+print(f"enlarged: green {took // 1000} ms after it got sharp, the first time too, gone {(cam.now - n) // 1000} ms after; a shaking hand does not matter")
 
 # --- the camera's own code: it starts the detector in manual focus and does not stop it ---
 CONTROL, FOCUS, REC, PRE = 0xC7010000, 0xC7010100, 0xC7010200, 0xC7010400
@@ -196,6 +205,26 @@ cam = ready(); cam.put(SETTINGS_BLOCK + 0xE8, 1); cam.put(FACES_STATE, 0); cam.s
 cam.put(FACES_STATE, 1); n = len(cam.asks); cam.step(40); assert len(cam.asks) == n
 print("the firmware's own code starts the detector in manual focus and stops it while enlarged; autofocus is as before")
 
+# --- turning the ring: the camera's own handler, with AF+MF on ---
+def ring(mode, assist=1, runs=True, zoomed=False):
+    """c039b7f0 as a turn of the ring calls it."""
+    cam = firmware(mode, zoomed, runs=runs); cam.cpu.mem_write(SETTINGS_BLOCK + 0x1F4, bytes([assist])); cam.put(CONTROL + 0x30, {0: 0, 1: 2, 2: 3}[mode]); cam.put(SETTINGS_BLOCK + 0xE8, 2)
+    cam.stub(0xC03628D8, lambda *a: int(mode == 2)); cam.stub(0xC039A268, lambda *a: 0); cam.stub(0xC039D360, lambda *a: 0); cam.stub(0xC039BCD8, lambda *a: 0); cam.stub(0xC0389AA0, lambda *a: 1); cam.stub(0xC0388BA8, lambda *a: 0)
+    cam.stub(0xC0017CA0, lambda o, block, *a: cam.cpu.mem_write(STATUS + 0x7C, bytes(cam.cpu.mem_read(block, 68))) or 1)
+    cam.cpu.mem_write(SCRATCH + 0x100, b"\1\1\0\0\1" + bytes(15)); cam.turn_ring = lambda: cam.call(0xC039B7F0, CONTROL, 1, 0, SCRATCH + 0x100); return cam
+hand = lambda cam: cam.cpu.mem_read(STATUS + 0x85, 1)[0]
+for zoomed in (False, True):
+    cam = ring(2, zoomed=zoomed)
+    for _ in range(5): cam.turn_ring()
+    assert not hand(cam) and "stop" not in cam.did, ("manual focus: turning the ring ends detection", zoomed)
+for mode in (0, 1): cam = ring(mode); cam.turn_ring(); assert hand(cam) == 1 and "stop" in cam.did, "autofocus is as before"
+cam = ring(2, assist=0); cam.turn_ring(); assert not hand(cam) and not cam.did
+# Turned in autofocus, then switched to manual focus: the mark is still there.
+cam = ring(1); cam.turn_ring(); assert hand(cam); cam.focus(2); cam.put(SETTINGS_BLOCK + 0x1BC, 2); cam.stub(0xC03628D8, lambda *a: 1); cam.did.clear(); cam.put(CONTROL + 0x28, 0); before = cam.words(STATUS + 0x7C, 17)
+message(cam); assert not hand(cam) and cam.did[-1] == "start", cam.did; after = cam.words(STATUS + 0x7C, 17); assert [i for i in range(17) if before[i] != after[i]] == [2]
+cam = ready(); cam.cpu.mem_write(STATUS + 0x85, b"\1"); n = len(cam.asks); cam.step(20); assert len(cam.asks) > n, "the recording task is asked to take it away"
+print("turning the ring in manual focus neither ends face detection nor hides the frame, with AF+MF too; in autofocus all is as before")
+
 cam = ready(); cam.focus(1); assert not any(cam.live(6, 0)); cam.focus(2); cam.live(14, 0); cam.page_name("Playback"); assert not any(cam.show(3))
 cam = ready(); cam.face_setting = 2; cam.step(5); assert len(cam.woken) == 1 and cam.word(SETTINGS_BLOCK + 0xE8) == 2
 cam = ready(); cam.choose("Eye Confirm", 0); cam.face_setting = 2; cam.step(5); assert len(cam.woken) == 1, "enlarging alone needs faces too"
@@ -211,18 +240,19 @@ cam = enlarged(); cam.page_name("Menu"); cam.step(2); cam.page_name("LV_STILL_LA
 cam = enlarged(); cam.page_name("Menu"); cam.step(8); cam.page_name("LV_STILL_LARGE"); n = middle_of(cam); cam.watch(20, -60); assert middle_of(cam) == n, "a long one: it begins anew"
 print("events of the camera do not disturb it, short breaks neither")
 
-# --- green before enlarging counts there ---
-def carried(fine=20):
+# --- the readings from before enlarging do not count there ---
+def carried(soft=1, count=14):
     cam = ready(); cam.put(FACE_FRAMES, 1); cam.face(700 * 6000 // 1024 - 400, 260 * 4000 // 682 - 500, 900, 1200, eye=(700 * 6000 // 1024 - 90, 260 * 4000 // 682 - 60, 180, 120)); cam.live(14, 0, noise=0); assert cam.colors[-1:] == [1]
-    cam.phase = False; cam.put(FACES_STATE, 3); cam.magnify(700, 260); cam.watch(1, fine=fine); return cam
-cam = carried(); assert border(cam), "sharp in the whole picture, and nothing says so in the enlarged one"
-for i in range(20): cam.watch(1, -2 * i); assert border(cam)
-cam.watch(8, -38, fine=12); assert not border(cam); cam.watch(8, -38); assert border(cam)
-cam.watch(8, -38, fine=40); assert not border(cam), "there was more to come"
-cam = enlarged(); cam.watch(20); assert not border(cam), "not green before: nobody knows yet"
-cam = carried(); cam.scene = lambda *a: (cam.put(LIVE, WIDE, HIGH, 0, 0, WIDE, HIGH, 0, PIXELS, 0, 0), cam.cpu.mem_write(PIXELS, bytes((90, 128)) * (WIDE * HIGH))); cam.scened = None
-cam.watch(4); assert border(cam); cam.watch(30); assert not border(cam), "nothing to judge by: what was before enlarging counts for a second only"
-print("the green of the whole picture is taken along")
+    cam.put(FACES_STATE, 3); cam.magnify(700, 260); cam.watch(count, soft=soft); return cam
+cam = carried(); assert border(cam), "sharp when it is enlarged: green without turning"
+cam = carried(9, 0)
+for i in range(30): cam.watch(1, soft=9); assert not border(cam), "the readings say sharp, the picture does not"
+cam = carried(); assert border(cam); cam.scene = lambda *a: (cam.put(LIVE, WIDE, HIGH, 0, 0, WIDE, HIGH, 0, PIXELS, 0, 0), cam.cpu.mem_write(PIXELS, bytes((90, 128)) * (WIDE * HIGH))); cam.scened = None
+cam.watch(12); assert not border(cam), "nothing to judge by"
+r = random.Random(3); noise = bytes(v for _ in range(WIDE * HIGH // 4) for v in (min(max(int(r.gauss(90, 6)), 0), 255), 128)) * 4
+cam = enlarged(soft=9); cam.scene = lambda *a: (cam.put(LIVE, WIDE, HIGH, 0, 0, WIDE, HIGH, 0, PIXELS, 0, 0), cam.cpu.mem_write(PIXELS, noise)); cam.scened = None
+for i in range(20): cam.watch(1); assert not border(cam), "noise is not sharpness"
+print("enlarged, only the picture itself counts")
 
 # --- the border costs little, and nothing of it stays ---
 def everywhere(cam): return any(GREEN in cam.shot(back) for back in (0, 1, 2))
@@ -239,13 +269,13 @@ cam.show(30); assert not everywhere(cam) and cam.word(LAYERS + 0x48 + 8) == 1, "
 print("the border costs little, and leaves no trace however late the screen task is")
 
 # --- the eye leaves the picture, or is gone ---
-cam = enlarged(at=(60, 300)); cam.watch(20); assert not cam.leaves
+cam = enlarged(at=(60, 300)); cam.watch(36); assert not cam.leaves
 for i in range(16): cam.watch(2, -14 * i)
 cam.watch(20, -300); assert cam.leaves == [(0x66, 5, 100)], ("still enlarged", cam.leaves)
-cam = enlarged(); cam.watch(30); s, Eyes.things = Eyes.things, [l[::-1] for l in Eyes.things[::-1]]; cam.watch(24, 0, 1); assert not cam.leaves, "too soon in the middle of the picture"
+cam = enlarged(); cam.watch(44); s, Eyes.things = Eyes.things, [l[::-1] for l in Eyes.things[::-1]]; cam.watch(24, 0, 1); assert not cam.leaves, "too soon in the middle of the picture"
 cam.watch(40, 0, 2); assert len(cam.leaves) == 1; Eyes.things = s
-cam = enlarged(); cam.choose("Enlarged View Follows", 0); cam.watch(30); Eyes.things = [l[::-1] for l in s[::-1]]; cam.watch(70, 0, 1); assert not cam.leaves; Eyes.things = s
-cam = enlarged(); cam.watch(30); Eyes.things = [l[::-1] for l in s[::-1]]; cam.watch(70, 0, 1); Eyes.things = s; assert cam.leaves
+cam = enlarged(); cam.choose("Enlarged View Follows", 0); cam.watch(44); Eyes.things = [l[::-1] for l in s[::-1]]; cam.watch(70, 0, 1); assert not cam.leaves; Eyes.things = s
+cam = enlarged(); cam.watch(44); Eyes.things = [l[::-1] for l in s[::-1]]; cam.watch(70, 0, 1); Eyes.things = s; assert cam.leaves
 gone = []; cam.stub(0xC047DC38, lambda *a: gone.append(a[:3])); VIEW = 0xC700D000; cam.put(VIEW + 0xC, 0xC7001234)
 cam.call(0xC04815E8, VIEW, 6); assert not gone; cam.call(0xC04815E8, VIEW, 5); assert gone == [(0xC7001234, 1, 0)]; cam.call(0xC04815E8, VIEW, 5); assert len(gone) == 1, "somebody else's clock"
 print("the enlarged view ends when the eye has left the picture, and only then")

@@ -9,8 +9,9 @@ Nothing is flashed: the loader restores the changed words at power-off, and
 deleting the file removes the feature.
 
 **Status: tried on an fp L: the crosshair, detection in manual focus and the green frame in
-the whole picture, choosing among faces, following and confirming in the enlarged view, and
-the start with manual focus, without opening a menu.**
+the whole picture, also while the ring is turned, choosing among faces, following and the
+immediate green border in the enlarged view, and the start with manual focus, without
+opening a menu.**
 
 ## What you see
 
@@ -46,7 +47,7 @@ fpSup page instead (`features/menu.h`).
 | Eye Crosshair | **on**/off | Box and lines; off: the camera's own small frame |
 | Choose Among Faces | **on**/off | Gray marks, arrows, LEFT and RIGHT |
 | Eye Confirm | **on**/off | Green when the eye is sharp in manual focus |
-| Eye Confirm Zone | Exact, **Normal**, Wide | How close to sharp turns green: 1/8, 1/4 or 1/2 pixel of phase difference |
+| Eye Confirm Zone | Exact, **Normal**, Wide | How close to sharp turns green: 1/8, 1/4 or 1/2 pixel of phase difference; in the enlarged view how steep the edges at the eye have to be |
 | Enlarge on Eye | on/off | The camera's own automatic enlarging when the ring is turned; its menu and this row always agree. It enlarges at the eye |
 | Enlarged View Follows | **on**/off | The enlarged view goes where the eye goes, and ends when the eye has left the picture |
 
@@ -61,6 +62,11 @@ Enlarge on Eye is kept by the camera, the rest in `fpSup/EYE.CFG`.
   Because of that `c039fda0` does not start the detector and `c039b9c8` stops it, and
   the last face stays where every reader looks. The module changes the answer for
   these two callers only.
+- With AF+MF switched on, a turn of the ring sets a mark "focused by hand" (byte 0x85 of
+  the status block) in every focus mode. Until the shutter button is pressed, frames are
+  hidden then, and the detector is stopped and may not start. In manual focus the module
+  lets the ring handler (`c039b7f0`) see AF+MF as off, which the camera does by itself with
+  that setting, and takes away a mark from before. Autofocus with AF+MF is as before.
 - If the detector should run and does not, it is started from the recording task, at
   most once a second (`c03892a0`, once per message). Other features of this folder that
   need faces in manual focus bring the same code; the first one loaded does it.
@@ -81,8 +87,15 @@ Enlarge on Eye is kept by the camera, the rest in `fpSup/EYE.CFG`.
   the setting, off and on, at most four times, and asks the live view task to set itself up
   again (`c0371608`).
 - The enlarged view ends the camera's own way, by its clock for it (`c047dbd8`).
-- Sharpness comes from the sensor's phase detection pixels at the eye, three readings
+- In the whole picture sharpness comes from the sensor's phase detection pixels at the eye, three readings
   in agreement, and a picture that is not blurred (`features/confirm.h`).
+- In the enlarged view these readings say the same all the time, sharp or not. There every
+  picture is judged by itself (`crisp()` in `eyefocus/chase.h`): how much of the swing of the
+  steepest edges at the eye lies within two pixels. Two sharp pictures of three turn the
+  border green; it goes when none of the last six was sharp. In the emulator, at an assumed
+  27 ms for each picture, that is 54 ms and 162 ms. The measure was worked out with 20
+  eyes in fp L photos, blurred by known amounts.
+- A border that comes and goes no longer makes the camera paint all its icons again.
 
 ## Limits
 
@@ -93,10 +106,13 @@ Enlarge on Eye is kept by the camera, the rest in `fpSup/EYE.CFG`.
   (`eyefocus/chase.h`). Nothing is followed if no face was found before enlarging. The view
   ends half a second after the eye was lost near the edge of the picture, two seconds
   after it was lost elsewhere.
-- If the frame was green before enlarging, the border starts green, for one second. Otherwise the sensor may
-  give no phase readings there, and the picture's own detail tells. One picture cannot say
-  whether that is all there is: **turn the ring past the sharpest point once, then back**.
-  In dim light, when noise covers the detail, green can stay away.
+- The border starts 0.3 seconds after enlarging, when the new picture is there.
+- Only a small window around the eye counts. Glasses or hair within it can turn the border
+  green although they are nearer than the eye.
+- With a soft lens or little contrast the edges never get steep enough. Then **turn the ring
+  past the sharpest point once, then back**: from then on the best there was is the mark. In
+  dim light, when noise covers the detail, green can stay away; Wide helps.
+- While the picture is very blurred the camera finds no face, and there is no frame.
 - The detector uses power, as it does with autofocus.
 
 ## Build and test

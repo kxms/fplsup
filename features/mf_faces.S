@@ -39,3 +39,14 @@ fpl_faces_turn:
     sub sp, sp, #228
     ldr pc, 1f
 1:  .word 0xc03892a8
+/* c039b818, inside the handler of the focus ring: is AF+MF on? Not in manual focus. */
+.global fpl_faces_ring
+.type fpl_faces_ring, %function
+fpl_faces_ring:
+    ldrb r11, [r12, #0x1f4]
+    bl fpl_faces_manual
+    cmp r0, #0
+    movne r11, #0
+    mov r0, r4
+    ldr pc, 1f
+1:  .word 0xc039b820

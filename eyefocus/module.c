@@ -21,15 +21,15 @@ enum setting { SET_CROSS, SET_OTHERS, SET_CONFIRM, SET_ZONE, SET_FOLLOW, SETTING
 enum { ROW_ENLARGE = SETTINGS, ROWS };
 enum { CFG_MAGIC = 0x31455945, CFG_WORDS = SETTINGS + 2 };
 enum { WORK_LOAD = 1, WORK_SAVE = 2, WORK_WATCH = 4 };
-enum { STEP_MS = 40, IDLE_MS = 200, REDRAW_US = 250000, CLEAR_US = 60000, SETTLE_US = 120000 /* no picture shows a new place of the view sooner */, LATE_US = 1000000 /* nor later */, LEAF_SURE = 25 /* times found: a second */, BEGIN_US = 300000,
-       KEEP_US = 600000 /* a short break is none */, BEFORE_COUNTS_US = 1000000 /* that it was sharp in the whole picture */, LEFT_US = 500000, LOST_US = 2000000 /* the eye is gone: at the edge of the picture, elsewhere */ };
+enum { STEP_MS = 40, QUICK_MS = 15 /* enlarged: about every picture */, IDLE_MS = 200, REDRAW_US = 250000, CLEAR_US = 60000, SETTLE_US = 120000 /* no picture shows a new place of the view sooner */, LATE_US = 1000000 /* nor later */, LEAF_SURE = 40 /* times found: a second */, BEGIN_US = 300000,
+       KEEP_US = 600000 /* a short break is none */, LEFT_US = 500000, LOST_US = 2000000 /* the eye is gone: at the edge of the picture, elsewhere */ };
 
 /* What is on the screen now; the painter reads it on the camera's screen task. */
 enum { SHOW_NONE, SHOW_FOUND, SHOW_SHARP, SHOW_BORDER };
 enum { GRAY = 0xf9a8, MORE_LEFT = 1, MORE_RIGHT = 2 };
 struct corners { uint32_t shown; struct focus_rect at, others[TARGETS - 1]; uint32_t count, eyes /* a bit each */, more /* sides with arrows */; struct focus_rect face; };
 /* The eye in the enlarged view, in 1/65536 of the whole picture. */
-struct hunt { uint32_t since, wait, taken /* and how often it was found again */, x, y, wide, old_x, old_y /* in the view before it was moved */; int32_t aside_x, aside_y; struct leaf leaf; struct crest crest; };
+struct hunt { uint32_t since, wait, taken /* and how often it was found again */, x, y, wide, old_x, old_y /* in the view before it was moved */, leaf_x, leaf_y; int32_t aside_x, aside_y; struct leaf leaf; struct crest crest; };
 extern uint32_t *fpl_lens_word(void);
 struct state {
     struct worker worker;
@@ -44,7 +44,7 @@ struct state {
     struct choice choice;
     struct targets targets;             /* as they were when the view was enlarged */
     struct faces_care care;
-    uint32_t live, found /* the enlarged eye, the last time */, sure /* it was followed for a while */, green_before, begun /* enlarging */;
+    uint32_t live, found /* the enlarged eye, the last time */, sure /* it was followed for a while */;
     volatile uint32_t hop /* to this target, plus 1 */, leave /* the enlarged view */;
     struct focus_rect face;             /* where the camera found one last */
     uint32_t face_seen;
@@ -120,7 +120,7 @@ extern void fpl_lens_hook(void);
  * while there is nothing to say. */
 static SMALL bool chase(struct state *s, const struct focus_rect *seen, uint32_t now, bool *sharp)
 {
-    static const uint8_t part[3] = {15, 14, 12};
+    static const uint8_t part[3] = {15, 14, 12}, least[3] = {185, 165, 145};
     struct hunt *const h = &s->hunt;
     *sharp = h->crest.sharp;
     if (now - h->since < h->wait) return true;
@@ -139,9 +139,11 @@ static SMALL bool chase(struct state *s, const struct focus_rect *seen, uint32_t
         v = v < LEAF_Y / 2 ? 0 : v > CELLS_Y - LEAF_Y / 2 ? CELLS_Y - LEAF_Y : v - LEAF_Y / 2;
         leaf_take(&h->leaf, cells, u, v);
         h->aside_x = (int32_t)(x - (u << 16)); h->aside_y = (int32_t)(y - (v << 16));
-        h->taken = 1; far = 0;
+        h->leaf_x = u; h->leaf_y = v; h->taken = 1; far = 0;
     } else {
-        far = leaf_find(&h->leaf, cells, &x, &y);
+        x = h->leaf_x; y = h->leaf_y; far = LEAF_SAME + 1;
+        if (!h->old_x) far = leaf_find(&h->leaf, cells, &x, &y, true);
+        if (far > LEAF_SAME) far = leaf_find(&h->leaf, cells, &x, &y, false);
         /* Nearer to where it was than to where it should be now: still the old picture. */
         if (far <= LEAF_LOST && h->old_x && now - h->since < LATE_US) {
             const int32_t at_x = (int32_t)(((x << 16) + (uint32_t)h->aside_x) / CELLS_X), at_y = (int32_t)(((y << 16) + (uint32_t)h->aside_y) / CELLS_Y);
@@ -156,18 +158,14 @@ static SMALL bool chase(struct state *s, const struct focus_rect *seen, uint32_t
         }
         if (h->taken < LEAF_SURE) h->taken++;
         const uint32_t u = x, v = y;
+        h->leaf_x = u; h->leaf_y = v;
         x = (x << 16) + (uint32_t)h->aside_x; y = (y << 16) + (uint32_t)h->aside_y;
         if (far > LEAF_OLD) leaf_take(&h->leaf, cells, u, v);     /* the head has turned a little */
     }
     x /= CELLS_X; y /= CELLS_Y;
-    const uint32_t detail = edges(&light, x * light.w >> 16, y * light.h >> 16);
-    /* It was sharp in the whole picture: then this is what sharp looks like here. If
-     * there is more to come, that counts from then on. */
-    if (s->green_before && detail) {
-        s->green_before = 0;
-        if (!h->crest.best) { h->crest.low = h->crest.best = detail; h->crest.passed = detail + detail / 5 /* a first value is a rough one */; h->crest.stage = CREST_KNOWN; h->crest.sharp = 1; }
-    }
-    *sharp = crest_step(&h->crest, detail, part[s->value[SET_ZONE]]);
+    /* Twice as large, the same edge is twice as wide. */
+    const uint32_t detail = crisp(&light, x * light.w >> 16, y * light.h >> 16, seen->w < 65536 / 6 ? 2 : 1), zone = s->value[SET_ZONE];
+    *sharp = crest_step(&h->crest, detail, part[zone], least[zone]);
     live_close(&l);
     h->x = in_picture(x, seen->x, seen->w); h->y = in_picture(y, seen->y, seen->h);
     return true;
@@ -206,7 +204,7 @@ static SMALL void lens_hop(struct state *s, const struct focus_rect *seen, uint3
     h->x = x < 0 ? 0 : x > 65535 ? 65535 : (uint32_t)x; h->y = y < 0 ? 0 : y > 65535 ? 65535 : (uint32_t)y;
     lens_move(s, seen, lens, now);
     words(&h->crest, 0, sizeof h->crest); confirm_forget(&s->sharp); place_forget(&s->eye);
-    h->taken = 0; h->old_x = 0; h->wait = BEGIN_US; s->sure = s->green_before = 0;
+    h->taken = 0; h->old_x = 0; h->wait = BEGIN_US; s->sure = 0;
 }
 /* Back to the whole picture, the camera's own way: its clock for the enlarged view
  * runs out (5: c047dbd8). Views that have no such clock end in fpl_zoom_clock(). */
@@ -275,7 +273,9 @@ static SMALL uint32_t show(struct state *s, const struct corners *next, uint32_t
     for (unsigned i = 0; i < sizeof *next / 4 && same; i++) same = a[i] == b[i];
     if (same && !next->shown && !next->count) {
         /* The place is given back when the screen task has taken out everything. */
-        if (!s->overlay.attached || now - s->drawn < CLEAR_US) return STEP_MS;
+        /* Taking and giving back makes the camera paint everything: not in the
+         * enlarged view, where green comes and goes. */
+        if (!s->overlay.attached || s->enlarged || now - s->drawn < CLEAR_US) return STEP_MS;
         if (overlay_clean(&s->overlay)) overlay_attach(&s->overlay, false);
         else { s->drawn = now; overlay_redraw(); }
         return STEP_MS;
@@ -313,8 +313,7 @@ static uint32_t watch(struct state *s)
     if (zoomed && !magnified_part(&seen)) { seen.x = seen.y = 0; seen.w = seen.h = 65536; }
     if (zoomed != s->zoomed) {
         s->zoomed = zoomed; s->enlarged = zoomed && s->face_seen;
-        s->green_before = s->enlarged && s->sharp.sharp;
-        s->hop = s->leave = s->sure = 0; s->found = s->begun = now;
+        s->hop = s->leave = s->sure = 0; s->found = now;
         words(&s->hunt, 0, sizeof s->hunt);
         s->hunt.since = now; s->hunt.wait = BEGIN_US;
         s->hunt.x = seen.x + seen.w / 2; s->hunt.y = seen.y + seen.h / 2;       /* the camera begins at the eye */
@@ -322,8 +321,8 @@ static uint32_t watch(struct state *s)
         if (x > seen.x && x < seen.x + seen.w && y > seen.y && y < seen.y + seen.h) { s->hunt.x = x; s->hunt.y = y; }
         place_forget(&s->eye); confirm_forget(&s->sharp); s->face_seen = 0;
     }
-    if (zoomed && now - s->begun > BEFORE_COUNTS_US) s->green_before = 0;
-    const uint32_t read = phase_read(&s->phase);
+    /* Enlarged, every field says the same, sharp or not. */
+    const uint32_t read = zoomed ? PHASE_NONE : phase_read(&s->phase);
     const bool fresh = read == PHASE_NEW;
     if (fresh) s->fresh = now;
     const bool alive = read != PHASE_NONE && phase_where(&map) && now - s->fresh < STALE_US;
@@ -345,7 +344,6 @@ static uint32_t watch(struct state *s)
             enum { EDGE = 65536 / 8 };
             const struct hunt *h = &s->hunt;
             const bool edge = h->x < EDGE || h->y < EDGE || h->x > 65536 - EDGE || h->y > 65536 - EDGE;
-            s->green_before = 0;
             if (s->sure && s->value[SET_FOLLOW] && now - s->found > (edge ? LEFT_US : LOST_US)) lens_leave(s);
         }
     } else if (found != FACE_NONE) {
@@ -355,16 +353,16 @@ static uint32_t watch(struct state *s)
         s->face = r; s->face_seen = now | 1;
     }
     else if (s->face_seen && now - s->face_seen > GONE_US) { s->face_seen = 0; place_forget(&s->eye); confirm_forget(&s->sharp); }
-    if (s->face_seen && (fresh || !alive)) {
+    if (!zoomed && s->face_seen && (fresh || !alive)) {
         uint32_t blur;
-        const bool good = alive && look(&s->phase, &map, &s->face, zoomed, &reading);
+        const bool good = alive && look(&s->phase, &map, &s->face, false, &reading);
         follow(&s->eye, good, reading.shift, now);
-        const bool veil = blurred(&s->eye, &s->face, zoomed, &blur);
+        const bool veil = blurred(&s->eye, &s->face, false, &blur);
         confirm_step(&s->sharp, good && !veil, size_of(s->eye.smooth), (int32_t)zone);
     }
     /* Green around the picture: in the enlarged view a face can be larger than the screen. */
     if (zoomed) {
-        if (s->value[SET_CONFIRM] && s->face_seen && (s->green_before || (s->hunt.crest.stage == CREST_KNOWN ? peak : s->sharp.sharp))) { next.shown = SHOW_BORDER; next.at = (struct focus_rect){0, 0, 65536, 65536}; }
+        if (s->value[SET_CONFIRM] && s->face_seen && peak) { next.shown = SHOW_BORDER; next.at = (struct focus_rect){0, 0, 65536, 65536}; }
     } else if (s->value[SET_CONFIRM] && s->face_seen && !WORD(FACE_FRAMES)) {   /* else the camera's own frame shows both */
         r = s->face;
         enum { LEAST = 65536 / 28 };
@@ -374,7 +372,8 @@ static uint32_t watch(struct state *s)
         if (x1 > x0 + 512 && y1 > y0 + 512) { next.shown = s->sharp.sharp ? SHOW_SHARP : SHOW_FOUND; next.at = (struct focus_rect){x0, y0, x1 - x0, y1 - y0}; }
     }
     frame_color(s, s->value[SET_CONFIRM] && !zoomed && s->face_seen && s->sharp.sharp);
-    return show(s, &next, now);
+    const uint32_t wait = show(s, &next, now);
+    return s->enlarged && wait == STEP_MS ? QUICK_MS : wait;
 }
 
 /* ---- card file, only from the worker task ---- */
