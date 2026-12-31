@@ -150,7 +150,7 @@ def build_variant(name: str, out_dir: Path, probe_only: bool, compiler: str, nm_
         plugin_flags += ("-DFPL_HDR_PHOTO_ZOOM", "-DFPL_NATIVE_ZOOM_SHARED_API")
     if quality_modes:
         plugin_flags += ("-DFPL_HDR_QUALITY_MODES", "-DFPL_RESIDENT_DISPLAY_HOOKS")
-        for src in ("capture_modes.c", "capture_identity.c", "capture_geometry.c",
+        for src in ("capture_modes.c", "capture_identity.c", "capture_geometry.c", "still_output.c",
                     *(("photo_capture_plan.c",) if photo_zoom else ())):
             obj = obj_dir / (Path(src).stem + ".o")
             subprocess.run([compiler, *SOFT_FLAGS, "-c", str(hdr_dir / src),

@@ -1,8 +1,10 @@
-# fpLSup v0.1.0-preview.12
+# fpLSup v0.1.0-preview.14
 
-The card composer now assembles your ZIP in the browser. Display tools, HDR and Hybrid Zoom load from separate BIN files. Removing a module hides its menu after restart. Hybrid Zoom now shows the cropped focal length while you turn the zoom ring. Standard packages keep USB photo transfer available.
+- [中文使用手册](https://kxms.github.io/fplsup-downloads/#zh/index)配有机内菜单示意图，[下载页](https://kxms.github.io/fplsup-downloads/tools/card-composer/)提供中英文 PDF。
+- Loader v4 的独立功能模块上限由 12 个提高到 32 个。实际可加载数量仍受共享内存限制。请用同一份新卡包更新加载器和模块。当前 13 个模块已一起通过模拟加载，尚未在相机上验证。
 
-网页会按选择在浏览器内组包。显示工具、HDR 和混合变焦从独立 BIN 加载，移除模块并重启后隐藏对应菜单。转动变焦环时实时显示裁切后焦段。普通模式保留 USB 照片传输。
+- The [English guide](https://kxms.github.io/fplsup-downloads/#en/index) includes simulated menu screens. Both PDF editions are on the [download page](https://kxms.github.io/fplsup-downloads/tools/card-composer/?lang=en).
+- Loader v4 now supports up to 32 independent feature modules, up from 12, subject to available shared memory. Update the loader and modules together from the same package. All 13 current modules have loaded together in emulation. Camera testing is pending.
 
 Before updating, back up your card. Remove previous feature BINs, including renamed copies such as `Test.BIN`. Keep your LUT library and settings. Only use trusted modules. CRC checks detect corruption but cannot authenticate code.
 

@@ -18,19 +18,13 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC)
 
-MAIN, CARD, OLD = (Path(p).read_bytes() for p in sys.argv[1:4])
-PAGES = add_page(File(OLD)).build()
-FILES = {Path(p).name: Path(p).read_bytes() for p in sys.argv[4:]}
-at = CARD.index(b"DHL1")
-_, LINKED, size, fixes, _, _, table, _ = struct.unpack_from("<8I", CARD, at)
-IMAGE = CARD[at + 32:at + 32 + size]
 LOADER = 0xD0800000         # the camera moves the loader into memory of its own; no address from the file holds
 
 
-def moved(image):
+def moved(image, card, at, linked, table, fixes):
     """The image as the camera runs it, its addresses changed by the table that comes with it."""
-    out, by = bytearray(image), LOADER - LINKED
-    for offset, kind, value, movable in struct.iter_unpack("<4I", CARD[at + table:at + table + 16 * fixes]):
+    out, by = bytearray(image), LOADER - linked
+    for offset, kind, value, movable in struct.iter_unpack("<4I", card[at + table:at + table + 16 * fixes]):
         assert movable and kind in (2, 28, 29, 43, 44), (hex(offset), kind)
         word, value = struct.unpack_from("<I", image, offset)[0], value + by
         if kind == 2: word = word + by & 0xFFFFFFFF
@@ -43,9 +37,37 @@ def moved(image):
 
 # Places in this one loader: services, show a page of rows, publish the pages, the GUI's own page
 # loading (not run), the HDR feature's row and its service pointer, the page owner.
-assert sha256(IMAGE).hexdigest() == "235926f8490fdb0c9f8aa20b38c690010c4946cfdc254dccb578cfbc846d24d7", "not the Preview 12 loader"
-IMAGE = moved(IMAGE)
-INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE = (LOADER + o for o in (0xD1CB0, 0xD1600, 0xD0A04, 0xD4B54, 0xCF2AC, 0xCF004, 0xCF3DC))
+# Verify the exact resident build before using its UI addresses. The combined
+# test image has the real Hybrid Zoom rows in addition to the HDR rows.
+MENU_LAYOUT = {
+    "500e705b6308fe6f770f81f7871df3e18b9f3b17e145d917d0dad7cecd66f627":
+        (0xD336C, 0xD2CBC, 0xD20C0, 0xD6180, 0xD099C, 0xD06E4, 0xD0BF8, 0x48F4),
+    "db474f8715c4f270bac00d24a3dbddd22d9787c8d423ba3f39d8afcadb254193":
+        (0xD29D0, 0xD2320, 0xD1724, 0xD57E4, 0xD012C, 0xCFE84, 0xD025C, 0x48F4),
+    "3bdbd68135bf0bc893d52d9ca676092e1387e43fdc816e25ad12596722a6960a":
+        (0xD306C, 0xD29BC, 0xD1DC0, 0xD5F10, 0xD053C, 0xD0284, 0xD0798),
+    "111f655ba92350f2b6456c86b27da855011280ef00a8c99ad6d69eea71dd7589":
+        (0xD26D0, 0xD2020, 0xD1424, 0xD5574, 0xCFCCC, 0xCFA24, 0xCFDFC),
+    "235926f8490fdb0c9f8aa20b38c690010c4946cfdc254dccb578cfbc846d24d7":
+        (0xD1CB0, 0xD1600, 0xD0A04, 0xD4B54, 0xCF2AC, 0xCF004, 0xCF3DC),
+    "34c1cf1445fd46c1e3c1c3cfa6fa07fe98244819bbeb1602b414740cc3d32945":
+        (0xD34A4, 0xD2DF4, 0xD21F8, 0xD6348, 0xD0974, 0xD06BC, 0xD0BD0),
+}
+def configure(main, card, pages):
+    """Select a verified loader once, before creating the menu instances."""
+    global MAIN, PAGES, IMAGE, INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE, RUNNING
+    at = card.index(b"DHL1")
+    _, linked, size, fixes, _, _, table, _ = struct.unpack_from("<8I", card, at)
+    image = card[at + 32:at + 32 + size]
+    layout = MENU_LAYOUT.get(sha256(image).hexdigest())
+    if not layout:
+        raise ValueError("unverified loader layout")
+    RUNNING = layout[7] if len(layout) == 8 else 0x499C
+    MAIN, PAGES = main, pages
+    IMAGE = moved(image, card, at, linked, table, fixes)
+    INIT, SHOW, PUBLISH, REGISTER, HDR_ROW, HDR_SERVICE, UI_STATE = (LOADER + o for o in layout[:7])
+
+
 RUNNING, UI_OWNER, UI_HOME, OWNERS = 0x499C, 0x4D60, 0x4D64, 0x2494
 BASE, STOP, STACK, STATE, JOURNAL, HOME, BLOCKS, HEAP = (
     0xC0000000, 0xC7F00000, 0xC7E00000, 0xD0000000, 0xD0010000, 0xD0100000, 0xD0200000, 0xD0400000)
@@ -55,7 +77,10 @@ BACK, OPEN, UP, DOWN, CLOSED = 0, 1, 11, 21, 31          # what the page tells, 
 
 
 class Menu:
-    def __init__(self, files, known=True, zoom=False, pages=PAGES):
+    timeout = 0
+
+    def __init__(self, files, known=True, zoom=False, pages=None):
+        if pages is None: pages = PAGES
         head = struct.unpack_from("<13I", pages)
         text_at = lambda o: pages[o:pages.index(b"\0", o)].decode()
         self.names = [(k, text_at(n)) for k, n, _ in struct.iter_unpack("<3I", pages[head[8]:head[8] + 12 * head[7]])]
@@ -91,6 +116,7 @@ class Menu:
         self.put(STATE + RUNNING, 1)
         block = BLOCKS
         self.rows = {}
+        self.prepare_modules(facts)
         for name, data in files.items():
             h = struct.unpack_from("<12I", data)
             cpu.mem_write(block, data + bytes(h[3] - len(data)))
@@ -98,7 +124,7 @@ class Menu:
             assert self.call(block + h[4], block, STATE, 0) == 0, name
             self.rows[name] = self.word(STATE + 0x4A34) - before
             block = (block + h[3] + 127) & ~63
-        assert self.call(self.word(STATE + 64), STATE, HDR_ROW) < 64
+        self.photo_rows()
         if zoom:                                        # in other packages the loader has this row
             # A group of four settings, shown by the loader's own function: show(STATE, rows, 4).
             self.zoomed, names, code, rows = [], facts + 0x380, facts + 0x340, facts + 0x400
@@ -115,6 +141,12 @@ class Menu:
             v = self.word(HOME + head[8] + 12 * i + 8)
             self.vars[name] = self.text(HOME + v & 0xFFFFFFFF) if kind == 2 else v
 
+    def prepare_modules(self, facts):
+        """Optional emulated services for additional v4 modules."""
+
+    def photo_rows(self):
+        assert self.call(self.word(STATE + 64), STATE, HDR_ROW) < 64
+
     def stub(self, address, fn):
         def hook(cpu, at, size, user):
             r = fn(*[cpu.reg_read(UC_ARM_REG_R0 + i) for i in range(4)])
@@ -122,11 +154,11 @@ class Menu:
         self.stubs[address] = self.cpu.hook_add(UC_HOOK_CODE, hook, None, address, address)
     def word(self, a): return struct.unpack("<I", self.cpu.mem_read(a, 4))[0]
     def put(self, a, *v): self.cpu.mem_write(a, struct.pack(f"<{len(v)}I", *v))
-    def text(self, a): return bytes(self.cpu.mem_read(a, 64)).split(b"\0")[0].decode()
+    def text(self, a): return bytes(self.cpu.mem_read(a, 512)).split(b"\0")[0].decode()
     def call(self, address, *args):
         for i, v in enumerate(args): self.cpu.reg_write(UC_ARM_REG_R0 + i, v)
         self.cpu.reg_write(UC_ARM_REG_SP, STACK); self.cpu.reg_write(UC_ARM_REG_LR, STOP)
-        self.cpu.emu_start(address, STOP)
+        self.cpu.emu_start(address, STOP, timeout=self.timeout)
         assert self.cpu.reg_read(UC_ARM_REG_PC) == STOP and self.cpu.reg_read(UC_ARM_REG_SP) == STACK
         return self.cpu.reg_read(UC_ARM_REG_R0)
     def alloc(self, heap, n, *_):
@@ -258,26 +290,31 @@ def check(files):
     return menu, seen
 
 
-menu, seen = check(FILES)
-for name, data in FILES.items(): check({name: data})
-assert check(dict(list(FILES.items())[::-1]))[1] == seen
+if __name__ == "__main__":
+    MAIN, CARD, OLD = (Path(p).read_bytes() for p in sys.argv[1:4])
+    PAGES = add_page(File(OLD)).build()
+    FILES = {Path(p).name: Path(p).read_bytes() for p in sys.argv[4:]}
+    configure(MAIN, CARD, PAGES)
+    menu, seen = check(FILES)
+    for name, data in FILES.items(): check({name: data})
+    assert check(dict(list(FILES.items())[::-1]))[1] == seen
 
-# With another loader, or a page file without our page, every setting has its own row.
-want = [t for m in seen.values() for t in m] + ["HDR"]
-for flat in (Menu(FILES, known=False), Menu(FILES, pages=OLD)):
-    rows = [r[2] for r in flat.pages()]
-    assert sorted(r["title"] for r in rows) == sorted(want)
-    for r in rows:
-        if r["jump"]: assert r["title"] == "HDR"
-        else: full(r)
-print(f"another loader or page file: {len(rows)} rows on the fpSup page, every list has its texts")
-# Hybrid Zoom keeps its page: our signals never touch its settings.
-both = Menu(FILES, zoom=True)
-title = next(iter(seen))
-for _ in range(2):
-    assert both.open("Hybrid Zoom (Photo)") == "FT_Zoom" and both.vars["PH_N2"] == "Hybrid Zoom (Photo)"
-    both.zoomed.clear(); both.write("PH_Choice2", 1); assert both.zoomed == [(0, 1)]      # its own keys do work
-    both.back(menu=False); assert len(both.zoomed) == 1
-    assert both.open(title) == "FT_Sub" and both.text(both.heading) == title
-    values(both, next(iter(seen[title]))); both.back(); assert len(both.zoomed) == 1
-print("every module alone, all together, in both orders: every value can be reached, every row comes back")
+    # With another loader, or a page file without our page, every setting has its own row.
+    want = [t for m in seen.values() for t in m] + ["HDR"]
+    for flat in (Menu(FILES, known=False), Menu(FILES, pages=OLD)):
+        rows = [r[2] for r in flat.pages()]
+        assert sorted(r["title"] for r in rows) == sorted(want)
+        for r in rows:
+            if r["jump"]: assert r["title"] == "HDR"
+            else: full(r)
+    print(f"another loader or page file: {len(rows)} rows on the fpSup page, every list has its texts")
+    # Hybrid Zoom keeps its page: our signals never touch its settings.
+    both = Menu(FILES, zoom=True)
+    title = next(iter(seen))
+    for _ in range(2):
+        assert both.open("Hybrid Zoom (Photo)") == "FT_Zoom" and both.vars["PH_N2"] == "Hybrid Zoom (Photo)"
+        both.zoomed.clear(); both.write("PH_Choice2", 1); assert both.zoomed == [(0, 1)]      # its own keys do work
+        both.back(menu=False); assert len(both.zoomed) == 1
+        assert both.open(title) == "FT_Sub" and both.text(both.heading) == title
+        values(both, next(iter(seen[title]))); both.back(); assert len(both.zoomed) == 1
+    print("every module alone, all together, in both orders: every value can be reached, every row comes back")
