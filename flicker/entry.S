@@ -32,6 +32,23 @@ fpl_exposure_original:
     ldr pc, 1f
 1:  .word 0xc0223a70
 
+/* Shutter speed on the display (gui, numerator, denominator, blink), and the
+ * status that is shown over live view (display, what changed, status). */
+.global fpl_speed_original
+.type fpl_speed_original, %function
+fpl_speed_original:
+    push {r4-r7, r11, lr}
+    mov r4, r0
+    ldr pc, 1f
+1:  .word 0xc05998b8
+.global fpl_status_original
+.type fpl_status_original, %function
+fpl_status_original:
+    push {r4-r9, r11, lr}
+    sub sp, sp, #180
+    ldr pc, 1f
+1:  .word 0xc048fbf8
+
 /* Packed pixels, 8 at a time in d0-d15 (the kernel does not save d16-d31).
  * unpack: q0 holds two groups of 4 pixels, first byte first; gives 8 values.
  * pack: the reverse. */
@@ -147,6 +164,51 @@ band_add14:
     bne 1b
     vorr d10, d10, d11
     vmov r0, r1, d10
+    vpop {d8-d11}
+    bx lr
+
+/* uint32_t band_add12(row, groups, patterns, less): adds a 64-bit pattern to each group
+ * of 4 packed 12-bit pixels, or takes it away. Not 0 if a pixel was in the top eighth or fell below 0;
+ * the opposite then restores the row. Eight bytes are written for six, the last two as
+ * they were. An even number of groups. */
+.global band_add12
+.type band_add12, %function
+band_add12:
+    vpush {d8-d11}
+    cmp r3, #0
+    mvnne r3, #0
+    vdup.32 q4, r3                  @ all ones to take away: before the look, so that what fell below 0 is seen
+    vmov.i32 q3, #0
+    mov r12, r0
+    mov r3, #6
+1:  vld1.8 {d0}, [r0], r3
+    vld1.8 {d1}, [r0], r3
+    pld [r0, #256]
+    vld1.32 {d2, d3}, [r2]!
+    vrev64.8 q0, q0
+    veor q1, q1, q4
+    vsub.i64 q1, q1, q4
+    vand q5, q1, q4
+    vbic q1, q1, q4
+    vadd.i64 q0, q0, q5
+    vshl.i64 q2, q0, #1
+    vand q2, q2, q0
+    vshl.i64 q5, q2, #1
+    vadd.i64 q0, q0, q1
+    vand q2, q2, q5
+    vrev64.8 q0, q0
+    vorr q3, q3, q2
+    subs r1, r1, #2
+    vst1.8 {d0}, [r12], r3
+    vst1.8 {d1}, [r12], r3
+    bne 1b
+    vorr d6, d6, d7
+    vmov r0, r1, d6
+    and r0, r0, #0x08000000
+    movw r2, #0x0080
+    movt r2, #0x8008
+    and r1, r1, r2
+    orr r0, r0, r1
     vpop {d8-d11}
     bx lr
 
