@@ -1,0 +1,439 @@
+/* XPan (65:24) and 1.17x crops and crop lines for the fp L 3.02.
+ * Each crop takes the place of one of the camera's aspect ratios, which one is a
+ * setting. 1.17x is the middle of the sensor in 3:2: with a 24 mm lens the view of
+ * 28 mm. Development, live view, focus areas and file data all follow through the
+ * camera's own code. Crop lines keep the whole picture visible in live view, for
+ * every aspect ratio. The histogram moves below a wide picture. */
+#include "menu.h"
+
+enum { SIZES = 5, SLOTS = 5, NAMES = 34, STOCK_ROWS = 35, STOCK_RATIOS = 8, CFG_MAGIC = 0x504f5243, WORK_LOAD = 1, WORK_SAVE = 2 };
+#define CFG_PATH "\\fpSup\\CROP.CFG"
+#include "histogram.h"
+#include "names.h"
+#include "pictures.h"
+
+/* view: VIEW_LINES, VIEW_HIGH (leave the histogram in the picture) and from bit
+ * VIEW_TELE on the place of the 1.17x crop. A place is 0 (off) or the number of a
+ * slot + 1, so files from before the choice (0 or 1, no 1.17x) mean the same. */
+struct settings { uint32_t magic, xpan, view, check; };
+/* What the live view frame was last asked for, behind the settings in the file. */
+struct seen { uint32_t frames, close, ratio, width, height; int32_t area[6]; };
+enum { VIEW_LINES = 1, VIEW_HIGH = 2, VIEW_TELE = 8, ROW_XPAN = 0, ROW_TELE = 1 };
+struct size { uint32_t width, height, step, ratio; };
+struct state {
+    struct worker worker;
+    struct settings settings;
+    struct { struct settings settings; struct seen seen; } card;
+    struct seen seen;
+    struct menu menu;
+    struct row rows[4];
+    struct menu_window xpan, tele;
+    const char *views[2];
+    uint32_t touched;
+    uint32_t low[PAGES];                /* where each page has the histogram now */
+    uint32_t work[PAGE_BYTES / 4];
+    struct size sizes[STOCK_ROWS + 2 * SIZES];
+    uint32_t ratios[STOCK_RATIOS + 1][2];
+};
+_Static_assert(offsetof(struct state, worker) == 0, "file objects need 8-byte alignment");
+const uint32_t fpl_state_bytes __attribute__((used)) = sizeof(struct state);
+
+extern void fpl_show_lines(uint32_t);
+extern void fpl_wide_hook(void);
+extern void fpl_tall_hook(void);
+extern void fpl_page_hook(void);
+extern void fpl_coarse_hook(void);
+extern void fpl_region_hook(void);
+extern void fpl_picture_hook(void);
+extern void fpl_set_state(struct state *);
+extern struct state *fpl_state(void);
+
+static uint32_t tele_place(const struct state *s) { return s->settings.view >> VIEW_TELE; }
+
+/* ---- the ratios a crop can replace ---- */
+enum { RATIO_WIDE = 5, RATIO_FULL = 2 };                /* the camera's numbers for 21:9 and 3:2 */
+/* Its number and its place in the camera's lists: for development, of places in the
+ * full picture and size settings, of small pictures in playback. */
+static const struct { uint8_t ratio, developed, place, small; } slots[SLOTS] = {
+    {RATIO_WIDE, 1, 0, 0}, {3, 2, 1, 1}, {1, 4, 4, 3}, {8, 5, 5, 7}, {4, 6, 6, 4},
+};
+static uint32_t ratio_at(uint32_t place) { return place ? slots[place - 1].ratio : 0; }
+
+static const uint16_t width[SIZES] = {9520, 6240, 4768, 3840, 1920}, wide[SIZES] = {3512, 2304, 1760, 1416, 712};
+/* 3:2, both edges divided by 1.17. Widths are multiples of 16 and heights of 8, as all
+ * nearly all the camera's own. No other photo has these sizes: by them fpl_region() knows the
+ * photos to crop, however late they are developed. The first is pixel for pixel. */
+static const uint16_t tele_width[SIZES] = {8128, 5328, 4080, 3280, 1648}, tele[SIZES] = {5400, 3536, 2712, 2184, 1096};
+enum { FULL_WIDTH = 9520, TELE_WIDTH = 8128 };
+
+/* The camera's lists as a whole: address, bytes, checksum. */
+enum { RATIOS = 0xc0b846e0, PLACES = 0xc0b852b8, SETTINGS = 0xc0737c20, SCREEN = 0xc0bf57dc, SMALL_ONES = 0xc0cea2cc };
+static const uint32_t developed[SIZES] = {0xc09a54a4u, 0xc09a55f4u, 0xc09a55a0u, 0xc09a554cu, 0xc09a54f8u};
+static const struct { uint32_t address, bytes, sum; } lists[] = {
+    {RATIOS, 72, 0x2fc81d5cu},                          /* the ratio itself, c02df048 */
+    {0xc09a54a4u, 84, 0x230373fdu}, {0xc09a55f4u, 84, 0x7b0d7e1du}, {0xc09a55a0u, 84, 0x2da9c3b5u},
+    {0xc09a554cu, 84, 0xd206b4b5u}, {0xc09a54f8u, 84, 0xdb3664e5u},                     /* development, c02c8650 */
+    {PLACES, 280, 0xdd4c982du},                         /* place in the full picture, c02df7e0 */
+    {SETTINGS, 308, 0x602813d0u},                       /* image size setting, c0088ee0 */
+    {SCREEN, 72, 0x2eff56e3u}, {SMALL_ONES, 96, 0x9cc55357u},                           /* playback */
+};
+enum { LISTS = sizeof lists / sizeof *lists };
+/* What the lists say of a slot: ratio, size on the screen, height of the small picture. */
+struct shape { uint16_t across, down, screen_width, screen_height, small; };
+static const struct shape stock_shape[SLOTS] = {
+    {21, 9, 1620, 694, 80}, {16, 9, 1620, 910, 102}, {4, 3, 1440, 1080, 136}, {161, 129, 1340, 1080, 144}, {1, 1, 1080, 1080, 178},
+}, xpan_shape = {65, 24, 1620, 598, 68}, tele_shape = {3, 2, 1620, 1080, 120};
+
+/* Colours of the live view frame, c02fb898: "mov r0, #n" with n from the
+ * palette at c0b89e1c (0 black, 2 thin black, 3 white, 5 thin white). */
+static const struct { uint32_t address; uint8_t stock, lines; } colours[] = {
+    {0xc02fb9c8u, 2, 0},                                /* bars, when not already black */
+    {0xc02fb9e4u, 0, 3}, {0xc02fb9f8u, 5, 3},           /* lines */
+};
+enum { COLOURS = sizeof colours / sizeof *colours, MOV_R0 = 0xe3a00000 };
+
+static const char stock_name[SLOTS][8] = {"\0" "21 : 9", "\0" "16 : 9", "\0" "4 : 3", "\0" "7 : 6", "\0" "1 : 1"};
+static const char xpan_name[8] = "\0XPan", tele_name[8] = "\0" "1.17x";
+static uint32_t name_word(const char *name, unsigned k)
+{
+    const uint8_t *b = (const uint8_t *)name + 4 * k;
+    return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+static void pair(uint32_t address, uint32_t a, uint32_t b) { WORD(address) = a; WORD(address + 4) = b; }
+
+/* The camera's settings at work, c0021b20 and c0021b60: 7 and 8 are the photo's size, 17 is
+ * not 0 for film. It takes the size from the list when a setting changes, so at power-on
+ * before this file is loaded. Then, and when a crop moves, the size has to follow. */
+enum { SETTINGS_AT_WORK = 0xc3075194 + 0x5c };
+static uint32_t size_place(unsigned n, unsigned i) { return SETTINGS + 44 * slots[n].place + 4 + 8 * i; }
+
+static void apply(struct state *s)
+{
+    uint32_t flags, follow = 0;
+    __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(flags) :: "memory");
+    volatile uint32_t *const photo = (volatile uint32_t *)(uintptr_t)WORD(SETTINGS_AT_WORK);
+    if (photo && !photo[17])
+        for (unsigned n = 0; n < SLOTS; n++)
+            for (unsigned i = 0; i < SIZES; i++)
+                if (photo[7] == WORD(size_place(n, i)) && photo[8] == WORD(size_place(n, i) + 4)) follow = size_place(n, i);
+    for (unsigned n = 0; n < SLOTS; n++) {
+        const bool xpan = s->settings.xpan == n + 1, close = tele_place(s) == n + 1;
+        const struct shape *const to = xpan ? &xpan_shape : close ? &tele_shape : stock_shape + n;
+        const char *const name = xpan ? xpan_name : close ? tele_name : stock_name[n];
+        pair(RATIOS + 8 * slots[n].ratio, to->across, to->down);
+        pair(SCREEN + 8 * slots[n].ratio, to->screen_width, to->screen_height);
+        WORD(SMALL_ONES + 12 * slots[n].small + 8) = to->small;
+        for (unsigned i = 0; i < SIZES; i++) {
+            uint32_t w = close ? tele_width[i] : width[i], h = xpan ? wide[i] : tele[i];
+            if (!xpan && !close)
+                for (unsigned k = 0; k < STOCK_ROWS; k++)
+                    if (s->sizes[k].step == i && s->sizes[k].ratio == slots[n].ratio) { w = s->sizes[k].width; h = s->sizes[k].height; }
+            pair(developed[i] + 12 * slots[n].developed + 4, w, h);
+            pair(PLACES + 56 * i + 8 * slots[n].place, w, h);
+            pair(size_place(n, i), w, h);
+        }
+        for (unsigned i = 0; i < NAMES; i++) pair(names[i][n], name_word(name, 0), name_word(name, 1));
+    }
+    if (follow) { photo[7] = WORD(follow); photo[8] = WORD(follow + 4); }
+    /* A photo of a crop's size has the ratio that means the crop now. */
+    const uint32_t panorama = s->settings.xpan ? ratio_at(s->settings.xpan) : RATIO_WIDE;
+    const uint32_t middle = tele_place(s) ? ratio_at(tele_place(s)) : RATIO_FULL;
+    for (unsigned i = 0; i < SIZES; i++) { s->sizes[STOCK_ROWS + i].ratio = panorama; s->sizes[STOCK_ROWS + SIZES + i].ratio = middle; }
+    s->ratios[STOCK_RATIOS][1] = panorama;
+    const bool lines = s->settings.view & VIEW_LINES;
+    fpl_show_lines(lines);
+    for (unsigned i = 0; i < COLOURS; i++) WORD(colours[i].address) = MOV_R0 | (lines ? colours[i].lines : colours[i].stock);
+    flush();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
+}
+
+/* ---- known picture sizes: always the stock ones and those of the crops ---- */
+enum { SIZE_TABLE = 0xc0b85048, RATIO_TABLE = 0xc0b85278 };
+static const struct { uint32_t address, stock; } code[] = {
+    {0xc02df5e8u, 0xe305c048u}, {0xc02df5ecu, 0xe34cc0b8u},     /* movw/movt r12, sizes */
+    {0xc02df768u, 0xe305a278u}, {0xc02df76cu, 0xe34ca0b8u},     /* movw/movt r10, ratios */
+    {0xc02df798u, 0xe305a278u}, {0xc02df79cu, 0xe34ca0b8u},
+    {0xc02df5f4u, 0xe28cee23u},                                 /* add lr, r12, #35 * 16 */
+    {0xc02df7c4u, 0xe3530008u},                                 /* cmp r3, #8 */
+};
+enum { CODE = sizeof code / sizeof *code };
+static uint32_t half(uint32_t stock, uint32_t value)            /* another 16-bit number for movw or movt */
+{
+    return (stock & 0xfff0f000u) | (value & 0xf000u) << 4 | (value & 0xfffu);
+}
+static void extend(struct state *s)
+{
+    for (unsigned i = 0; i < STOCK_ROWS * 4; i++) ((uint32_t *)s->sizes)[i] = WORD(SIZE_TABLE + 4 * i);
+    for (unsigned i = 0; i < SIZES; i++) {
+        s->sizes[STOCK_ROWS + i] = (struct size){width[i], wide[i], i, RATIO_WIDE};
+        s->sizes[STOCK_ROWS + SIZES + i] = (struct size){tele_width[i], tele[i], i, RATIO_FULL};
+    }
+    for (unsigned i = 0; i < STOCK_RATIOS * 2; i++) s->ratios[i / 2][i % 2] = WORD(RATIO_TABLE + 4 * i);
+    s->ratios[STOCK_RATIOS][0] = 0x402d5555u;                   /* 65 / 24 as a float */
+    s->ratios[STOCK_RATIOS][1] = RATIO_WIDE;
+    flush();
+    const uint32_t sizes = (uint32_t)(uintptr_t)s->sizes, ratios = (uint32_t)(uintptr_t)s->ratios;
+    uint32_t flags;
+    __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(flags) :: "memory");
+    for (unsigned i = 0; i < 6; i++) {
+        const uint32_t to = i < 2 ? sizes : ratios;
+        WORD(code[i].address) = half(code[i].stock, i & 1 ? to >> 16 : to & 0xffffu);
+    }
+    WORD(code[6].address) = 0xe28cee2du;                        /* 45 * 16 */
+    WORD(code[7].address) = 0xe3530009u;
+    flush();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
+}
+
+/* ---- questions of the camera's code, asked in entry.S ---- */
+/* A picture's ratio by its shape alone, c02df1e8: everything wider than 2.52 is XPan. The
+ * camera also asks this for its own setting, from the photo's size (c0021c40), and the live
+ * view goes by the answer. 1.17x has the shape of 3:2, so it is known by its sizes. */
+uint32_t fpl_coarse(const uint32_t *size);
+uint32_t __attribute__((used)) fpl_coarse(const uint32_t *size)         /* 0: as the camera says */
+{
+    const struct state *s = fpl_state();
+    if (tele_place(s))
+        for (unsigned i = 0; i < SIZES; i++) if (size[0] == tele_width[i] && size[1] == tele[i]) return ratio_at(tele_place(s));
+    return s->settings.xpan && size[1] && size[0] * 100u >= size[1] * 252u ? ratio_at(s->settings.xpan) : 0;
+}
+/* The part of the sensor a photo is developed from. The camera has just chosen the
+ * largest of the photo's shape: width, height, x and y at request[35] on, the first two
+ * with a margin added. For a 1.17x photo it is the middle of that, in even steps. */
+void fpl_region(uint16_t *request, const uint32_t *margin);
+void __attribute__((used)) fpl_region(uint16_t *request, const uint32_t *margin)
+{
+    for (unsigned i = 0; i < SIZES; i++) {
+        if (request[22] != tele_width[i] || request[23] != tele[i]) continue;
+        for (unsigned k = 0; k < 2; k++) {
+            const uint32_t whole = request[35 + k] - margin[k];
+            const uint32_t part = ((whole * TELE_WIDTH + FULL_WIDTH / 2) / FULL_WIDTH + 1) & ~1u;
+            request[35 + k] = (uint16_t)(part + margin[k]);
+            request[37 + k] = (uint16_t)(request[37 + k] + (((whole - part) / 2 + 1) & ~1u));
+        }
+        return;
+    }
+}
+
+/* ---- names of the ratios in the quick menu and the live view, which are pictures ---- */
+static const struct { uint32_t stock[SLOTS]; uint16_t xpan, tele; } pictures[] = {
+    {{0xc1252234u, 0xc1252b90u, 0xc1254618u, 0xc1254d7cu, 0xc1255464u}, XPAN_LARGE, TELE_LARGE},
+    {{0xc12f7fd8u, 0xc12f87c0u, 0xc12f9e5cu, 0xc12fa46cu, 0xc12faa7cu}, XPAN_MEDIUM, TELE_MEDIUM},
+    {{0xc149c994u, 0xc149d0ecu, 0xc149e5a4u, 0xc149eba0u, 0xc149f104u}, XPAN_QUICK, TELE_QUICK},
+    {{0xc14eacf8u, 0xc14eb08cu, 0xc14eb920u, 0xc14ebbfcu, 0xc14ebeccu}, XPAN_MENU, TELE_MENU},
+};
+/* The camera unpacks a picture, each time a page opens. Another one, or 0. */
+const uint32_t *fpl_picture(uint32_t stock);
+const uint32_t *__attribute__((used)) fpl_picture(uint32_t stock)
+{
+    const struct state *s = fpl_state();
+    for (unsigned i = 0; i < sizeof pictures / sizeof *pictures; i++)
+        for (unsigned n = 0; n < SLOTS; n++)
+            if (pictures[i].stock[n] == stock)
+                return s->settings.xpan == n + 1 ? drawn + pictures[i].xpan : tele_place(s) == n + 1 ? drawn + pictures[i].tele : 0;
+    return 0;
+}
+
+static const uint32_t *photo_settings(void)
+{
+    const void *const all = CALL(const void *(*)(void), 0xc0021b20u)();
+    return CALL(const uint32_t *(*)(const void *), 0xc0021b60u)(all);
+}
+
+/* ---- the live view frame ---- */
+/* The camera's four rectangles: two lines, two bars. A frame on all four sides needs
+ * them all, as black bars or as white lines, so for that they change their colour. */
+struct shown { uint32_t pool, colour, look; const int32_t *area; };
+struct box { int32_t x, y, width, height; };
+enum { COLOUR_BAR = 5, COLOUR_LINE = 6, LINE = 2, FRAME_WIDE = 0xc02fc478 };
+/* Asked in the middle of the camera's own frame functions, for bars above and below or
+ * left and right (tall), before the bars are placed. True: the frame is done. */
+bool fpl_frame(void *view, uint32_t ratio, struct shown *const *r, bool tall);
+bool __attribute__((used)) fpl_frame(void *view, uint32_t ratio, struct shown *const *r, bool tall)
+{
+    struct state *s = fpl_state();
+    const uint32_t *const photo = photo_settings();
+    const bool close = tele_place(s) && ratio == ratio_at(tele_place(s)), lines = s->settings.view & VIEW_LINES;
+    s->seen.frames++; s->seen.close += close;
+    s->seen.ratio = ratio; s->seen.width = photo[7]; s->seen.height = photo[8];
+    for (unsigned i = 0; i < 6; i++) s->seen.area[i] = r[0]->area[i];
+    if (!close) {
+        if (!tall || !s->settings.xpan || ratio != ratio_at(s->settings.xpan)) return false;
+        CALL(void (*)(void *, uint32_t, struct shown *const *), FRAME_WIDE)(view, ratio, r);
+        return true;
+    }
+    const int32_t w = r[0]->area[4], h = r[0]->area[5];
+    /* All in even steps: the camera's own frames never begin at an odd place. */
+    const int32_t x = (w * (FULL_WIDTH - TELE_WIDTH) / (2 * FULL_WIDTH) + 1) & ~1, y = (h * (FULL_WIDTH - TELE_WIDTH) / (2 * FULL_WIDTH) + 1) & ~1;
+    const int32_t in = w - 2 * x, down = h - 2 * y;             /* the photo */
+    const int32_t a = lines ? LINE : y, b = lines ? LINE : x;   /* thickness, outwards */
+    const struct box side[4] = {
+        {x - b, y - a, in + 2 * b, a}, {x - b, y + down, in + 2 * b, a}, {x - b, y, b, down}, {x + in, y, b, down},
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        const uint32_t own = r[i]->colour;
+        r[i]->colour = CALL(uint32_t (*)(uint32_t), 0xc02fb698u)(lines ? COLOUR_LINE : COLOUR_BAR);
+        CALL(void (*)(struct shown *, const struct box *, int), 0xc02f2a00u)(r[i], side + i, 0);
+        r[i]->colour = own;
+    }
+    return true;
+}
+
+/* ---- histogram ---- */
+void fpl_page(const uint32_t *page);
+void __attribute__((used)) fpl_page(const uint32_t *page)       /* a page is wanted: its name, what is loaded of it */
+{
+    struct state *s = fpl_state();
+    if (page[3]) return;                /* already read */
+    const char *const name = (const char *)(uintptr_t)page[2];
+    for (unsigned n = 0; name && n < PAGES; n++) {
+        unsigned i = 0;
+        while (pages[n].name[i] && pages[n].name[i] == name[i]) i++;
+        if (pages[n].name[i] != name[i]) continue;
+        const uint32_t ratio = photo_settings()[15];
+        const bool flat = ratio && (ratio == ratio_at(s->settings.xpan) || (ratio == RATIO_WIDE && ratio != ratio_at(tele_place(s))));
+        const bool low = flat && !(s->settings.view & VIEW_HIGH);
+        if (low != s->low[n]) page_place(pages + n, low);
+        s->low[n] = low;
+    }
+}
+
+/* ---- settings ---- */
+static void run(void *context, uint32_t jobs)
+{
+    struct state *s = context;
+    struct settings *c = &s->card.settings;
+    if (jobs & WORK_LOAD && card_file(&s->worker, CFG_PATH, c, sizeof *c, false) && c->magic == CFG_MAGIC &&
+        c->xpan <= SLOTS && !(c->view & 0xfcu) && c->view >> VIEW_TELE <= SLOTS && (!c->xpan || c->xpan != c->view >> VIEW_TELE) &&
+        c->check == checksum(&c->magic, 3) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
+        s->settings = *c;
+        apply(s);
+    }
+    if (jobs & WORK_SAVE) {
+        *c = s->settings;
+        c->check = checksum(&c->magic, 3);
+        s->card.seen = s->seen;
+        card_file(&s->worker, CFG_PATH, &s->card, sizeof s->card, true);
+    }
+}
+static void changed(struct state *s)
+{
+    __atomic_store_n(&s->touched, 1, __ATOMIC_RELEASE);
+    apply(s);
+    request(&s->worker, WORK_SAVE);
+}
+
+/* ---- menu ---- */
+static const char places[SLOTS + 1][12] = {"Off", "for 21:9", "for 16:9", "for 4:3", "for 7:6", "for 1:1"};
+static void tele_put(struct state *s, uint32_t place) { s->settings.view = (s->settings.view & ((1u << VIEW_TELE) - 1)) | place << VIEW_TELE; }
+static int xpan_get(void *arg)
+{
+    struct state *s = arg;
+    return menu_window(&s->xpan, places[0], sizeof places[0], SLOTS + 1, s->settings.xpan);
+}
+static int tele_get(void *arg)
+{
+    struct state *s = arg;
+    return menu_window(&s->tele, places[0], sizeof places[0], SLOTS + 1, tele_place(s));
+}
+/* One ratio can't be both: the crop chosen last gets it, the other is switched off. */
+static int xpan_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 2) return -1;
+    s->settings.xpan = s->xpan.first + (uint32_t)v;
+    const bool taken = s->settings.xpan && s->settings.xpan == tele_place(s);
+    if (taken) tele_put(s, 0);
+    changed(s);
+    if (taken) menu_refresh(&s->menu, ROW_TELE);
+    return 0;
+}
+static int tele_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 2) return -1;
+    tele_put(s, s->tele.first + (uint32_t)v);
+    const bool taken = s->settings.xpan && s->settings.xpan == tele_place(s);
+    if (taken) s->settings.xpan = 0;
+    changed(s);
+    if (taken) menu_refresh(&s->menu, ROW_XPAN);
+    return 0;
+}
+static int view_get(void *arg) { return ((struct state *)arg)->settings.view & VIEW_LINES; }
+static int view_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 1) return -1;
+    s->settings.view = (s->settings.view & ~(uint32_t)VIEW_LINES) | (uint32_t)v;
+    changed(s);
+    return 0;
+}
+static int low_get(void *arg) { return !(((struct state *)arg)->settings.view & VIEW_HIGH); }
+static int low_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 1) return -1;
+    s->settings.view = (s->settings.view & ~(uint32_t)VIEW_HIGH) | (v ? 0 : VIEW_HIGH);
+    changed(s);
+    return 0;
+}
+
+/* ---- start ---- */
+enum { PICTURE_UNPACK = 0xc05fe28c };
+int fpl_entry(uint8_t *block, const struct service *svc, const char *path);
+int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
+{
+    (void)path;
+    static const uint32_t bars[2] = {0xe5940008u, 0xe3a02000u}, coarse[2] = {0xe92d4010u, 0xe1a0c000u},
+        region[2] = {0xe3a02064u, 0xe1c426b0u}, open[2] = {0x48f0e92du, 0x4602b086u}, unpack[2] = {0x0f00f1bbu, 0x983cd03du};
+    const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
+    struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
+    s->worker.run = run; s->worker.context = s;
+    s->settings.magic = CFG_MAGIC;
+    svc->borrow(svc, block, block + whole);             /* menu texts */
+    flush();
+    /* Reserve everything first: nothing changes unless all of it is free. */
+    for (unsigned i = 0; i < LISTS; i++) {
+        for (unsigned k = 0; k < lists[i].bytes / 4; k++) s->work[k] = WORD(lists[i].address + 4 * k);
+        if (checksum(s->work, lists[i].bytes / 4) != lists[i].sum || svc->claim(svc, lists[i].address, lists[i].bytes, s->work, EXCLUSIVE) != 0) return 0;
+    }
+    for (unsigned i = 0; i < CODE; i++)
+        if (svc->claim(svc, code[i].address, 4, &code[i].stock, EXCLUSIVE) != 0) return 0;
+    for (unsigned i = 0; i < COLOURS; i++) {
+        const uint32_t stock = MOV_R0 | colours[i].stock;
+        if (svc->claim(svc, colours[i].address, 4, &stock, EXCLUSIVE) != 0) return 0;
+    }
+    for (unsigned n = 0; n < SLOTS; n++) {
+        const uint32_t stock[2] = {name_word(stock_name[n], 0), name_word(stock_name[n], 1)};
+        for (unsigned i = 0; i < NAMES; i++) if (svc->claim(svc, names[i][n], 8, stock, EXCLUSIVE) != 0) return 0;
+    }
+    if (!page_claim(svc, s->work) || svc->claim(svc, PAGE_OPEN, 8, open, EXCLUSIVE) != 0 ||
+        svc->claim(svc, PICTURE_UNPACK, 8, unpack, EXCLUSIVE) != 0) return 0;
+    fpl_set_state(s);
+    flush();
+    if (!jump(svc, 0xc02df1e8u, coarse, (void *)(uintptr_t)fpl_coarse_hook) ||
+        !jump(svc, 0xc0427bbcu, region, (void *)(uintptr_t)fpl_region_hook) || !jump(svc, 0xc02fc5a0u, bars, (void *)(uintptr_t)fpl_wide_hook) ||
+        !jump(svc, 0xc02fc6f0u, bars, (void *)(uintptr_t)fpl_tall_hook)) return 0;
+    extend(s);
+    uint32_t flags;
+    __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(flags) :: "memory");
+    WORD(PAGE_OPEN + 4) = (uint32_t)(uintptr_t)fpl_page_hook;
+    WORD(PAGE_OPEN) = 0xf000f8dfu;                              /* Thumb: ldr.w pc, [pc] */
+    WORD(PICTURE_UNPACK + 4) = (uint32_t)(uintptr_t)fpl_picture_hook;
+    WORD(PICTURE_UNPACK) = 0xf000f8dfu;
+    flush();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
+    s->rows[ROW_XPAN] = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "XPan Crop", .get = xpan_get, .set = xpan_set,
+        .choices = s->xpan.choices, .arg = s};
+    s->rows[ROW_TELE] = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "1.17x Crop", .get = tele_get, .set = tele_set,
+        .choices = s->tele.choices, .arg = s};
+    s->views[0] = "Masked"; s->views[1] = "Lines";
+    s->rows[2] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Crop View", .get = view_get, .set = view_set,
+        .choices = s->views, .arg = s};
+    s->rows[3] = (struct row){.kind = ROW_TOGGLE, .title = "Low Histogram", .get = low_get, .set = low_set, .arg = s};
+    menu_scroll(&s->menu, ROW_XPAN, &s->xpan);
+    menu_scroll(&s->menu, ROW_TELE, &s->tele);
+    menu_start(&s->menu, svc, "Crop", s->rows, 4);
+    request(&s->worker, WORK_LOAD);
+    return 0;
+}

@@ -70,6 +70,16 @@ def build(checkout, fp, fpl, output, *, optional_lut=False):
         "    u32 fpl_home_install, fpl_poff_registered, fpl_owns_cave;\n"
         "    void *fpl_home_allocation, *fpl_boot_allocation;\n    u32 ui_sup;", 1)
     functions = upstream_functions(checkout, FILE_PATH, FILE_SHA256, FUNCTIONS)
+    # Keep the menu offsets consumed by existing feature BINs. Four more
+    # owners and 21 more services occupy exactly 14 private log records.
+    # Store those records after the UI fields so all 96 remain usable.
+    structures = structures.replace("struct logrec log[MAX_LOG];", "struct logrec log[INLINE_LOG];")
+    structures = structures.replace("    char ui_pager[8];",
+                                    "    char ui_pager[8];\n    struct logrec log_tail[MAX_LOG - INLINE_LOG];")
+    if functions.count("&st->log[st->nlog]") != 1:
+        raise ValueError("Unexpected upstream log writer")
+    functions = functions.replace("&st->log[st->nlog]",
+                                  "st->nlog < INLINE_LOG ? &st->log[st->nlog] : &st->log_tail[st->nlog - INLINE_LOG]")
     cave_path = "fpSup/fp_usb_shell/cave.py"
     cave_source = upstream.read(cave_path)
     cave_text = cave_source.decode()
@@ -115,8 +125,8 @@ def build(checkout, fp, fpl, output, *, optional_lut=False):
                                         ("static u32 cached(", "static char *make_path("))
     prefix = '#include <stddef.h>\n#include "fpl_v4_adapter.h"\n#include "home_groups.h"\n'
     prefix += 'typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;\n'
-    prefix += '#define MAX_SUPS 32u\n#define MAX_CLAIMS 768u\n#define MAX_LOG 96u\n'
-    prefix += '#define MAX_SERVICES 16u\n#define NAME_MAX 40u\n#define MAX_BLOCK 0x01000000u\n'
+    prefix += '#define MAX_SUPS 36u\n#define MAX_CLAIMS 768u\n#define MAX_LOG 96u\n'
+    prefix += '#define INLINE_LOG 82u\n#define MAX_SERVICES 37u\n#define NAME_MAX 40u\n#define MAX_BLOCK 0x01000000u\n'
     prefix += '#define POFF_WORDS 3u\n#define DRIVE_SD 1u\n'
     prefix += '#define JOURNAL_BYTES 0x8000u\n#define DS_MAX 30u\n'
     prefix += '#define DS_MAGIC 0x53445346u\n'
@@ -144,6 +154,12 @@ def build(checkout, fp, fpl, output, *, optional_lut=False):
     prefix += f'#define f_create(o,p) FW({file_entries["open"]}u,u32 (*)(void *,const char *,u32))(o,p,7)\n'
     prefix += f'#define f_write(o,b,n) FW({file_entries["write"]}u,u32 (*)(void *,const void *,u32))(o,b,n)\n'
     bridge = """
+/* UI, COL-Share and LUT owners are separate from the SD feature slots. */
+_Static_assert(MAX_SUPS >= 32 + 3 && MAX_SERVICES >= 32 + 3, "insufficient v4 capacity");
+_Static_assert(offsetof(struct state, nrows) == 0x4a34 &&
+               offsetof(struct state, rows) == 0x4a38 &&
+               offsetof(struct state, ui_home) == 0x4d64 &&
+               offsetof(struct state, ui_page) == 0x4d68, "feature menu layout changed");
 void *fpl_v4_firmware_heap(void) { return mem_heap(0); }
 u32 fpl_v4_service_bytes(void) { return sizeof(struct state); }
 int fpl_v4_register_owner(struct sl_svc *svc,u32 id,u32 raw,u32 bytes,const char *path,
@@ -556,7 +572,7 @@ static u32 photo_choice(uintptr_t desc, u32 k) {
                     "-mfloat-abi=soft", "-mfpu=none", "-mstackrealign", "-Os", "-ffreestanding", "-fno-builtin",
                     *(["-DFPL_OPTIONAL_LUT"] if optional_lut else []),
                     "-c", str(output / "loader-services.c"), "-o", str(output / "loader-services.o")], check=True)
-    manifest = {"optional_lut": optional_lut, "upstream_commit": UPSTREAM, "source_sha256": FILE_SHA256,
+    manifest = {"feature_limit": 32, "optional_lut": optional_lut, "upstream_commit": UPSTREAM, "source_sha256": FILE_SHA256,
                 "reused_functions": list(FUNCTIONS) + ["static u32 cached(", "static char *make_path("],
                 "advertised_version": 0, "camera_ready": False,
                 "additional_source_sha256": {home_path: SOURCES[home_path], ui_path: SOURCES[ui_path],
