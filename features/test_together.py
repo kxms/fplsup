@@ -13,7 +13,7 @@ import zlib
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC
 
-BASE, STOP, STACK, SVC = 0xC0000000, 0xC7F00000, 0xC7E00000, 0xC7D00000
+BASE, STOP, STACK, SVC, FACE = 0xC0000000, 0xC7F00000, 0xC7E00000, 0xC7D00000, 0xC7C00000
 LIMIT, BYTES, TOTAL, ROWS = 32, 65536, 262144, 64
 main = Path(sys.argv[1]).read_bytes()
 files = {Path(p).name: Path(p).read_bytes() for p in sys.argv[2:]}
@@ -46,6 +46,8 @@ def load(order):
     def row(svc, r, *_):
         kind = struct.unpack("<I", cpu.mem_read(r, 4))[0]; assert kind & 0xFFFF in (1, 2) or kind in (3 | n << 16 for n in (1, 2, 3)), "OK opens an empty list"
         titles.append(text(struct.unpack("<I", cpu.mem_read(r + 4, 4))[0])); return len(titles) - 1
+    heap = [0x46000008]
+    def spare(_, n, *__): heap[0] += n + 8; return heap[0] - n - 8
     # fpLSup's five policy modules require the v4 capture/display service.
     # Match chain_service.h and refuse attempts to replace a registered policy.
     chain = SVC + 0x200
@@ -57,6 +59,8 @@ def load(order):
         return 0
     calls = {SVC + 0x1000 + 4 * i: lambda *_: 0 for i in range(24)}
     calls.update({SVC + 0x1000: claim, SVC + 0x1000 + 56: row, 0xC000E91C: lambda *_: 0, 0xC000EABC: lambda *_: 0,
+                  0xC001CF78: lambda *_: 0, 0xC001D038: spare,
+                  0xC0055120: lambda *_: FACE, FACE + 0x200: lambda *_: FACE + 0x40,
                   0xC0016A58: lambda *_: 5, 0xC0016BC0: lambda *_: 0, 0xC0029320: lambda *_: 1})
     calls[SVC + 0x1000 + 48] = provide
     calls[SVC + 0x1000 + 52] = lambda svc, key, *_: services.get(key, 0)
@@ -65,6 +69,8 @@ def load(order):
         cpu.reg_write(UC_ARM_REG_R0, r & 0xFFFFFFFF); cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
     for a in calls: cpu.hook_add(UC_HOOK_CODE, hook, None, a, a)
     cpu.mem_write(SVC, struct.pack("<26I", 7, 0, *[SVC + 0x1000 + 4 * i for i in range(24)]))
+    # Face/Eye Detection keeps its answer until the mark at + 5 is gone (features/focus.h).
+    for a, v in ((FACE, FACE + 0x20), (FACE + 0x24, FACE + 0x80), (FACE + 0x80 + 0xE4, FACE + 0x200), (FACE + 0x44, 0x01010101)): cpu.mem_write(a, struct.pack("<I", v))
     at = 0xC5000000
     for name in order:
         data = files[name]; h = struct.unpack_from("<12I", data)
@@ -76,9 +82,10 @@ def load(order):
             fn = services[h[5]]
             assert fn & 1 and at + 49 <= fn < at + h[2] - 12, name
         at += h[3] + 64
+    assert bytes(cpu.mem_read(FACE + 0x44, 4)) == b"\1\0\1\1" if any(a == 0xC009FC20 for a, *_ in claims) else b"\1\1\1\1", "the kept answer"
     assert not refused, f"claimed twice: {refused}"
     for a, n, stock in claims: cpu.mem_write(a, stock)
-    assert bytes(cpu.mem_read(BASE, len(main))) == main, "power-off leaves changes"
+    assert heap[0] < 0x47000000 and bytes(cpu.mem_read(BASE, len(main))) == main, "power-off leaves changes"
     return sorted(titles)
 
 

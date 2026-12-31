@@ -16,7 +16,7 @@ own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
 
     python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
 
-Without it, or with a loader other than Preview 12, the settings are rows of the
+Without it, or with a loader whose menu it does not know (known: Preview 12 to 14), the settings are rows of the
 fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
@@ -45,6 +45,9 @@ the page was drawn, the first choice only updates the page.
 
 The names of LUTs come from the LUT module's own row table (checked for LUT
 0.1.10test). With an unknown version the row shows a letter instead of a name.
+
+The tables for the noise are in memory of the camera, taken at power-on
+(`spare()` in `features/standalone.h`). Without that memory there is no grain.
 
 ## Limits
 

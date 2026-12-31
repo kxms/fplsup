@@ -53,7 +53,9 @@ class Camera:
         self.stub(0xC0019DC0, lambda *_: 0); self.stub(0xC001A048, lambda *_: 0)
         size = struct.unpack_from("<I", BLOB, 12)[0]
         cpu.mem_write(BLOCK, BLOB + bytes(size - len(BLOB)))
-        self.state = BLOCK + ((len(BLOB) + 63) & ~63)
+        # Its tables lie in the camera's own big heap, seen at + 0x80000000.
+        self.spare = PHOTO + 0x3F00008; self.state = (self.spare + 63 & ~63) + 0x80000000
+        self.stub(0xC001CF78, lambda *_: 0); self.stub(0xC001D038, self.take)
 
     def stub(self, address, fn):
         def hook(cpu, at, size, user):
@@ -69,6 +71,9 @@ class Camera:
         self.claims.append((a, n)); return 0
     def page_add(self, svc, row, *_): self.rows.append(row); return len(self.rows) - 1
     def flush(self, *_): self.flushes += 1
+    def take(self, heap, n, *_):
+        if self.spare: assert n < 0xE0000; self.cpu.mem_write(self.spare, b"\xa5" * n)       # not cleared
+        return self.spare
     def open(self, obj, path, mode, *_):
         self.name = self.text(path); assert self.name == "\\fpSup\\GRAIN.CFG" and mode in (1, 7) and not obj & 7
         if mode == 7: self.files[self.name] = b""
@@ -181,6 +186,7 @@ def t_install():
     c = Camera(); c.start(); c.choose(0)
     assert c.claims == [(ENCODER, 8)] and [c.row(i)["title"] for i in range(3)] == ["Grain Color", "Grain Size", "Grain Strength"]
     assert not c.shot(2400, 4, 128)[0][0].strip(b"\x80"), "grain although nothing was chosen"
+    c = Camera(); c.spare = 0; c.start(); assert not c.rows and not c.claims, "no memory: stays off"
     c = Camera(conflict=True); c.start(); assert not c.rows and bytes(c.cpu.mem_read(ENCODER, 8)) == MAIN[ENCODER - BASE:][:8]
 def t_colour():
     c = camera()
