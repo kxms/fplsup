@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_standalone  # noqa: E402
 
 FOLDER = Path(sys.argv[0]).resolve().parent
-BASE, STOP, STACK, SVC, SCRATCH = 0xC0000000, 0xC7F00000, 0xC7E00000, 0xC7D00000, 0xC7C00000
+# The firmware keeps its stack aligned to 4 bytes only.
+BASE, STOP, STACK, SVC, SCRATCH = 0xC0000000, 0xC7F00000, 0xC7E00004, 0xC7D00000, 0xC7C00000
 MAIN = Path(sys.argv[1]).read_bytes()
 BLOB = Path(sys.argv[2]).read_bytes()
 BUILT, META, STATE = build_standalone.build(FOLDER)
@@ -44,6 +45,7 @@ class Camera:
         svc = [7, 0] + [SVC + 0x1000 + 4 * i for i in range(24)]
         cpu.mem_write(SVC, struct.pack("<26I", *svc))
         self.stub(SVC + 0x1000, self.claim)          # +8
+        self.stub(SVC + 0x1000 + 4 * 13, lambda *_: 0)  # +60, nothing to be found
         self.stub(SVC + 0x1000 + 4 * 14, self.page)  # +64
         self.stub(SVC + 0x1000 + 4 * 15, lambda s, i, *_: self.refreshed.append(i))  # +68
         self.stub(SVC + 0x1000 + 4 * 16, lambda *_: len(self.rows))  # +72
@@ -54,6 +56,7 @@ class Camera:
         self.stub(0xC0029320, lambda *a: self.now)
         self.stub(0xC0016A58, self.task_create)
         self.stub(0xC0016BC0, lambda *a: 0)
+        self.spare = 0x46000008; self.stub(0xC001CF78, lambda *_: 0); self.stub(0xC001D038, self.take)       # the camera's big heap, seen at + 0x80000000
         self.stub(0xC020BDB8, lambda *a: SCRATCH)
         self.stub(0xC020CE00, lambda *a: self.flicker)
         for a, f in ((0xC04408B8, lambda *a: 0x11), (0xC04408F8, lambda *a: 0x22), (0xC03660A8, lambda *a: 0),
@@ -100,6 +103,10 @@ class Camera:
     def page(self, svc, row, *_): self.rows.append(row); return len(self.rows) - 1
     def borrow(self, svc, lo, hi, *_): self.borrowed = (lo, hi); return 0
     def flush(self, *_): self.flushes += 1; return 0
+    def take(self, heap, n, *_):
+        at = self.spare
+        if at: self.cpu.mem_write(at + 0x80000000, b"\xa5" * n); self.spare += n + 8     # not cleared
+        return at
     def task_create(self, desc, *_):
         self.tasks.append(self.words(desc, 8)); return 5
     def run_task(self):
@@ -111,7 +118,7 @@ class Camera:
         self.cpu.emu_start(entry, STOP); self.cpu.hook_del(h); assert done
     def open(self, obj, path, mode, *_):
         self.name = self.text(path)
-        assert re.fullmatch(r"\\fpSup\\[A-Z0-9-]+\.(CFG|LOG)", self.name) and mode in (1, 7) and not obj & 7
+        assert re.fullmatch(r"\\fpSup\\[A-Z0-9-]+\.(CFG|LOG|TXT)", self.name) and mode in (1, 7) and not obj & 7
         if mode == 7: self.files[self.name] = b""
         return int(self.name in self.files)
     def read(self, obj, buf, n, got):
@@ -159,8 +166,10 @@ def check_file(name):
 
 def check_sites(sites):
     """No claimed word may belong to a site another module's code names. Its
-    test may name one, as DOUBLE's does to check the order they run in."""
+    test may name one, as DOUBLE's does to check the order they run in. testing/
+    may hold an older copy of this module: that is no other one."""
     for p in FOLDER.parent.rglob("*"):
+        if p.relative_to(FOLDER.parent).parts[:2] == ("testing", FOLDER.name): continue
         if p.suffix in (".c", ".h", ".S", ".py", ".inc", ".json") and FOLDER not in p.parents and "dist" not in p.parts and not p.name.startswith("test_"):
             for m in re.findall(r"(?i)0xc0[0-9a-f]{6}", p.read_text(errors="ignore")):
                 assert not any(b <= (int(m, 16) & ~1) < b + n for b, n in sites), (p, m)
