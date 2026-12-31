@@ -1,28 +1,31 @@
 """Run CROP.BIN against the real 3.02 image in Unicorn.
 
-usage: test_crop.py MAIN.bin CROP.BIN DATA.bin [install|sizes|follow|recognize|develop|frames|colours|histogram|names|pictures|card|conflict ...]
+usage: test_crop.py MAIN.bin CROP.BIN DATA.bin [install|sizes|follow|recognize|develop|frames|lines|colours|histogram|names|pictures|numbers|plan|noise|zoom|zoom_lines|card|conflict ...]
 MAIN.bin and DATA.bin (the data section, at c2f06a00) are your own unpacked
 firmware; they are only read. For the histogram the camera's own interface
 engine opens its live view pages; only the graphics chip is a stand-in.
 """
 from pathlib import Path
+import os
 import re
 import struct
 import sys
 
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UcError
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR, UC_ARM_REG_PC)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "features"))
 from feature_camera import BASE, MAIN, SCRATCH, SVC, Camera as Common, check_file, check_menu, check_sites  # noqa: E402
+import focus_camera as screen  # noqa: E402
 
 CFG = "\\fpSup\\CROP.CFG"
 FULL = [(9520, 6328), (6240, 4144), (4768, 3168), (3840, 2552), (1920, 1280)]
-XPAN, TELE = [3512, 2304, 1760, 1416, 712], [(8128, 5400), (5328, 3536), (4080, 2712), (3280, 2184), (1648, 1096)]
+FIRST = (8128, 5400)      # the first size of 1.17x: such photos exist
+XPAN, TELE = [3512, 2304, 1760, 1416, 712], [(8112, 5392), (5328, 3536), (4080, 2712), (3280, 2184), (1648, 1096)]
 PLACES = {"Off": 0, "for 21:9": 5, "for 16:9": 3, "for 4:3": 1, "for 7:6": 8, "for 1:1": 4}     # and the camera's number of each ratio
 RATIOS = {1: (4, 3), 2: (3, 2), 3: (16, 9), 4: (1, 1), 5: (21, 9), 6: (7, 6), 7: (141, 100), 8: (161, 129)}
 SITES = [(0xC02DF1E8, 8), (0xC0427BBC, 8), (0xC02FC5A0, 8), (0xC02FC6F0, 8), (0xC02DF5E8, 8), (0xC02DF5F4, 4), (0xC02DF768, 8), (0xC02DF798, 8), (0xC02DF7C4, 4),
-         (0xC05E44D0, 8), (0xC05FE28C, 8), (0xC02FB9C8, 4), (0xC02FB9E4, 4), (0xC02FB9F8, 4)]
+         (0xC05E44D0, 8), (0xC05FE28C, 8), (0xC05DC068, 8), (0xC0436F4C, 8), (0xC02FB9C8, 4), (0xC02FB9E4, 4), (0xC02FB9F8, 4)]
 PAGES = {"LV_STILL_MEDIUM": 0xC1F4FF2C, "LV_STILL_LARGE": 0xC1F00670}; PAGE_BYTES = 848
 ROWS = [struct.unpack_from("<4I", MAIN, 0xC0B85048 - BASE + 16 * i) for i in range(35)]   # width, height, step, ratio
 # Variables as the camera's start fills them: place of histogram and waveform for both letter sizes
@@ -36,6 +39,13 @@ class Camera(Common):
         for a, place in CURVES.items(): self.put(a, *place)
         self.failed, self.returns = [], {}
         self.stub(0xC0011100, lambda *a: self.failed.append(a))          # the firmware's error check
+        self.told = []
+        if not hasattr(self, "woken"): self.stub(0xC0021B70, self.tell); self.stub(0xC0021B20, lambda *a: 0xC3075194); self.put(0xC3075194 + 0x5C, B + 0x1000)
+    def tell(self, all_, block, *_):
+        """The camera takes over all settings and sets up its live view."""
+        self.told.append((self.word(block + 0x594), *self.words(block + 0x1C, 2))); at = self.word(0xC3075194 + 0x5C)
+        if at: self.cpu.mem_write(at, bytes(self.cpu.mem_read(block, 0x5E4)))
+        return 1
     def claim(self, svc, a, n, stock):
         if a not in CURVES: return super().claim(svc, a, n, stock)
         assert n == 16 and self.words(stock, 4) == self.words(a, 4) == CURVES[a]
@@ -45,10 +55,18 @@ class Camera(Common):
         super().boot()
         while self.tasks: self.run_task()
         return self
+    def run_task(self):
+        """With lines around 1.17x the task goes on looking: here until its first pause. The next choice starts it anew."""
+        paused = []
+        self.stub(0xC03707F0, lambda ms, *_: None if ms == 300 else paused.append(1) or self.cpu.emu_stop())     # 300: between two setups of the live view
+        try: super().run_task()
+        except AssertionError:
+            if not paused: raise
+            self.put(self.state + 264, 0, 0)            # nothing to do, not running
     def view(self): return self.value("Crop View")
-    def show(self, name):
+    def show(self, name, wait=True):
         self.pick("Crop View", name)
-        while self.tasks: self.run_task()
+        while wait and self.tasks: self.run_task()
     def put_at(self, title, place):
         """Choose a place in the list, scrolled to as with the camera's arrow keys."""
         r = self.row(title); get = lambda: self.call(self.word(r + 12), self.word(r + 28))
@@ -129,11 +147,11 @@ def t_install():
     check_file("XPan Crop")
     check_sites([s for s in SITES if s[0] != 0xC05E4F30])     # lut/upstream_file_views.py replaces it in its own simulation only
     cam = Camera().boot()
-    check_menu(cam, ["XPan Crop", "1.17x Crop", "Crop View", "Low Histogram"]); assert stock_data(cam) and cam.view() == "Masked"
+    check_menu(cam, ["XPan Crop", "1.17x Crop", "Crop View", "Crop Zoom View", "Low Histogram"]); assert stock_data(cam) and cam.view() == "Masked"
     cam.use(True, True); assert not stock_data(cam)
     cam.use("for 16:9", True, "for 1:1"); assert not stock_data(cam)
     cam.use(False, False); assert stock_data(cam), "off is stock"
-    assert len(cam.journal) == 10 + 8 + 4 + 3 + 6 + 2 + 170
+    assert len(cam.journal) == 10 + 8 + 4 + 3 + 6 + 4 + 170
     # one ratio can't be both: the crop chosen last has it
     cam.use("for 4:3", False, "for 16:9"); cam.put_at("1.17x Crop", "for 4:3"); assert cam.value("XPan Crop") == "Off"
     cam.put_at("XPan Crop", "for 4:3"); assert cam.value("1.17x Crop") == "Off" and cam.ratio(1) == (65, 24) and cam.ratio(3) == (16, 9)
@@ -171,11 +189,12 @@ def t_follow():
         if kind == 6: continue
         for step in range(5):
             for film in (0, 1):
-                cam = Camera(files={CFG: saved}); cam.put(0xC3075194 + 0x5C, work); cam.put(work + 0x1C, *STOCK[step, kind]); cam.put(work + 0x44, film)
+                cam = Camera(files={CFG: saved}); cam.put(0xC3075194 + 0x5C, work); cam.put(work + 0x1C, *STOCK[step, kind]); cam.put(work + 0x44, film); cam.put(work + 0x594, 100, 100); cam.put(work + 0x5B8, 0, 0)
                 size = lambda: cam.words(work + 0x1C, 2)
                 Common.boot(cam); assert size() == STOCK[step, kind], "nothing before the settings are read"
                 while cam.tasks: cam.run_task()
                 want = {5: (FULL[step][0], XPAN[step]), 3: TELE[step]}.get(kind, STOCK[step, kind]); assert size() == (STOCK[step, kind] if film else want)
+                assert cam.told == ([] if film else [(110, *want), (100, *want)]), ("the live view is set up with the crop at once", kind, cam.told)
                 if film or step not in (0, 3): continue
                 cam.use("for 1:1", False, "for 21:9"); assert size() == {5: TELE[step], 4: (FULL[step][0], XPAN[step])}.get(kind, STOCK[step, kind])
                 cam.use(False); assert size() == STOCK[step, kind]
@@ -190,6 +209,7 @@ def t_recognize():
         for step, (w, h) in enumerate(FULL):
             assert cam.kind(w, XPAN[step]) == cam.coarse(w, XPAN[step]) == wide and cam.fullsize(w, XPAN[step]) == (w, h)
             assert cam.kind(*TELE[step]) == full and cam.coarse(*TELE[step]) == full and cam.fullsize(*TELE[step]) == (w, h)
+        assert cam.kind(*FIRST) == cam.coarse(*FIRST) == full and cam.fullsize(*FIRST) == FULL[0]
         for w, h, want in ((1620, 598, wide), (1620, 694, 5), (1620, 1080, 2), (1620, 910, 3), (640, 480, 1), (1000, 300, 9), (300, 1000, 9)):
             assert cam.kind(w, h) == want and (want == 9 or (w, h) == (1620, 598) or plain.kind(w, h) == want), (w, h)
     assert not cam.failed
@@ -205,11 +225,11 @@ def t_develop():
             if min(raw[0] - 2 * zoom[0], raw[1] - 2 * zoom[1]) < 600: continue
             for w, h in TELE:
                 a, b, x, y = cam.region(w, h, raw, zoom); W, H, X, Y = plain.region(w, h, raw, zoom)
-                assert abs(W / a - 9520 / 8128) < .004 and abs(H / b - 9520 / 8128) < .004 and 1.165 < (W * W + H * H) ** .5 / (a * a + b * b) ** .5 < 1.177, "so is the diagonal"
+                assert abs(W / a - 9520 / 8112) < .004 and abs(H / b - 9520 / 8112) < .004 and 1.167 < (W * W + H * H) ** .5 / (a * a + b * b) ** .5 < 1.179, "so is the diagonal"
                 assert abs(2 * (x - X) - (W - a)) <= 2 and abs(2 * (y - Y) - (H - b)) <= 2 and not (x - X | y - Y | a | b) & 1, "centred"
                 assert abs(a / b / (w / h) - 1) < .003, "not stretched"
                 if zoom == (0, 0) and a >= w: shown.add((raw, a, b, w, h))
-    assert cam.region(8128, 5400)[:2] == (8128, 5400) and cam.region(5328, 3536, (6240, 4144))[:2] == (5328, 3536)
+    assert cam.region(8112, 5392)[:2] == (8112, 5392) and cam.region(5328, 3536, (6240, 4144))[:2] == (5318, 3530)
     for line in sorted(shown, reverse=True): print("   sensor %s: %d x %d gives %d x %d" % line)
     for w, h, *_ in ROWS + [(w, h, 0, 0) for (w, _), h in zip(FULL, XPAN)]: assert cam.region(w, h) == plain.region(w, h)
     assert not cam.failed
@@ -240,7 +260,7 @@ def t_frames():
                 assert abs(shown / want - 1) < .012, (screen, kind, shown); assert free > 0
             for kind in (0, 2, 9): assert cam.frame(kind, screen) == plain.frame(kind, screen) == {}
             if place == "Off": continue
-            # 1.17x: black on all four sides, or four white lines around the photo
+            # 1.17x: black on all four sides; its lines are in t_lines
             kind = PLACES[place]; cam.use(False, False, place); assert plain.coarse(*TELE[0]) == 2; masked = cam.frame(cam.chosen(0, kind), screen); assert set(cam.colours.values()) == {5}
             seen = [[1] * W for _ in range(H)]
             for x, y, w, h in masked.values():
@@ -248,11 +268,63 @@ def t_frames():
                 for row in seen[y:y + h]: assert sum(row[x:x + w]) == w; row[x:x + w] = [0] * w
             rows = [y for y in range(H) if any(seen[y])]; x, w = seen[rows[0]].index(1), sum(seen[rows[0]]); y, h = rows[0], len(rows)
             assert sum(map(sum, seen)) == w * h and abs(W - w - 2 * x) <= 1 and abs(H - h - 2 * y) <= 1 and abs(W / w - 1.17) < .005 and abs(H / h - 1.17) < .005 and not (x | w | y | h) & 1
-            cam.use(False, True, place); lines = cam.frame(kind, screen); assert set(cam.colours.values()) == {6}
-            assert sorted(lines.values()) == sorted([(x - 2, y - 2, w + 4, 2), (x - 2, y + h, w + 4, 2), (x - 2, y, 2, h), (x + w, y, 2, h)])
+            # With lines the camera's own four go away: nothing but the corner pixel an empty one leaves
+            cam.put_at("1.17x Crop", place); cam.show("Lines", False); lines = cam.frame(kind, screen); assert set(lines.values()) == {(0, 0, 0, 0)} and len(lines) == 4
             assert cam.frame(5 if kind != 5 else 3, screen)["line1"][0] == 0 and cam.colours == two, "the others have their own colours back"
             if place == "for 1:1": print("  ", screen, "1.17x:", (x, y, w, h))
     cam.use(False); assert stock_data(cam)
+
+
+class Lines(Camera, screen.FocusCamera):
+    """The same with a screen: live view page, icons, three buffers that take turns."""
+    boot = Common.boot
+    def set(self, xpan, tele, lines):
+        for title, v in (("XPan Crop", xpan), ("1.17x Crop", tele)):
+            r = self.row(title); w = self.word(r + 20) + 12; self.put(w, 0); self.lines(title); self.put(w, max(0, min(list(PLACES).index(v) - 1, 3))); self.put(w + 8, 1)
+            now, _ = self.lines(title); assert self.call(self.word(r + 16), self.word(r + 28), now.index(v)) == 0; self.put(w + 8, 0)
+        self.pick("Crop View", "Lines" if lines else "Masked")
+    def ratio_now(self, kind, size=None):
+        self.put(screen.SETTINGS_BLOCK + 0x3C, kind)
+        if not size:
+            size = TELE[0] if kind == PLACES[self.value("1.17x Crop")] else (9520, XPAN[0]) if kind == PLACES[self.value("XPan Crop")] else STOCK[0, kind]
+        self.put(screen.SETTINGS_BLOCK + 0x1C, *size)
+    def percent(self, v): self.put(screen.SETTINGS_BLOCK + 0x594, v, 100); self.put(screen.SETTINGS_BLOCK + 0x5B8, 100, 100)
+    def turns(self, n):
+        for _ in range(n):
+            before = self.redraws
+            if not self.step(): break
+            if self.redraws != before: self.draw()
+        return self.last
+
+
+def t_lines():
+    """White between black on all four sides, in every place of the crop, over live view only; the camera's icons stay."""
+    W, H = screen.W, screen.H; black, white = 0xF003, 0xFFFB
+    cam = Lines().boot(); cam.set_icon(); icon = cam.last; cam.ratio_now(3); assert cam.turns(20) == icon and not cam.context, "nothing to draw: the task has ended"
+    for place, at in [("for 16:9", (0, 0, W, H)), ("for 1:1", (0, 0, W, H)), ("for 21:9", (56, 40, 912, 608))]:
+        kind = PLACES[place]; cam.screen(at=at); cam.set("Off", place, True); cam.ratio_now(kind); shot = cam.turns(12)
+        left, top, w, h = at; row = shot[(top + h // 2) * W:(top + h // 2 + 1) * W]; line = shot[left + w // 3::W]
+        ink = lambda v: [(i, "bw"[c == white]) for i, c in enumerate(v) if c in (black, white)]
+        for v, start, size in ((row, left, w), (line, top, h)):
+            found = ink(v); (a, _), (_, _), (b, _), (c, _), (_, _), (d, _) = found
+            assert "".join(k for _, k in found) == "bwbbwb" and b == a + 2 and d == c + 2, found
+            inner = c - b - 1; assert abs(size / inner - 9520 / 8112) < .006 and abs((b + 1 - start) - (start + size - c)) <= 1, (at, inner)
+        assert all(v in (0, black, white) or v == i for v, i in zip(shot, icon)) and all(s == i for s, i in zip(shot, icon) if i), "icons stay"
+        if place == "for 16:9":
+            count = sum(v in (black, white) for v in shot); before = cam.redraws; cam.turns(50); assert 5 <= cam.redraws - before <= 12, "once a second"
+            assert sum(v in (black, white) for v in cam.last) == count
+            for back in (1, 2, 3): assert cam.shot(back) == shot, "every buffer has them"
+            # an icon that comes later lies on top, and leaves no hole
+            for gone in ("menu", "zoom", "ratio", "masked"):
+                if gone == "menu": cam.page_name("MENU_SHOOT")
+                elif gone == "zoom": cam.zoom(512, 341)
+                elif gone == "ratio": cam.ratio_now(2)
+                else: cam.set("Off", place, False)
+                assert cam.turns(8) == icon, gone
+                cam.page_name("LV_STILL_LARGE"); cam.zoom(); cam.ratio_now(kind); cam.set("Off", place, True); assert cam.turns(12) == shot, gone
+            cam.screen(at=(56, 40, 912, 608)); assert cam.turns(12) not in (icon, shot); cam.screen(); assert cam.turns(12) == shot, "follows the picture"
+        cam.set("Off", "Off", True); assert cam.turns(10) == icon and not cam.context and not cam.tasks, "the task has ended"
+        assert cam.word(screen.LAYERS + 0x48 + 8) == 1, "the place on the layer is free again"
 
 
 def colour(cam, kind, opaque):
@@ -426,6 +498,52 @@ def t_pictures():
     cam.use(False); assert stock_data(cam)
 
 
+def t_numbers():
+    """Playback shows every width and height a crop can have; the names of all other pictures stay as they are."""
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R11, UC_ARM_REG_SP
+    cam = Camera().boot(); sp = SCRATCH + 0x7000; text = SCRATCH + 0x9000
+    def named(name):
+        """The name c05dc068 goes on with."""
+        cam.cpu.mem_write(text, name.encode() + b"\0"); cam.cpu.reg_write(UC_ARM_REG_SP, sp); cam.cpu.reg_write(UC_ARM_REG_R0, 0x1234); cam.cpu.reg_write(UC_ARM_REG_R1, text)
+        cam.cpu.emu_start(0xC05DC068 | 1, 0xC05DC070, count=20000)
+        assert cam.cpu.reg_read(UC_ARM_REG_R0) == 0x1234 and cam.cpu.reg_read(UC_ARM_REG_SP) == sp - 36
+        return cam.text(cam.cpu.reg_read(UC_ARM_REG_R11))
+    def asked(at):
+        cam.cpu.mem_write(sp, bytes(0x200)); cam.put(sp + 0xF0, struct.unpack_from("<I", MAIN, at - BASE + 4)[0] + 32, at); cam.cpu.reg_write(UC_ARM_REG_SP, sp)
+        cam.cpu.emu_start(0xC05FE282 | 1, 0xC05FE298, count=3000000)
+        now = cam.cpu.reg_read(UC_ARM_REG_R11); assert cam.word(sp + 0x44) == cam.cpu.reg_read(UC_ARM_REG_R0) == cam.word(now + 4) + 32
+        return now
+    known = {int(m) for m in re.findall(rb"font_S_imageSize_(\d+)\0", MAIN)}; assert len(known) == 71
+    ours = {*XPAN, *(n for size in TELE for n in size), *FIRST} - known; assert len(ours) == 14, ours
+    first = 0xC13C0D3C; files, at = {}, first                  # the files lie in the order of the numbers as text
+    for n in sorted(known, key=str): assert MAIN[at - BASE:at - BASE + 2] == b"XC"; files[n] = at; at = (at + struct.unpack_from("<I", MAIN, at - BASE + 4)[0] + 35) & ~3
+    for n in known: assert named(f"font_S_imageSize_{n}") == f"font_S_imageSize_{n}"
+    for name in ("font_S_imageSize_", "font_S_imageSize_81280", "font_S_imageSize_8129", "font_S_imageSize_0", "font_S_kigou_01", "xpan", ""): assert named(name) == name
+    looks, slots = {}, set()
+    for n in sorted(ours):
+        slot = int(named(f"font_S_imageSize_{n}")[17:]); assert slot in known and slot not in slots; slots.add(slot)
+        now = asked(files[slot]); assert now != files[slot]
+        w, h, pixels = unpack(bytes(cam.cpu.mem_read(now, cam.word(now + 4) + 32))); assert h == 38 and 50 <= w <= 92, (n, w, h)
+        looks[n] = (w, h, struct.unpack(f"<{w * h}H", pixels))
+    assert not slots & {n for row in ROWS for n in row[:2]}, "a size of this camera keeps its picture"
+    for n in known - slots: assert asked(files[n]) == files[n]
+    # each digit looks as in the camera's own numbers
+    def glyphs(w, h, px):
+        on = [any(px[x + w * y] & 15 > 7 for y in range(h)) for x in range(w)] + [False]; out, begin = [], None
+        for x, v in enumerate(on):
+            if v and begin is None: begin = x
+            if not v and begin is not None: out.append(tuple(px[i + w * y] & 15 for y in range(h) for i in range(begin, x))); begin = None
+        return out
+    own = {}
+    for n in known:
+        parts = glyphs(*(lambda f: (f[0], f[1], struct.unpack(f"<{f[0] * f[1]}H", f[2])))(unpack(MAIN[files[n] - BASE:files[n] - BASE + 4096])))
+        if len(parts) == len(str(n)):
+            for d, g in zip(str(n), parts): own.setdefault(d, set()).add(g)
+    for n, look in looks.items():
+        parts = glyphs(*look); assert len(parts) == len(str(n)) and all(g in own[d] for d, g in zip(str(n), parts)), n
+    if "SHOW" in os.environ: Path(os.environ["SHOW"]).write_text(repr(looks))
+
+
 def t_names():
     """The ratio is called XPan or 1.17x in every language while it is that, and nothing else is renamed."""
     entry = lambda text, name: re.findall(rb"\x08\x00{3}\r\x00{3}(\d{4})\x00" + name + rb"\x00", bytes(text))
@@ -440,6 +558,99 @@ def t_names():
             assert sorted(entry(image, re.escape(now))) == sorted(ids * 17)
         assert (b"XPan" in {n for n in (b"XPan",) if entry(image, n)}) == (xpan != "Off") and bool(entry(image, rb"1\.17x")) == (tele != "Off")
     cam.use(False); assert stock_data(cam)
+
+
+STEPS = [100, 105, 111, 117, 124, 130, 137, 145, 153, 160, 167, 175, 183, 191, 200, 211, 223, 235, 248, 261, 274, 288, 302, 318, 334, 351, 368, 387, 407, 427, 449, 472, 496]
+
+
+def t_plan():
+    """What the sensor reads, by the camera's own choice from its list (c0437358), for every view and zoom step."""
+    class Plan(Camera):
+        def ready(self):
+            self.cpu.mem_write(0xC2F06A00, Path(sys.argv[3]).read_bytes()); self.block, zero, self.heap = SCRATCH + 0x20000, SCRATCH + 0x29000, SCRATCH + 0x30000
+            for f, v in ((0xC00178D8, zero), (0xC0017AC8, zero), (0xC02E8170, zero), (0xC02E8978, 0), (0xC02E89B8, 0), (0xC02E8A98, 0), (0xC0021B20, zero), (0xC0021B60, self.block)): self.stub(f, lambda *a, v=v: v)
+            for f in (0xC0439960, 0xC0439EE0, 0xC022BFC8): self.stub(f, lambda *a: 0)
+            def pool(n, *a): self.heap += n + 15 & ~15; self.cpu.mem_write(self.heap - (n + 15 & ~15), bytes(n)); return self.heap - (n + 15 & ~15)
+            self.stub(0xC0439E68, pool); self.got = []
+            def take(cpu, *a): self.got.append(cpu.reg_read(UC_ARM_REG_R1)); cpu.emu_stop()
+            self.cpu.hook_add(UC_HOOK_CODE, take, None, 0xC04364D0, 0xC04364D0)
+            return self
+        def number(self, view, percent, size=(9520, 6328), bits=0):
+            self.cpu.mem_write(self.block, bytes(0x600)); self.put(self.block + 0x594, percent, 100); self.put(self.block + 0x1C, *size); self.put(self.block + 0x24, bits); self.put(self.block + 0x3C, 2); self.got.clear()
+            try: self.call(0xC0437358, SCRATCH + 0x28000, view, self.block, 3)
+            except (AssertionError, UcError): pass      # the number is chosen: the rest is not needed
+            return self.got[0]
+    assert len(STEPS) == 33 and STEPS[0] == 100 and STEPS[3] == 117
+    plain = Plan().boot().ready(); stock = {(v, p): plain.number(v, p) for v in range(5) for p in STEPS}
+    assert len({stock[0, p] for p in STEPS}) == 33 and len({stock[3, p] for p in STEPS}) == 33, "one for each step"
+    cam = Plan().boot().ready()
+    assert all(cam.number(v, p) == n for (v, p), n in stock.items())
+    cam.choose("Crop Zoom View", 1)
+    for (v, p), n in stock.items(): assert cam.number(v, p) == (stock[0, 100] if v == 0 else n), (v, p)
+    cam.choose("Crop Zoom View", 0)
+    assert all(cam.number(v, p) == n for (v, p), n in stock.items())
+    # A size the camera does not know is always read in 14 bits; 1.17x is read as the whole picture, so as the setting for the bits says.
+    bare = Plan().ready()
+    known = {(v, p, s, b): bare.number(v, p, s, b) for v in range(5) for p in (100, 117, 153, 200) for s in FULL for b in (0, 1)}
+    assert known[3, 100, FULL[0], 0] != known[3, 100, FULL[0], 1] == bare.number(3, 100, FIRST, 0) == bare.number(3, 100, TELE[0], 0) == bare.number(3, 100, TELE[1], 0), "the fault"
+    for (v, p, s, b), n in known.items(): assert cam.number(v, p, s, b) == n and cam.number(v, p, TELE[FULL.index(s)], b) == known[v, p, FULL[0], b], (v, p, s, b)
+
+
+def t_noise():
+    """From ISO 3200 on the camera takes noise away in one, two or three parts beside each other: where it cuts (c013c050), for 5 steps."""
+    cam = Camera(); steps = [struct.unpack_from("<IB", MAIN, 0xC0B6F044 - BASE + 0xCC * i) for i in range(8)]
+    assert steps == [(100, 0), (1600, 0), (3200, 5), (6400, 5), (12800, 5), (25600, 5), (51200, 5), (102400, 5)]
+    def part(w): return cam.call(0xC013C050 | 1, w, 5) if w > 4096 else w
+    for w in {n for size in FULL + TELE + [r[:2] for r in ROWS] + list(zip((f[0] for f in FULL), XPAN)) for n in size[:1]}: assert part(w) <= 4096, (w, part(w))
+    assert part(8112) == 4084 and part(FIRST[0]) == 4116, "the first size did not fit"
+
+
+def t_zoom():
+    """The photo's part of a live view without zoom: lines or black, for every step and ratio, and the word to the camera."""
+    W, H = screen.W, screen.H; black, white = 0xF003, 0xFFFB
+    cam = Lines().boot(); cam.set_icon(); icon = cam.last; cam.percent(153); cam.ratio_now(2)
+    def framed(on): cam.choose("Crop Zoom View", on)
+    def drain(n=12): return cam.turns(n)
+    assert drain(20) == icon and not cam.context, "zoomed as ever: nothing to draw"
+    cam.woken.clear(); framed(1); shot = drain(); zooms = [w[0x594 // 4] for w in cam.woken]
+    assert zooms == [100, 153] and all(w[0x1C // 4:0x24 // 4] == (9520, 6328) for w in cam.woken), "there and back"
+    def inside(shot, lines):
+        if lines:
+            row, col = shot[H // 2 * W:(H // 2 + 1) * W], shot[W // 2::W]; out = []
+            for v in (row, col):
+                found = [i for i, c in enumerate(v) if c in (black, white)]; assert "".join("bw"[v[i] == white] for i in found) == "bwbbwb", found
+                out.append((found[2] + 1, found[3]))
+            return out
+        clear = [i for i, c in enumerate(shot) if c != black and not icon[i]]
+        ys, xs = [i // W for i in clear], [i % W for i in clear]; box = [(min(xs), max(xs) + 1), (min(ys), max(ys) + 1)]
+        holes = sum(1 for i in range(W * H) if icon[i] and box[0][0] <= i % W < box[0][1] and box[1][0] <= i // W < box[1][1])
+        assert len(clear) + holes == (box[0][1] - box[0][0]) * (box[1][1] - box[1][0]), "one clear rectangle, black around it"
+        return box
+    for place, kind, size in (("Off", 2, (9520, 6328)), ("Off", 3, STOCK[0, 3]), ("Off", 4, STOCK[0, 4]), ("Off", 5, STOCK[0, 5]), ("for 16:9", 3, TELE[0]), ("Off", 2, (4768, 3168))):
+        for lines in (True, False):
+            cam.set("Off", place, lines); framed(1)
+            for percent in (105, 117, 153, 200, 496):
+                cam.percent(percent); cam.ratio_now(kind, size); shot = drain(); (x0, x1), (y0, y1) = inside(shot, lines)
+                shape = size[0] / size[1]; small = 8112 / 9520 if place != "Off" else 1
+                w, h = (min(1, shape / (9520 / 6328)) * small * 100 / percent * W, min(1, 9520 / 6328 / shape) * small * 100 / percent * H)
+                assert abs(x1 - x0 - w) <= 2.5 and abs(y1 - y0 - h) <= 2.5 and abs(x0 + x1 - W) <= 1 and abs(y0 + y1 - H) <= 1, (place, kind, lines, percent, (x0, x1, w), (y0, y1, h))
+                assert all(s == i for s, i in zip(shot, icon) if i), "icons stay"
+    # At 100 %, in a film mode, in a menu or enlarged there is nothing
+    cam.set("Off", "Off", False); framed(1); cam.ratio_now(2); cam.percent(153); assert drain() != icon
+    cam.percent(100); assert drain() == icon; cam.percent(153); assert drain() != icon
+    cam.put(screen.SETTINGS_BLOCK + 0x44, 1); assert drain() == icon; cam.put(screen.SETTINGS_BLOCK + 0x44, 0); assert drain() != icon
+    cam.page_name("MENU_SHOOT"); assert drain() == icon; cam.page_name("LV_STILL_LARGE"); assert drain() != icon
+    cam.set("Off", "Off", True); assert drain() not in (icon, None); framed(0); assert drain(20) == icon and not cam.context, "the task has ended"
+
+
+def t_zoom_lines():
+    """With lines the camera's own two make room, for they say more than the photo gets; it has them back without the zoom."""
+    plain, cam = Camera(), Camera().boot(); cam.show("Lines"); two = plain.frame(3)
+    def frame(percent, film=0): cam.put(B + 0x594, percent, 100); cam.put(B + 0x44, film); return cam.frame(3)
+    assert frame(153)["line1"] == two["line1"]
+    cam.choose("Crop Zoom View", 1)
+    assert set(frame(153).values()) == {(0, 0, 0, 0)} and frame(100)["line1"] == two["line1"] and frame(153, 1)["line1"] == two["line1"]
+    cam.show("Masked", False); assert frame(153) == two, "black bars may stay: the zoom's go further"
 
 
 def t_card():
@@ -470,5 +681,5 @@ def t_conflict():
         assert cam.frame(5) == Camera().frame(5)
 
 
-for part in sys.argv[4:] or ["install", "sizes", "follow", "recognize", "develop", "frames", "colours", "histogram", "names", "pictures", "card", "conflict"]:
+for part in sys.argv[4:] or ["install", "sizes", "follow", "recognize", "develop", "frames", "lines", "colours", "histogram", "names", "pictures", "numbers", "plan", "noise", "zoom", "zoom_lines", "card", "conflict"]:
     globals()["t_" + part](); print("ok", part)

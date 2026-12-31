@@ -1,5 +1,6 @@
 #define FEATURE_ID "CROP"
 #define FEATURE_NAME "XPan Crop"
+.equ TASK_STACK, 16384          /* it tells the camera of new settings, and that calls whoever listens */
 #include "standalone.S"
 
 .Llines: .word 0
@@ -133,3 +134,43 @@ fpl_picture_hook:
     ldr pc, 3f
 2:  .word 0xc05fe295
 3:  .word 0xc05fe30f
+
+/* c05dc068 finds a picture by its name (r1). */
+.global fpl_number_hook
+.type fpl_number_hook, %function
+fpl_number_hook:
+    push {r0, r2, r3, lr}
+    mov r0, r1
+    bl fpl_number
+    mov r1, r0
+    pop {r0, r2, r3, lr}
+    push {r4-r8, r10, r11, lr}
+    sub sp, sp, #4
+    mov r11, r1
+    ldr pc, 2f
+2:  .word 0xc05dc071
+
+/* c0436f4c copies the crop zoom, a ratio, for the choice of what the sensor reads: view (r7;
+ * 0 live view for photos, 1 and 2 film, 3 on photos), settings (r5). With the frame view on,
+ * live view is read as without zoom, and only that. What is wanted (r4) has the photo's size. */
+.Lwhole: .word 0
+.global fpl_whole_view          /* void fpl_whole_view(uint32_t on) */
+.type fpl_whole_view, %function
+fpl_whole_view:
+    str r0, .Lwhole
+    bx lr
+.global fpl_plan_hook
+.type fpl_plan_hook, %function
+fpl_plan_hook:
+    mov r0, r4
+    bl fpl_plan_size
+    ldr r12, [r5, #0x594]
+    ldr r6, [r5, #0x598]
+    cmp r7, #0
+    bne 1f
+    ldr lr, .Lwhole
+    cmp lr, #0
+    movne r12, #100
+    movne r6, #100
+1:  ldr pc, 2f
+2:  .word 0xc0436f54
