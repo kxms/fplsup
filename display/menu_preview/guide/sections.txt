@@ -1,0 +1,163 @@
+@start stable-#/home-1
+安装与菜单|Installation and menus
+MENU → SYSTEM → fpSup
+fpSup 菜单随安装的功能变化。屏幕翻转等显示工具见第 7 页。|The fpSup menu lists installed features. For Screen Flip and other display tools, see page 7.
++在卡包组合器选择功能，下载并解压。裁切和测试功能所需的 LUT 菜单会自动加入。|Select features in the card composer, download the package and unzip it. Crop and test features include the required LUT menu.
++关机并备份 SD 卡。更新时先移走 fpSup 文件夹中的旧功能 BIN 和改名副本，保留 LUT、LUTDATA 和个人设置。|Turn off the camera and back up the card. When updating, remove old feature BINs and renamed copies from fpSup. Keep LUT, LUTDATA and your settings.
++将 SD 文件夹内的内容复制到卡根目录。装卡开机，按 MENU，在 SYSTEM 向右翻到 fpSup。|Copy the contents of SD to the card root. Insert the card, turn on the camera and press MENU. Page right through SYSTEM to fpSup.
+=↑ ↓ / ← →|上下选择项目。在页码栏左右翻页。|Move up or down to select an item. Move left or right on the tab bar to change pages.
+=OK / MENU|按 OK 确认，按 MENU 返回。|Press OK to confirm or MENU to go back.
+!测试功能需在下载时勾选。要移除某项，等写卡结束后关机，将对应的 BIN 移出 fpSup，再开机。|Select test features when downloading. To remove one, wait for card writes to finish, power off, move its BIN out of fpSup and restart.
+
+@crop pages-#/crop-set
+XPan 与 1.17× 裁切|XPan and 1.17× crop
+MENU → SYSTEM → fpSup → Crop
+用 XPan 宽幅或 1.17× 中央裁切替换原厂纵横比。|Replace a built-in aspect ratio with an XPan panorama or a 1.17× center crop.
++为两种裁切分配不同的比例，例如 XPan 选 for 21:9，1.17x 选 for 16:9。若选同一比例，后设的生效。|Assign different ratios, such as for 21:9 for XPan and for 16:9 for 1.17x. If both use the same ratio, the last assignment wins.
++在 STILL → MENU → SHOOT 2 → 纵横比或 QS 中选用 XPan 或 1.17x。|Select XPan or 1.17x in STILL → MENU → SHOOT 2 → Aspect Ratio or via QS.
+=XPan Crop|65:24 宽幅，全尺寸为 9520 × 3512。|65:24 panorama. Full size is 9520 × 3512.
+=1.17x Crop|全尺寸为 8128 × 5400。24 mm 镜头可获得约 28 mm 的视角。|Full size is 8128 × 5400. A 24 mm lens frames like a 28 mm lens.
+=Crop View|Masked 遮黑框外区域，Lines 显示框线并保留框外取景。|Masked hides the area outside the frame. Lines keeps it visible.
+=Low Histogram|使用 21:9 或 XPan 时，将直方图和波形移至画面下方。|Moves the histogram and waveform below the image in 21:9 or XPan.
+!等写卡完成后再更改设置。选 Off 恢复原比例。|Wait for card writes to finish before changing settings. Select Off to restore the original ratio.
+
+@hdr stock/MainB2-still-# pages-#/hdr
+Ultra HDR 照片|Ultra HDR photos
+STILL → MENU → SHOOT 2 → 图像设定 → 图像质素|STILL → MENU → SHOOT 2 → Image Settings → Image Quality
+同一张 JPEG 在兼容的 HDR 查看器中显示更明亮的高光，在普通查看器中显示 SDR 画面。|One JPEG shows brighter highlights in compatible HDR viewers and an SDR image in other viewers.
++在图像质素或 QS 选 HDR，只保存 JPEG。选 DNG+H 可同时保存 DNG。|In Image Quality or QS, select HDR for JPEG only or DNG+H to save a DNG as well.
++在 MENU → SYSTEM → fpSup → HDR 调节效果和画质。|Adjust the effect and quality in MENU → SYSTEM → fpSup → HDR.
+=HDR Strength|Mild、Bright、Strong 逐级增强。|Mild, Bright and Strong increase the HDR effect.
+=HDR JPEG Quality|Fine、Normal、Basic 三档 JPEG 画质。|Choose Fine, Normal or Basic JPEG quality.
+!切回普通 JPEG 可关闭 Ultra HDR。|Switch to standard JPEG to turn off Ultra HDR.
+
+@zoom pages-#/hybrid-on
+混合变焦|Hybrid zoom
+MENU → SYSTEM → fpSup → Hybrid Zoom (Photo)
+转动镜头变焦环可连续改变裁切倍率，取景与 JPEG 视角一致。|Turn the zoom ring to vary the crop. Live view and JPEG framing match.
++使用能报告焦距的变焦镜头。选择 STILL、3:2 和 9.5K 或 6.2K。|Use a zoom lens that reports focal length. Select STILL, 3:2 and either 9.5K or 6.2K.
++将 SHOOT 2 → 裁切变焦设定调回 1.00×，再将 Hybrid Zoom 设为 On。|Set SHOOT 2 → Crop Zoom Settings to 1.00×, then turn on Hybrid Zoom.
+=Maximum Zoom|最大裁切倍率为 2× 或 3×。|Limits the crop to 2× or 3×.
+=Effect at Wide Angle|Off 从变焦范围的后半段开始裁切，On 从广角端开始。|Off starts cropping halfway through the zoom range. On starts at the wide end.
+=Focal Length Display|On 显示裁切后的等效焦距，Off 显示镜头焦距。|On shows the effective focal length. Off shows the optical focal length.
+!触屏对焦后若视角复原，半按快门可恢复裁切。|If touch focus resets the view, half-press the shutter to restore the crop.
+
+@lut pages-#/home-2
+LUT 调色|LUTs
+MENU → SYSTEM → fpSup → LUT manager
+将 .cube 文件导入相机，按 COLOR 选用。|Import .cube files for use in the COLOR menu.
++将 .cube 文件直接放入卡上的 fpSup/LUT/ 文件夹。|Place .cube files directly in fpSup/LUT/ on the card.
++进入 LUT manager，选中文件，按 OK 选择开启，等待转换完成。|In LUT manager, select a file, press OK and choose On. Wait for conversion to finish.
++按 COLOR，在 OFF 后面选择该 LUT。|Press COLOR and select the LUT listed after OFF.
+=TONE|新版 LUT 支持调节影调。|Adjust tone with the adjustable LUT package.
+=COLOR|新版可在详情页调节对比度、锐度和饱和度。每个 LUT 独立保存。|The adjustable version saves contrast, sharpness and saturation per LUT in COLOR details.
+!更新时保留 fpSup/LUT/ 原文件和 fpSup/LUTDATA/ 转换缓存。|Keep the originals in fpSup/LUT/ and the cache in fpSup/LUTDATA/ when updating.
+
+@tools stock/MainY2-still-# stock/Y2_5-still-# stock/Y2_5_1-still-# tools-#
+进入 TOOLS|Opening TOOLS
+STILL → MENU → SYSTEM 2 → 显示模式设置 → 自定义 1 → TOOLS|STILL → MENU → SYSTEM 2 → Mode Settings → Custom 1 → TOOLS
+以自定义 1 开启 180° 翻转为例。需安装 Screen Flip。|This example rotates Custom 1 by 180°. It requires Screen Flip.
+>打开显示模式设置|Open Mode Settings
++从取景画面按 MENU。进入扳手图标 SYSTEM 第 2 页，选第 4 行「显示模式设置」，按右键。|Press MENU in live view. Go to SYSTEM (wrench), page 2. Select Mode Settings on row 4 and press right.
+>开启自定义 1|Enable Custom 1
++将「自定义 1」设为「开启」。在「开启」上按右方向键进入详细设置。|Set Custom 1 to On. With On selected, press right to open its settings.
+>切换到 TOOLS|Select TOOLS
++移到顶部标签栏，从 INFO 向右经过 GUIDE LINES，选 TOOLS。|On the top bar, move right from INFO past GUIDE LINES to TOOLS.
+>设置翻转角度|Set the rotation
++向下选 Screen Flip，选 180 并按 OK。按 MENU 逐级返回取景。|Move down to Screen Flip, choose 180 and press OK. Press MENU to return to live view.
+!按机背显示模式键切换到自定义 1。|Press the display mode button to cycle to Custom 1.
+
+@display tools-#
+显示工具|Display tools
+MENU → SYSTEM 2 → 显示模式设置 → 自定义 1–4 → 开启 → 右键 → TOOLS|MENU → SYSTEM 2 → Mode Settings → Custom 1–4 → On → Right → TOOLS
+每个显示模式可独立设置取景效果。进入步骤见第 7 页。|Each display mode has its own settings. See page 7 for the steps.
++在 TOOLS 中设置所需项目，返回取景后按显示模式键切换。|Set the options under TOOLS. In live view, press the display mode button to switch views.
+=Desqueeze|按镜头选择 1.33×、1.6× 或 2×。仅还原取景比例，文件保留原始挤压。|Choose 1.33×, 1.6× or 2× to match the lens. Recordings retain the squeeze.
+=Screen Flip|180 旋转半圈，Mirror 水平镜像，180+Mirror 同时应用两者。|180 rotates the screen half a turn. Mirror flips it horizontally. 180+Mirror combines both.
+=Tap to Zoom|开启后，单指轻点屏幕即可放大取景。|Tap live view with one finger to magnify it.
+!只显示已安装的工具。选 Off 可关闭当前模式下的对应功能。|Only installed tools appear. Off disables a tool for the current mode.
+
+@options
+启动与长曝光|Startup and long exposures
+卡包组合器 → 启动方式 / 照片功能|Card composer → Startup / Photo features
+下载时可同时选择两种启动方式。长曝光随照片卡包启用。|Both startup options can be enabled together. Photo packages include long exposures.
++使用长曝光时，切到 STILL，在 M 挡选择快门时间，或使用 B 门。|For long exposures, select STILL. Set the shutter speed in M or use Bulb.
+=Fast Start|正常关机后保存缓存，加快断电后的冷启动。|A normal shutdown saves a cache for faster starts after power loss.
+=Instant Start|关机后保留电池，可加快下次开机。|Leave the battery installed for a faster restart.
+!长曝光为实验功能。M 挡和 B 门最高可设 500 秒，实际曝光时长尚未确认。回退版本前请调回 30 秒以内。|M and Bulb allow up to 500 seconds experimentally. Actual duration is unconfirmed. Set 30 seconds or less before reverting.
+
+@af pages-#/af-c
+AF-C 连续追焦|AF-C tracking
+MENU → SYSTEM → fpSup → AF-C
+控制连续对焦切换主体前的等待时间。|Control how long AF-C waits before switching subjects.
++选择 AF-C，将 AF-C Tuning 设为 On。|Select AF-C and turn on AF-C Tuning.
++在 AF-C Mode 选择追焦模式，半按快门开始追焦。|Choose an AF-C Mode and half-press the shutter to track.
+=Balanced|均衡，约 0.5 秒。|General use, about 0.5 s.
+=Stable|约 1.5 秒，适合主体短暂被遮挡的场景。|About 1.5 s. Holds focus through brief obstructions.
+=Tracking|约 0.2 秒，适合快速切换主体。|About 0.2 s for quick subject changes.
+=AF Face/Eye Hold|延长人脸与眼部跟踪的保持时间。|Holds face and eye tracking longer.
+=Eye Crosshair|在照片取景中用十字标出眼睛。|Marks the detected eye with a crosshair in stills.
+!AF-C Tuning 设为 Off 可恢复原厂设置。AF-S 不受影响。|Turn off AF-C Tuning to restore the original settings. AF-S is unaffected.
+
+@double pages-#/double-exposure
+双重曝光|Double exposure
+MENU → SYSTEM → fpSup → Double Exposure
+将两次曝光合成一张 JPEG，保留两张原始 DNG。|Blend two exposures into one JPEG and keep both original DNGs.
++图像质素选原厂 DNG+JPEG。开启 Double Exposure，选好 Exposure Blend 后拍第一张。|Select standard DNG+JPEG. Turn on Double Exposure, choose Exposure Blend and take the first shot.
++Next Photo 显示 2nd of 2 后，在 10 分钟内拍第二张。期间不要回放或更改横竖方向、尺寸和比例。|When Next Photo shows 2nd of 2, shoot again within 10 minutes. Avoid playback and keep orientation, size and aspect ratio unchanged.
+=Average|两张各占一半。|Weights both shots equally.
+=Add|叠加亮度，建议每张少曝光 1 挡。|Adds brightness. Reduce each exposure by one stop.
+=Lighten|逐点保留较亮的部分。|Keeps the brighter value at each point.
+=Next Photo|选 Start Over 重新开始。重启相机后自动关闭双重曝光。|Choose Start Over to begin again. Restarting turns off Double Exposure.
+!第一张 JPEG 正常保存，第二张为合成图。需要单独的第二张照片时，从第二张 DNG 显影。|The first JPEG is unchanged. The second is the blend. Develop the second DNG for the individual frame.
+
+@grain pages-#/film-grain
+胶片颗粒|Film grain
+MENU → SYSTEM → fpSup → Film Grain
+为不同的色彩模式和 LUT 分别保存颗粒设置。|Save separate grain settings for each color mode and LUT.
++按 COLOR 选择色彩模式或 LUT，再进入 Film Grain。|Press COLOR to select a color mode or LUT, then open Film Grain.
++选择颗粒大小和强度。|Choose a grain size and strength.
+=Grain Color|当前色彩模式或 LUT。|Current color mode or LUT.
+=Grain Size|Fine、Medium、Coarse 从细到粗。|Fine, Medium or Coarse.
+=Grain Strength|Light、Medium、Strong、Extra 逐级增强。Off 关闭。|Light, Medium, Strong and Extra increase the effect. Off disables grain.
+!颗粒仅写入主 JPEG，小预览图不显示。|Grain appears only in the main JPEG. Small previews omit it.
+
+@flicker pages-#/flicker pages-#/flicker-2
+防频闪与行噪修正|Flicker and row noise
+MENU → SYSTEM → fpSup → Flicker
+减少人工照明下的明暗条带和高感光度下的行噪。|Reduce bands under artificial light and row noise at high ISO.
++使用 A 或 P 挡和自动 ISO，开启 Flicker Shutter。检测到市电频闪时，相机会调整自动快门限制。|Use A or P with Auto ISO. Turn on Flicker Shutter to adjust shutter limits when mains flicker is detected.
+=Flicker Band Fix|Auto 自动判断，Always 每张都修正，Off 关闭。|Auto detects bands. Always applies correction to every frame. Off disables it.
+=Row Noise Fix|选 ISO 1600+ 或 ISO 400+ 设定起始感光度。Off 关闭。|Start at ISO 1600+ or ISO 400+. Off disables correction.
+=Flicker Rate Match|根据光源频率调整后续快门。换光源后选 Flicker Measured → Forget 清除记录。|Matches later shutter speeds to the learned light frequency. Select Flicker Measured → Forget when changing lights.
+!两项修正都会改变 DNG 和 JPEG。要保留原始 RAW 数据，请将 Flicker Band Fix 和 Row Noise Fix 都设为 Off。|Both corrections affect DNG and JPEG. To preserve original RAW data, turn off Flicker Band Fix and Row Noise Fix.
+
+@halation pages-#/halation
+高光光晕|Halation
+MENU → SYSTEM → fpSup → Halation
+给灯光、逆光轮廓等强光边缘添加柔和的红橙色光晕。|Add a soft red-orange glow around lights and backlit edges.
++选择光晕强度，按 OK 确认。所有色彩模式和 LUT 共用此设置。|Select a strength and press OK. All color modes and LUTs share this setting.
+=Soft / Normal / Strong|光晕由弱到强。纯黑白照片呈白色光晕，调色黑白照片可能呈红色。|Increases glow intensity. Neutral monochrome produces white glow. Toned images may retain red glow.
+=Off|关闭光晕。|Disables halation.
+!光晕仅写入主 JPEG。取景、小预览和 DNG 不显示。|Only the main JPEG includes the glow. Live view, small previews and DNG files omit it.
+
+@highlight pages-#/highlight-guard
+高光保护|Highlight Guard
+MENU → SYSTEM → fpSup → Highlight Guard
+亮部可能过曝时自动降低曝光，最多降低 2 挡。|Reduces exposure by up to two stops when highlights risk clipping.
++选择 P、A 或 S 挡，将 Highlight Guard 设为 Soft 或 Strong。|In P, A or S, set Highlight Guard to Soft or Strong.
+=Soft|优先保护大面积亮部，允许少量反光点过曝。|Protects large highlights while allowing small reflections to clip.
+=Strong|兼顾较小的亮部，暗部也会随之变暗。|Protects smaller highlights too. Shadows may become darker.
+=Off|关闭高光保护。|Disables highlight protection.
+!M 挡下无效，即使开启自动 ISO。|Unavailable in M, including with Auto ISO.
+
+@mono pages-#/mono-filter
+黑白滤镜|Monochrome filters
+MENU → SYSTEM → fpSup → Mono Filter
+调整不同颜色在黑白照片中的明暗关系。|Control how colors translate into shades of gray.
++按 COLOR 选择原厂 Monochrome，再进入 Mono Filter 选择滤镜。|Press COLOR and select Monochrome, then choose a filter in Mono Filter.
++在 Filter Strength 中选择 Soft、Normal 或 Strong。|Set Filter Strength to Soft, Normal or Strong.
+=Yellow / Orange / Red|依次增强对蓝天和水面的压暗效果，提亮暖色物体。|Progressively darken blue skies and water while lightening warm colors.
+=Green|提亮绿叶，压暗红色物体和嘴唇。|Lightens foliage and darkens red subjects and lips.
+=Blue|提亮天空与薄雾，压暗肤色和暖色物体。|Lightens sky and haze while darkening skin and warm colors.
+!选 Off 恢复原厂黑白效果。Duotone、LUT 和 DNG 不受影响。|Off restores standard Monochrome. Duotone, LUTs and DNG files are unaffected.

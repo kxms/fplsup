@@ -1,4 +1,5 @@
 #include "capture_geometry.h"
+#include "still_output.h"
 
 #include <stddef.h>
 
@@ -77,36 +78,22 @@ bool fpl_hdr_capture_geometry_special(struct fpl_hdr_capture_geometry *g,
 {
     if (!g || !r || !e || !s || bytes < 0xb8u || engine_bytes < 0x1e0u || strip != 0u)
         return false;
-    /* Exact supported still profiles: the smaller JPEG may be resampled
-     * from full RAW in DNG+H. Output size never substitutes for RAW size. */
+    /* DNG+H can retain a larger RAW than the developed picture. */
     const uint32_t rw = half(r + 0x30u), rh = half(r + 0x32u);
     const uint32_t yw = half(r + 0x2cu), yh = half(r + 0x2eu);
     const uint32_t aw = half(r + 0x46u), ah = half(r + 0x48u);
     const uint32_t bx = half(r + 0x4au), by = half(r + 0x4cu);
     const uint32_t percent = half(r + 0x64u), format = word(r + 0x8cu);
-    const bool supported =
-        (rw == 6256u && rh == 4160u && yw == 6240u && yh == 4144u) ||
-        (rw == 9536u && rh == 6344u &&
-         ((yw == 9520u && yh == 6328u) || (yw == 6240u && yh == 4144u)));
     const uint32_t mx = half(r + 0x3cu) ? half(r + 0x3cu) : 16u;
     const uint32_t my = half(r + 0x3eu) ? half(r + 0x3eu) : 14u;
-    /* C04273e0 builds the active rectangle through C02dedc8 BEFORE adding
-     * filter margins. Nominal 3:2 pixel profiles do not have identical exact
-     * ratios: full RAW -> 6240x4144 trims 6328 valid rows to 6322, centered.
-     * Derive that native aspect fit rather than assuming ah == rh - 2.
-     * The exact supported profiles above keep their full valid width; the
-     * native helper's early integer-equality returns must be preserved. */
-    const uint32_t valid_w = rw >= 16u ? rw - 16u : 0u;
-    const uint32_t valid_h = rh >= 16u ? rh - 16u : 0u;
-    uint32_t fitted_h = valid_h;
-    if (supported && yw && yh &&
-        (uint64_t)valid_w * yh / yw != valid_h &&
-        (uint64_t)valid_h * yw / yh != valid_w &&
-        (uint64_t)valid_w * yh < (uint64_t)valid_h * yw)
-        fitted_h = (uint32_t)((uint64_t)valid_w * yh / yw);
-    const uint32_t expected_ah = fitted_h + 14u;
-    if (!supported || percent < 100u || percent > 300u || format > 1u ||
-        half(r + 0x7cu) != 0u || aw != rw || ah != expected_ah || bx > rw || by > rh ||
+    /* Read the actual pre-zoom window. An aspect fit can trim either axis,
+     * and an independent crop module can reduce both. Keep the full request,
+     * engine copy and first-strip checks, including native filter borders. */
+    if (!fpl_hdr_still_size(yw, yh) || !fpl_hdr_sensor_size(rw, rh) ||
+        aw <= mx || ah <= my || aw > rw || ah > rh || aw - mx > rw - 16u ||
+        ah - my > rh - 16u || bx > rw || by > rh ||
+        percent < 100u || percent > 300u || format > 1u ||
+        half(r + 0x7cu) != 0u ||
         !(word(r + 0x90u) & 0x10u) || (word(r + 0x90u) & 0x4000u) ||
         mx != 16u || my != 14u ||
         word(e + 0x194u) != 0x40000000u + ((word(r) & 0x3fffffffu) << 2) ||

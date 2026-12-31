@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "still_output.h"
 
 /* Original StillSigProcess builds primary at +0xc in either layout.
  * C0433F48 produces count=1, C0433FE0 count=2. C0427C30..4C only
@@ -26,7 +27,7 @@ static inline bool fpl_photo_bayer_output_bind(
         known ? ticket : 0u, frame, raw, task, origin, 0u, width, height};
     if (!known || !ticket || !frame || frame > UINT32_MAX - 16u || !raw || !task ||
         source != frame + 16u || vtable != UINT32_C(0xc0bf365c) ||
-        !((width == 9520u && height == 6328u) || (width == 6240u && height == 4144u)) ||
+        !fpl_hdr_still_size(width, height) ||
         (origin == UINT32_C(0xc0433900) ? count != 1u : count != 2u))
         return false;
     out->count = count;

@@ -40,11 +40,16 @@ try {
   page.on("pageerror", e => errors.push(e.message));
   page.on("download", d => downloads.push(d.suggestedFilename()));
   await page.goto("http://127.0.0.1:" + server.address().port + "/index.html");
+  assert.equal(await page.getAttribute("#guide", "href"), "../../#zh/index");
+  assert.deepEqual(await page.locator(".manual-links a[download]").evaluateAll(
+    links => links.map(link => link.getAttribute("href"))), ["fpLSup-zh.pdf", "fpLSup-en.pdf"]);
   assert.equal(requests.length, 0);
   await page.click("#download");
   await page.waitForSelector('[role=status]:has-text("失败")');
   assert.equal(downloads.length, 0);
   await page.click('[data-lang=en]');
+  assert.equal(await page.getAttribute("#guide", "href"), "../../#en/index");
+  assert.equal(await page.textContent("#guide"), "Online guide");
   const download = async () => {
     // Stay below Chromium’s burst limit of ten downloads per second.
     await page.waitForTimeout(125);
@@ -92,8 +97,95 @@ try {
   assert.deepEqual(errors, []);
   execFileSync("python3", [resolve(process.argv[3] || "release/verify_downloads.py"), root, saved],
                {stdio: "inherit"});
-  console.log("PASS", downloads.length - 1, "browser downloads", requests.length,
-              "component requests including one retry");
+  console.log("PASS 240 base package downloads and retry");
+  const options = ["crop", "flicker", "autofocus", "grain", "monofilter", "halation", "doubleexp", "highlight"];
+  const choose = async names => page.evaluate(names => {
+    for (const input of document.querySelectorAll("input[data-addon]"))
+      if (input.checked !== names.includes(input.name)) input.click();
+  }, names);
+  await page.reload();
+  assert.equal(await page.locator("#testing input").count(), 7);
+  assert.equal(await page.locator("[data-addon]:checked").count(), 0);
+  assert.equal(await page.locator("#testing a").count(), 7);
+  await page.click("[name=lut]");
+  await choose(["crop"]);
+  assert(await page.isChecked("[name=lut]"));
+  await choose([]);
+  assert(!await page.isChecked("[name=lut]"));
+  await page.click("[name=lut]");
+  const cases = [];
+  async function modules(names, key) {
+    await choose(names);
+    const d = await download();
+    assert.equal(d.suggestedFilename(), await page.textContent("#file-name"));
+    const filename = d.suggestedFilename();
+    assert.equal(filename.includes("-test-"), names.some(x => x !== "crop"));
+    await d.saveAs(resolve(saved, filename));
+    await d.delete();
+    cases.push({filename, names, key});
+  }
+  await choose(["crop"]);
+  corrupt = true;
+  const before = downloads.length;
+  await page.click("#download");
+  await page.waitForSelector('[role=status]:has-text("失败")');
+  assert.equal(downloads.length, before);
+  for (const name of options) await modules([name], "both-lut-none");
+  await page.click('[data-lang=en]');
+  assert.equal(await page.textContent('#testing legend'), 'Testing');
+  for (const name of ["lut_adjustments","hdr","hybrid","flip","zoom","desqueeze"])
+    await page.click("[name=" + name + "]");
+  await choose(options);
+  const all = "photo-both-lut-adjustments-desqueeze-zoom-flip";
+  assert(await page.isHidden("#capacity"));
+  await modules(options, all);
+  // The public catalogue offers 13 modules. Exercise both limits with
+  // temporary descriptors only, without downloading synthetic packages.
+  const overflow = await page.evaluate(([key, names]) => {
+    if (window.FPL_FEATURE_LIMIT !== 32) throw new Error("Unexpected module limit");
+    const form = document.querySelector("#composer");
+    const extra = [];
+    for (let i = 0; i < 20; i++) {
+      const el = document.createElement("input");
+      el.type = "checkbox";
+      el.name = "fixture" + i;
+      el.dataset.addon = "";
+      el.hidden = true;
+      window.FPL_ADDONS[el.name] = {files: [[
+        "SD/fpSup/" + el.name + ".BIN", "fixture", 0, 1, "fixture", 1
+      ]]};
+      form.append(el);
+      extra.push(el);
+    }
+    const check = count => {
+      extra.forEach((el, i) => el.checked = i < count);
+      form.dispatchEvent(new Event("change", {bubbles: true}));
+      let assembled = true;
+      try {
+        window.withModules(window.FPL_PACKAGES[key], names.concat(extra.slice(0,count).map(el=>el.name)));
+      } catch (err) {
+        if (err.message !== "Invalid module selection") throw err;
+        assembled = false;
+      }
+      return [document.querySelector("#capacity").hidden,
+              document.querySelector("#download").hasAttribute("href"), assembled];
+    };
+    const result = [check(19), check(20)];
+    for (const el of extra) { delete window.FPL_ADDONS[el.name]; el.remove(); }
+    form.dispatchEvent(new Event("change", {bubbles: true}));
+    return result;
+  }, [all, options]);
+  assert.deepEqual(overflow, [[true,true,true], [false,false,false]]);
+  console.log("PASS 32/33 feature boundary in form and ZIP assembler");
+  await modules(options.slice(0,-1), "photo-both-lut-adjustments-desqueeze-zoom-flip");
+  await page.click("[name=desqueeze]");
+  await modules(options, "photo-both-lut-adjustments-zoom-flip");
+  await modules(["crop"], "photo-both-lut-adjustments-zoom-flip");
+  await page.setViewportSize({width: 390, height: 844});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  execFileSync("python3", [resolve(process.argv[3] || "release/verify_downloads.py"), root, saved,
+                            JSON.stringify(cases)], {stdio: "inherit"});
+  assert.deepEqual(errors, []);
 } finally {
   if (saved) await rm(saved, {recursive: true, force: true});
   await browser?.close();
