@@ -33,6 +33,37 @@ static unsigned feature_name(char *out,const uint8_t *entry)
     return n;
 }
 
+/* fpl_usb_crc over whole words, four bits at a time. Uses only its arguments
+ * and the stack, so it can run from either address of the resident. */
+static __attribute__((noinline)) uint32_t feature_crc_words(const uint32_t *p,unsigned words,const uint32_t *table)
+{
+    uint32_t c=~0u;
+    while (words--) {
+        c^=*p++;
+        c=(c>>4)^table[c&15]; c=(c>>4)^table[c&15];
+        c=(c>>4)^table[c&15]; c=(c>>4)^table[c&15];
+        c=(c>>4)^table[c&15]; c=(c>>4)^table[c&15];
+        c=(c>>4)^table[c&15]; c=(c>>4)^table[c&15];
+    }
+    return ~c;
+}
+
+/* The resident's own address is not cached: each instruction comes from memory,
+ * which made this check a whole second for a full card. Fetch the loop by the
+ * cached address instead, as the features themselves are run after publish. */
+static uint32_t feature_crc(const uint8_t *p,unsigned n)
+{
+    uint32_t table[16];
+    for (unsigned i=0;i<16;i++) {
+        uint32_t c=i;
+        for (unsigned k=0;k<4;k++) c=(c>>1)^(0xedb88320u&-(c&1u));
+        table[i]=c;
+    }
+    uintptr_t run=(uintptr_t)feature_crc_words;
+    if (run>=0x40000000u && run<0x80000000u) run+=SL_ALIAS;
+    return ((uint32_t (*)(const uint32_t *,unsigned,const uint32_t *))run)((const void *)p,n/4u,table);
+}
+
 static int valid_feature(const struct sl4_header *h,unsigned n)
 {
     return n>=64 && n<=FEATURE_BYTES && !(n&3) && h->magic==SL4_MAGIC &&
@@ -51,7 +82,7 @@ static int verified_feature(const uint8_t *p,unsigned n)
     if (!valid_feature(h,n)) return 0;
     const uint32_t *tail=(const void *)(p+n-12);
     if (tail[0]!=0x334c5046u || tail[1]!=0x31563230u ||
-        tail[2]!=fpl_usb_crc(p,n-4)) return 0;
+        (tail[2]!=feature_crc(p,n-4) && tail[2]!=fpl_usb_crc(p,n-4))) return 0;
     if (h->name_off) {
         unsigned i=h->name_off;
         while(i<n-12 && p[i]) i++;
@@ -68,7 +99,7 @@ static void stage_features(struct sl_svc *svc)
     ((void(*)(void*,unsigned))0xc0366b30u)(&holder,1);
     if (((unsigned(*)(void*,const char*))0xc0366ba8u)(&holder,feature_dir)) {
         for (unsigned scan=0;scan<512 && feature_count<FEATURE_LIMIT;scan++) {
-            for(unsigned i=0;i<sizeof dirent_buf;i++)dirent_buf[i]=0;
+            for(unsigned i=0;i<sizeof dirent_buf;i+=4)*(volatile uint32_t *)(void *)(dirent_buf+i)=0;
             if (!((unsigned(*)(void*,void*))0xc0366c10u)(&holder,dirent_buf)) break;
             struct feature_slot *slot=features+feature_count;
             if (!feature_name(slot->path+7,dirent_buf)) continue;
@@ -90,7 +121,7 @@ static void stage_features(struct sl_svc *svc)
                 ((void(*)(void*,uintptr_t))0xc001d2b8u)(heap,raw);
                 continue;
             }
-            for(unsigned i=n;i<h.block_size;i++)buf[i]=0;
+            for(unsigned i=n;i<h.block_size;i+=4)*(volatile uint32_t *)(void *)(buf+i)=0;
             total+=bytes;
             slot->raw=(uintptr_t)buf;
             slot->policy=0;
