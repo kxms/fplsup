@@ -2,15 +2,16 @@
 
 A standalone feature file for the fpLSup v4 loader: `fpSup/CROP.BIN`. It adds
 the 65:24 panorama format of the Hasselblad XPan, a 1.17x crop (24 mm becomes 28 mm)
-and a rangefinder-like view for every aspect ratio and for the camera's own crop zoom. Nothing is flashed: the loader restores the changed
+and a view that keeps the whole picture around the crop, also for the camera's own crop zoom. Nothing is flashed: the loader restores the changed
 words at power-off, and deleting the file removes the feature.
 
 **Status: confirmed on a camera: XPan, the low histogram, the names in the quick menu, and
-1.17x with its lines and mask in live view, the size of the JPEG, the crop in the DNG,
-the first photo after power-on, the 1.53 crop zoom, the next smaller image size, and
-Crop Zoom View with its frame in every aspect ratio. Tested by emulation against the 3.02
-image only: the three smallest sizes, the edged lines around 1.17x, the picture size in
-playback, the new largest 1.17x size and 12 bit.**
+1.17x with its mask in live view, the size of the JPEG, the crop in the DNG,
+the first photo after power-on, the 1.53 crop zoom, the next smaller image size,
+Crop Zoom View with its frame in every aspect ratio, the half transparent frame, and the choice
+of the focus point. Tested by emulation against the 3.02 image only: the three smallest sizes, the
+picture size in playback, the new largest 1.17x size, 12 bit, and phase detection with the framed
+crop zoom.**
 
 ## Menu
 
@@ -27,16 +28,20 @@ fpSup page instead (`features/menu.h`).
 |---|---|---|
 | XPan Crop | **Off**, for 21:9, 16:9, 4:3, 7:6 or 1:1 | The camera's aspect ratio of that name becomes 65:24 and is called XPan in the menus |
 | 1.17x Crop | **Off**, for 21:9, 16:9, 4:3, 7:6 or 1:1 | The camera's aspect ratio of that name becomes the middle of the sensor in 3:2, both edges divided by 1.17, and is called 1.17x in the menus |
-| Crop View | **Masked**, Lines | Masked: black outside the crop, as the camera does it. Lines: only two thin white lines edged in black, the picture around the crop stays visible |
-| Crop Zoom View | **Zoomed**, Framed | Framed: with a crop zoom set in the camera, live view stays whole and a frame shows the photo's part of it, black or lines as chosen in Crop View. The photo is the same either way |
+| Crop Zoom View | **Zoomed**, Framed | Framed: with a crop zoom set in the camera, live view stays whole and a frame shows the photo's part of it. Grid and focus point keep to that part. The photo is the same either way |
 | Low Histogram | **on**/off | With 21:9 or XPan, histogram and waveform move from the picture to the free strip below it, wide and flat as in the cine view |
+| Focus Area | **In Frame**, Whole Picture | In Frame: the focus point stays in the photo's part of the picture, and the screen where it is chosen shows only the places that fit at the chosen size. Whole Picture: every place of the 3:2 picture, also outside the frame, to focus before something enters it. Detected faces and eyes are not limited by either |
 
 Choose here which of the camera's aspect ratios a crop replaces, then select **XPan**
 or **1.17x** as the aspect ratio in the camera, in the menu or the quick menu. Off gives the ratio back. One ratio
 can't be both: the crop chosen last gets it and the other is switched off.
-Crop View works for every ratio the camera shows with bars, so all but 3:2. It
-changes only the display, never the photo. With Crop Zoom View set to Framed there is a frame in
-3:2 as well. Focus areas and exposure then go by the whole picture. Films are always shown zoomed. Settings are kept in `fpSup/CROP.CFG`.
+With Crop Zoom View set to Framed there is a frame in 3:2 as well. Exposure then goes by the whole picture. Films are always shown zoomed. Settings are kept in `fpSup/CROP.CFG`.
+
+**What is outside the crop** looks as the camera's own live view setting **Outer Frame** says. Black: it is
+hidden. Semi-transparent: it stays visible but darker, and the photo's edge gets a thin white
+line edged in black. This goes for XPan, 1.17x and the framed crop zoom, and while one of them is
+on for the camera's other ratios, too. With all of them off the frame is the camera's. It
+changes only the display, never the photo. Earlier versions had a row Crop View for this (Masked or Lines).
 
 Why not an entry of its own in the camera's menu: the camera stores the number of
 the ratio for good and stops at one it doesn't know. With the card out it could
@@ -45,8 +50,7 @@ then hang at power-on. A replaced ratio is just the stock one without the card.
 With 1.17x the JPEG has the pixels of the middle of the sensor, nothing is enlarged.
 Width, height and diagonal are all divided by 1.17, so a 24 mm lens shows the view of
 28 mm. It works in every image size, and with the camera's crop zoom it takes the middle
-of what the zoom shows. In live view the frame is black, or with Lines the same white
-lines edged in black on all four sides, with the whole picture around them.
+of what the zoom shows.
 
 | Image size | 21:9 | XPan | 1.17x |
 |---|---|---|---|
@@ -87,15 +91,26 @@ Both are fixed. Playback still knows the old size.
 - The names of the ratios in the quick menu and the live view are pictures, in four
   sizes. Where the camera unpacks one, `c05fe28c`, it gets the crop's instead. These are
   drawn by `make_pictures.py`, which writes `pictures.h`.
-- The live view frame is drawn by `c02fc478` (bars above and below) and
-  `c02fc5c8` (left and right): two lines and two black bars over the full
-  picture. For Lines, each bar shrinks to a strip of 4 pixels under its line of
-  2: a white line with a black edge on both sides. In the same place the frame of 1.17x is
-  drawn instead, or that of XPan in the place of a narrow ratio. `c02fb898` chooses the
-  colors, three of its numbers change with Crop View.
-- Lines on four sides need more than the camera's four rectangles: these are left empty, and
-  the lines are drawn on the layer of the icons (`frame.h`, `features/overlay.h`). The black
-  frame of the crop zoom is drawn there too.
+- The live view frame is laid out by `c02fc3e8`: two lines and two bars over the full picture,
+  none for 3:2. Instead, all four rectangles are laid around the photo's part, in the color
+  of the bars. That color is the camera's: `c02fb898` takes black, or black at 27 percent, by byte
+  0x390 of the settings, which is Outer Frame. When the zoom or a crop changes, the camera is made to lay it out again.
+- The line at the photo's edge is drawn on the layer of the icons (`frame.h`, `features/overlay.h`).
+- The grid and the limits of the focus point go by the ratio alone, so both are asked for again
+  (`inside.h`). `c03094b0` says which part of the view the grid divides, `c0303270` how its
+  diagonals run. `c008b190` makes the focus frame of a column and a row, whoever moves it. When
+  the zoom changes, the grid is laid out anew and a focus point outside is moved in, by the
+  camera's own calls (`c0057218`, `c0055760`). It is not moved back when the zoom ends.
+- A focus frame may reach 4 of 1024 parts over the edge of the photo, so one that lies on the
+  frame's line has room. The camera's own limits for 21:9 and 1:1 come with the ratio given to
+  `c008abc8`; where ours apply, or none, it gets 3:2, which has none.
+- The dots to choose from (`dots.h`) are 49 parts of the page `FocusAreaButtonMenu_2_1`. After
+  each turn of the screen task (`c055c980`) those without room are moved off the screen. The
+  camera hides outer rows for 21:9 and outer columns for 1:1 by their opacity; where they can
+  be chosen here, the steps of that opacity are changed in the open page.
+- Each autofocus frame gets a copy of the crop zoom (`c0228d28`), and phase detection is refused
+  at any other than 100 or 153 percent (`c0278f90`, `c028ce30`). With the frame the sensor is
+  read as without a zoom, so 100 is given there. By emulation only so far.
 - What the sensor reads is a row in a list, chosen by view and crop zoom. `c0436d98` collects
   what the choice is made by; for the live view of photos, and only that, `c0436f4c` gets
   100 percent instead of the zoom. Photos and films keep theirs. When the setting changes,
@@ -108,18 +123,31 @@ Both are fixed. Playback still knows the old size.
   `LV_STILL_MEDIUM` and `LV_STILL_LARGE`, the curve in a table of the drawing
   code (`c05a0188`). Both change when `c05e44d0` reads the page to open it, so
   they always fit together. Size and place are those of the cine view.
+- The live view that is open when the file is loaded has worked all this out already and keeps
+  it. So once the settings are read the camera does it again, by its own calls (`late.h`):
+  - Bars, lines and grid as `c02f0390` does when the number of the ratio changes, with the
+    settings locked as `c0021b70` does. A crop keeps the number of the ratio it replaces, so
+    by itself the camera sees no change.
+  - The name by telling the display another ratio and then this one again (`c0590078`), a
+    message to the screen task. No setting is touched.
+  - The histogram by the screen task when it looks up that name: with the camera's own call
+    for a number of an open page (`c05d26c0`), which also works out the shape that is drawn.
+    No page is opened for this; reading one takes 1.4 s.
+- The loader has a copy of `LV_STILL_MEDIUM` with names for its HDR photos. It is made before
+  this file changes anything and takes the camera's place once live view closes. So the
+  histogram is looked for in the page the camera is about to read. In a page where it is not
+  found nothing is changed, not even the curve.
 
 ## Limits
 
-- The histogram moves when the live view is opened: after a menu, playback or a
-  change of the aspect ratio. If the camera shows its first live view before
-  this file is loaded, it is still in the old place: open and close the menu once.
+- The first live view after power-on is there before this file is loaded. It gets its frame,
+  the name and the histogram once the settings are read; the name says 3:2 for a moment.
+- A focus field larger than the frame, as with the larger multi-point fields, stays in its middle
+  and reaches over its edges. Faces outside the frame are still found.
 - In manual focus the distance scale is in the same place as the low histogram.
   Switch Low Histogram off if that disturbs.
-- A photo from a 24 MP fp whose width or height is one of the twelve borrowed numbers would
+- A photo from a 24 MP fp whose width or height is one of the borrowed numbers would
   show a crop's number in playback.
-- With Lines, Framed and a ratio other than 3:2, the camera's own two lines can stay around the
-  frame until live view opens again.
 - Change XPan Crop and 1.17x Crop only when the camera has finished saving photos.
 - Photos of the replaced ratio viewed while a crop has its place may be framed
   slightly wrong on the screen. The files are not affected.

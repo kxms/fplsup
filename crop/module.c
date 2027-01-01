@@ -3,9 +3,9 @@
  * Each crop takes the place of one of the camera's aspect ratios, which one is a
  * setting. 1.17x is the middle of the sensor in 3:2: with a 24 mm lens the view of
  * 28 mm. Development, live view, focus areas and file data all follow through the
- * camera's own code. Crop lines keep the whole picture visible in live view, for
- * every aspect ratio. The camera's crop zoom can be shown the same way: live view stays
- * whole, with the photo's part of it in a frame. The histogram moves below a wide picture. */
+ * camera's own code. Live view keeps the whole picture, and what lies outside a crop is
+ * covered as the camera's own setting Outer Frame says, black or half transparent. The crop zoom can
+ * be shown the same way: live view stays whole, with the photo's part of it in a frame. Grid and focus point keep to the photo. The histogram moves below a wide picture. */
 #define OVERLAY_OWN(c) ((c) == 0xf003 || (c) == 0xfffb)     /* black, white */
 #define OVERLAY_STILL(context) lines_still(context)
 static int lines_still(const void *context);
@@ -19,14 +19,14 @@ enum { SIZES = 5, SLOTS = 5, KNOWN_SIZES = 35 + 2 * SIZES + 1, NAMES = 34, STOCK
 #include "pictures.h"
 #include "numbers.h"
 
-/* view: VIEW_LINES, VIEW_HIGH (leave the histogram in the picture), VIEW_ZOOM (frame
- * instead of the camera's crop zoom) and from bit
+/* view: bit 0 is no longer used, VIEW_HIGH (leave the histogram in the picture), VIEW_ZOOM (frame
+ * instead of the camera's crop zoom), VIEW_ANY (focus points outside the photo, too) and from bit
  * VIEW_TELE on the place of the 1.17x crop. A place is 0 (off) or the number of a
  * slot + 1, so files from before the choice (0 or 1, no 1.17x) mean the same. */
 struct settings { uint32_t magic, xpan, view, check; };
 /* What the live view frame was last asked for, behind the settings in the file. */
 struct seen { uint32_t frames, close, ratio, width, height; int32_t area[6]; };
-enum { VIEW_LINES = 1, VIEW_HIGH = 2, VIEW_ZOOM = 4, VIEW_TELE = 8, ROW_XPAN = 0, ROW_TELE = 1, ROWS = 5 };
+enum { VIEW_HIGH = 2, VIEW_ZOOM = 4, VIEW_ANY = 8, VIEW_TELE = 8 /* from this bit on */, ROW_XPAN = 0, ROW_TELE = 1, ROWS = 5 };
 struct size { uint32_t width, height, step, ratio; };
 enum { FULL_WIDTH = 9520, FULL_HEIGHT = 6328, TELE_WIDTH = 8112, TELE_HEIGHT = 5392, FIRST_WIDTH = 8128, FIRST_HEIGHT = 5400 };
 /* The camera's settings at work, as words: photo size, ratio, film, the crop zoom, and how much
@@ -42,22 +42,31 @@ struct state {
     struct menu menu;
     struct row rows[ROWS];
     struct menu_window xpan, tele;
-    const char *views[2], *zooms[2];
+    const char *zooms[2], *points[2];
     uint32_t touched;
+    uint32_t dots;                          /* what the open page shows, dots.h; 0: as the camera made it */
     uint32_t low[PAGES];                /* where each page has the histogram now */
+    uint32_t late;                      /* late.h */
     uint32_t work[PAGE_BYTES / 4];
     struct size sizes[KNOWN_SIZES];
     uint32_t ratios[STOCK_RATIOS + 1][2];
     struct lines lines;
     struct number *number;              /* in the camera's own memory; 0 without */
     uint32_t *all;                      /* so is this: a copy of all settings */
+    uint32_t grid;                      /* inside.h: what the grid was laid out for */
+    struct framed framed;               /* and the camera's rectangles */
+    int32_t diagonal[16];
 };
 _Static_assert(offsetof(struct state, worker) == 0, "file objects need 8-byte alignment");
 const uint32_t fpl_state_bytes __attribute__((used)) = sizeof(struct state);
 
-extern void fpl_show_lines(uint32_t);
-extern void fpl_wide_hook(void);
-extern void fpl_tall_hook(void);
+extern void fpl_frame_hook(void);
+extern void fpl_ratio_hook(void);
+extern void fpl_round_hook(void);
+extern void fpl_grid_hook(void);
+extern void fpl_diagonals_hook(void);
+extern void fpl_point_hook(void);
+extern void fpl_phase_hook(void);
 extern void fpl_page_hook(void);
 extern void fpl_coarse_hook(void);
 extern void fpl_region_hook(void);
@@ -105,14 +114,6 @@ struct shape { uint16_t across, down, screen_width, screen_height, small; };
 static const struct shape stock_shape[SLOTS] = {
     {21, 9, 1620, 694, 80}, {16, 9, 1620, 910, 102}, {4, 3, 1440, 1080, 136}, {161, 129, 1340, 1080, 144}, {1, 1, 1080, 1080, 178},
 }, xpan_shape = {65, 24, 1620, 598, 68}, tele_shape = {3, 2, 1620, 1080, 120};
-
-/* Colours of the live view frame, c02fb898: "mov r0, #n" with n from the
- * palette at c0b89e1c (0 black, 2 thin black, 3 white, 5 thin white). */
-static const struct { uint32_t address; uint8_t stock, lines; } colours[] = {
-    {0xc02fb9c8u, 2, 0},                                /* bars, when not already black */
-    {0xc02fb9e4u, 0, 3}, {0xc02fb9f8u, 5, 3},           /* lines */
-};
-enum { COLOURS = sizeof colours / sizeof *colours, MOV_R0 = 0xe3a00000 };
 
 static const char stock_name[SLOTS][8] = {"\0" "21 : 9", "\0" "16 : 9", "\0" "4 : 3", "\0" "7 : 6", "\0" "1 : 1"};
 static const char xpan_name[8] = "\0XPan", tele_name[8] = "\0" "1.17x";
@@ -163,10 +164,7 @@ static void apply(struct state *s)
     for (unsigned i = 0; i < SIZES; i++) { s->sizes[STOCK_ROWS + i].ratio = panorama; s->sizes[STOCK_ROWS + SIZES + i].ratio = middle; }
     s->sizes[KNOWN_SIZES - 1].ratio = middle;
     s->ratios[STOCK_RATIOS][1] = panorama;
-    const bool lines = s->settings.view & VIEW_LINES;
-    fpl_show_lines(lines);
     fpl_whole_view(s->settings.view & VIEW_ZOOM);
-    for (unsigned i = 0; i < COLOURS; i++) WORD(colours[i].address) = MOV_R0 | (lines ? colours[i].lines : colours[i].stock);
     flush();
     __asm__ volatile("msr cpsr_c, %0" :: "r"(flags) : "memory");
 }
@@ -254,6 +252,17 @@ void __attribute__((used)) fpl_region(uint16_t *request, const uint32_t *margin)
     }
 }
 
+/* Each frame of the autofocus gets a copy of the crop zoom (c0228d28), and phase detection is
+ * refused unless that is 100 or 153 percent (c0278f90, c028ce30), for otherwise the sensor is
+ * read in another way. A framed zoom is read like none, so it counts as none. */
+uint32_t fpl_phase(const uint32_t *settings);
+uint32_t __attribute__((used)) fpl_phase(const uint32_t *settings)
+{
+    return zoom_framed(fpl_state()->settings.view & VIEW_ZOOM, settings) ? 100 : settings[AT_ZOOM];
+}
+
+#include "late.h"
+
 /* ---- names of the ratios in the quick menu and the live view, which are pictures ---- */
 static const struct { uint32_t stock[SLOTS]; uint16_t xpan, tele; } pictures[] = {
     {{0xc1252234u, 0xc1252b90u, 0xc1254618u, 0xc1254d7cu, 0xc1255464u}, XPAN_LARGE, TELE_LARGE},
@@ -266,14 +275,13 @@ const uint32_t *fpl_picture(uint32_t stock);
 const uint32_t *__attribute__((used)) fpl_picture(uint32_t stock)
 {
     const struct state *s = fpl_state();
+    for (unsigned i = 0; i < 2; i++) if (stock == spares[i].picture) stock = spares[i].stock;
     for (unsigned i = 0; i < sizeof pictures / sizeof *pictures; i++)
         for (unsigned n = 0; n < SLOTS; n++)
             if (pictures[i].stock[n] == stock)
                 return s->settings.xpan == n + 1 ? drawn + pictures[i].xpan : tele_place(s) == n + 1 ? drawn + pictures[i].tele : 0;
     return number_picture(s->number, stock);
 }
-const char *fpl_number(const char *name);
-const char *__attribute__((used)) fpl_number(const char *name) { return number_find(fpl_state()->number, name); }
 
 static const uint32_t *photo_settings(void)
 {
@@ -281,47 +289,58 @@ static const uint32_t *photo_settings(void)
     return CALL(const uint32_t *(*)(const void *), 0xc0021b60u)(all);
 }
 
+#include "inside.h"
+#include "dots.h"
+
 /* ---- the live view frame ---- */
-/* The camera's four rectangles: two lines, two bars. A mask on all four sides needs
- * them all, so for that they change their colour. Lines on four sides: frame.h. */
+/* The camera has four rectangles for it, two lines and two bars, and two colours. That of the
+ * bars is black or half transparent, as set in its menu. Here all four get that colour and cover what
+ * is not in the photo, on all sides: frame.h. */
 struct shown { uint32_t pool, colour, look; const int32_t *area; };
 struct box { int32_t x, y, width, height; };
-enum { COLOUR_BAR = 5, FRAME_WIDE = 0xc02fc478 };
-/* Asked in the middle of the camera's own frame functions, for bars above and below or
- * left and right (tall), before the bars are placed. True: the frame is done. */
-bool fpl_frame(void *view, uint32_t ratio, struct shown *const *r, bool tall);
-bool __attribute__((used)) fpl_frame(void *view, uint32_t ratio, struct shown *const *r, bool tall)
+enum { COLOUR_BAR = 5 };
+/* The frame there should be; width 0: the camera's own. Without crop or framed zoom nothing is touched. */
+static SMALL void framed_now(const struct state *s, struct framed *f)
 {
+    const uint32_t ratio = photo_settings()[AT_RATIO];
+    const bool ours = inside_of(s, f), on = s->settings.xpan || tele_place(s) || s->settings.view & VIEW_ZOOM;
+    if (!ours && (!on || photo_settings()[AT_FILM] || ratio == RATIO_FULL || ratio - 1 >= 8 || f->width - 1 >= 10000 || f->height - 1 >= 7000))
+        f->width = f->height = f->percent = f->close = 0;
+}
+/* Instead of c02fc3e8, which places the rectangles for the ratio at work. False: it goes on itself. */
+bool fpl_frame(const void *view, struct shown *const *r);
+bool __attribute__((used)) fpl_frame(const void *view, struct shown *const *r)
+{
+    (void)view;
     struct state *s = fpl_state();
     const uint32_t *const photo = photo_settings();
-    const bool close = tele_place(s) && ratio == ratio_at(tele_place(s)), lines = s->settings.view & VIEW_LINES;
-    s->seen.frames++; s->seen.close += close;
-    s->seen.ratio = ratio; s->seen.width = photo[AT_WIDTH]; s->seen.height = photo[AT_HEIGHT];
-    for (unsigned i = 0; i < 6; i++) s->seen.area[i] = r[0]->area[i];
-    /* With the zoom's frame the photo is smaller than the camera's two lines say: frame.h draws all four. */
-    const bool smaller = lines && zoom_framed(s->settings.view & VIEW_ZOOM, photo);
-    s->lines.instead = smaller ? ratio : 0;
-    if (!close && !smaller) {
-        if (!tall || !s->settings.xpan || ratio != ratio_at(s->settings.xpan)) return false;
-        CALL(void (*)(void *, uint32_t, struct shown *const *), FRAME_WIDE)(view, ratio, r);
-        return true;
-    }
-    const int32_t w = r[0]->area[4], h = r[0]->area[5];
+    const int32_t *const area = r[0]->area, w = area[4], h = area[5];
+    framed_now(s, &s->framed);
+    s->seen.frames++; s->seen.close += s->framed.close;
+    s->seen.ratio = photo[AT_RATIO]; s->seen.width = photo[AT_WIDTH]; s->seen.height = photo[AT_HEIGHT];
+    for (unsigned i = 0; i < 6; i++) s->seen.area[i] = area[i];
+    if (!s->framed.width || w < 16 || h < 16) return false;
+    int32_t in[4];
+    inside_box(&s->framed, w, h, in);
     /* All in even steps: the camera's own frames never begin at an odd place. */
-    const int32_t x = (w * (FULL_WIDTH - TELE_WIDTH) / (2 * FULL_WIDTH) + 1) & ~1, y = (h * (FULL_WIDTH - TELE_WIDTH) / (2 * FULL_WIDTH) + 1) & ~1;
-    const int32_t in = w - 2 * x, down = h - 2 * y;             /* the photo */
-    const int32_t *const area = r[0]->area;
+    const int32_t x = (in[0] + 1) & ~1, y = (in[1] + 1) & ~1, down = h - 2 * y;
     const struct box none = {-area[2], -area[3], 0, 0};         /* nowhere, c02f2a00 */
-    const struct box side[4] = {
-        {0, 0, w, y}, {0, y + down, w, y}, {0, y, x, down}, {x + in, y, x, down},
-    };
+    const struct box side[4] = {{0, 0, w, y}, {0, y + down, w, y}, {0, y, x, down}, {w - x, y, x, down}};
     for (unsigned i = 0; i < 4; i++) {
         const uint32_t own = r[i]->colour;
         r[i]->colour = CALL(uint32_t (*)(uint32_t), 0xc02fb698u)(COLOUR_BAR);
-        CALL(void (*)(struct shown *, const struct box *, int), 0xc02f2a00u)(r[i], lines ? &none : side + i, 0);
+        CALL(void (*)(struct shown *, const struct box *, int), 0xc02f2a00u)(r[i], side[i].width && side[i].height ? side + i : &none, 0);
         r[i]->colour = own;
     }
     return true;
+}
+
+const char *fpl_number(const char *name);
+const char *__attribute__((used)) fpl_number(const char *name)              /* the camera looks for a picture */
+{
+    struct state *s = fpl_state();
+    const char *const own = late_name(s, name);
+    return own == name ? number_find(s->number, name) : own;
 }
 
 /* ---- histogram ---- */
@@ -332,13 +351,11 @@ void __attribute__((used)) fpl_page(const uint32_t *page)       /* a page is wan
     if (page[3]) return;                /* already read */
     const char *const name = (const char *)(uintptr_t)page[2];
     for (unsigned n = 0; name && n < PAGES; n++) {
-        unsigned i = 0;
-        while (pages[n].name[i] && pages[n].name[i] == name[i]) i++;
-        if (pages[n].name[i] != name[i]) continue;
-        const uint32_t ratio = photo_settings()[AT_RATIO];
-        const bool flat = ratio && (ratio == ratio_at(s->settings.xpan) || (ratio == RATIO_WIDE && ratio != ratio_at(tele_place(s))));
-        const bool low = flat && !(s->settings.view & VIEW_HIGH);
+        if (!same_text(name, pages[n].name)) continue;
+        const uint32_t part = page_part(page, pages + n);
+        const bool low = part && low_wanted(s);             /* a page nobody knows: the curve stays, too */
         if (low != s->low[n]) page_place(pages + n, low);
+        if (part && part != pages[n].address) page_edit((uint8_t *)(uintptr_t)part, pages + n, low);
         s->low[n] = low;
     }
 }
@@ -368,21 +385,26 @@ static void run(void *context, uint32_t jobs)
     struct settings *c = &s->card.settings;
     bool again = jobs & WORK_PLAN;
     if (jobs & WORK_LOAD && card_file(&s->worker, CFG_PATH, c, sizeof *c, false) && c->magic == CFG_MAGIC &&
-        c->xpan <= SLOTS && !(c->view & 0xf8u) && c->view >> VIEW_TELE <= SLOTS && (!c->xpan || c->xpan != c->view >> VIEW_TELE) &&
+        c->xpan <= SLOTS && !(c->view & 0xf0u) && c->view >> VIEW_TELE <= SLOTS && (!c->xpan || c->xpan != c->view >> VIEW_TELE) &&
         c->check == checksum(&c->magic, 3) && !__atomic_load_n(&s->touched, __ATOMIC_ACQUIRE)) {
         s->settings = *c;
         apply(s);
         /* The camera has set up its live view before this feature was there. */
         again = s->settings.xpan || s->settings.view >> VIEW_TELE || s->settings.view & VIEW_ZOOM;
     }
-    if (again) plan_again(s->all);
+    if (jobs & WORK_LOAD) { bars_again(s); point_keep(s); late_show(s); }
+    if (again) { plan_again(s->all); bars_again(s); }
     if (jobs & WORK_SAVE) {
         *c = s->settings;
         c->check = checksum(&c->magic, 3);
         s->card.seen = s->seen;
         card_file(&s->worker, CFG_PATH, &s->card, sizeof s->card, true);
     }
-    if (lines_watch(&s->lines, s->settings.view & VIEW_LINES, s->settings.view & VIEW_ZOOM, tele_place(s) ? ratio_at(tele_place(s)) : 0)) {
+    struct framed frame;
+    framed_now(s, &frame);
+    const bool other = inside_watch(s, &frame);
+    lines_watch(&s->lines, &frame);
+    if (other || s->lines.overlay.attached || s->settings.xpan || tele_place(s) || s->settings.view & VIEW_ZOOM) {
         pause_ms(200);
         __atomic_fetch_or(&s->worker.jobs, WORK_WATCH, __ATOMIC_SEQ_CST);
     }
@@ -430,15 +452,6 @@ static int tele_set(void *arg, int v)
     if (taken) menu_refresh(&s->menu, ROW_XPAN);
     return 0;
 }
-static int view_get(void *arg) { return ((struct state *)arg)->settings.view & VIEW_LINES; }
-static int view_set(void *arg, int v)
-{
-    struct state *s = arg;
-    if (v < 0 || v > 1) return -1;
-    s->settings.view = (s->settings.view & ~(uint32_t)VIEW_LINES) | (uint32_t)v;
-    changed(s);
-    return 0;
-}
 static int low_get(void *arg) { return !(((struct state *)arg)->settings.view & VIEW_HIGH); }
 static int low_set(void *arg, int v)
 {
@@ -460,13 +473,25 @@ static int zoom_set(void *arg, int v)
     return 0;
 }
 
+static int any_get(void *arg) { return (((struct state *)arg)->settings.view & VIEW_ANY) != 0; }
+static int any_set(void *arg, int v)
+{
+    struct state *s = arg;
+    if (v < 0 || v > 1) return -1;
+    s->settings.view = (s->settings.view & ~(uint32_t)VIEW_ANY) | (v ? VIEW_ANY : 0);
+    changed(s);                                             /* point_keep() moves the point back in, from the worker */
+    return 0;
+}
+
 /* ---- start ---- */
 enum { PICTURE_UNPACK = 0xc05fe28c };
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path);
 int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
 {
     (void)path;
-    static const uint32_t bars[2] = {0xe5940008u, 0xe3a02000u}, plan[2] = {0xe595c594u, 0xe5956598u}, coarse[2] = {0xe92d4010u, 0xe1a0c000u},
+    static const uint32_t phase[2] = {0xe5953594u, 0xe595c598u};
+    static const uint32_t grid[2] = {0xe92d4070u, 0xe24dd028u}, diagonals[2] = {0xe92d48f0u, 0xe24dd018u}, point[2] = {0xe92d4070u, 0xe24dd018u}, places_for[2] = {0xe92d44f0u, 0xe24dd010u}, round[2] = {0xe92d44f0u, 0xe1a06000u};
+    static const uint32_t frame[2] = {0xe92d40f0u, 0xe1a06000u}, plan[2] = {0xe595c594u, 0xe5956598u}, coarse[2] = {0xe92d4010u, 0xe1a0c000u},
         region[2] = {0xe3a02064u, 0xe1c426b0u}, open[2] = {0x48f0e92du, 0x4602b086u}, unpack[2] = {0x0f00f1bbu, 0x983cd03du}, find[2] = {0x4df0e92du, 0x468bb081u};
     const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
     struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
@@ -482,10 +507,6 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     }
     for (unsigned i = 0; i < CODE; i++)
         if (svc->claim(svc, code[i].address, 4, &code[i].stock, EXCLUSIVE) != 0) return 0;
-    for (unsigned i = 0; i < COLOURS; i++) {
-        const uint32_t stock = MOV_R0 | colours[i].stock;
-        if (svc->claim(svc, colours[i].address, 4, &stock, EXCLUSIVE) != 0) return 0;
-    }
     for (unsigned n = 0; n < SLOTS; n++) {
         const uint32_t stock[2] = {name_word(stock_name[n], 0), name_word(stock_name[n], 1)};
         for (unsigned i = 0; i < NAMES; i++) if (svc->claim(svc, names[i][n], 8, stock, EXCLUSIVE) != 0) return 0;
@@ -497,8 +518,11 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     fpl_set_state(s);
     flush();
     if (!jump(svc, 0xc02df1e8u, coarse, (void *)(uintptr_t)fpl_coarse_hook) ||
-        !jump(svc, 0xc0427bbcu, region, (void *)(uintptr_t)fpl_region_hook) || !jump(svc, 0xc02fc5a0u, bars, (void *)(uintptr_t)fpl_wide_hook) ||
-        !jump(svc, 0xc02fc6f0u, bars, (void *)(uintptr_t)fpl_tall_hook) ||
+        !jump(svc, 0xc0427bbcu, region, (void *)(uintptr_t)fpl_region_hook) || !jump(svc, 0xc02fc3e8u, frame, (void *)(uintptr_t)fpl_frame_hook) ||
+        !jump(svc, 0xc03094b0u, grid, (void *)(uintptr_t)fpl_grid_hook) || !jump(svc, 0xc0303270u, diagonals, (void *)(uintptr_t)fpl_diagonals_hook) ||
+        !jump(svc, 0xc0228d28u, phase, (void *)(uintptr_t)fpl_phase_hook) ||
+        !jump(svc, 0xc008b190u, point, (void *)(uintptr_t)fpl_point_hook) ||
+        !jump(svc, 0xc008abc8u, places_for, (void *)(uintptr_t)fpl_ratio_hook) || !jump(svc, 0xc055c980u, round, (void *)(uintptr_t)fpl_round_hook) ||
         !jump(svc, 0xc0436f4cu, plan, (void *)(uintptr_t)fpl_plan_hook)) return 0;
     extend(s);
     uint32_t flags;
@@ -515,13 +539,13 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
         .choices = s->xpan.choices, .arg = s};
     s->rows[ROW_TELE] = (struct row){.kind = ROW_LIST, .n_choices = 3, .title = "1.17x Crop", .get = tele_get, .set = tele_set,
         .choices = s->tele.choices, .arg = s};
-    s->views[0] = "Masked"; s->views[1] = "Lines";
-    s->rows[2] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Crop View", .get = view_get, .set = view_set,
-        .choices = s->views, .arg = s};
     s->zooms[0] = "Zoomed"; s->zooms[1] = "Framed";
-    s->rows[3] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Crop Zoom View", .get = zoom_get, .set = zoom_set,
+    s->rows[2] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Crop Zoom View", .get = zoom_get, .set = zoom_set,
         .choices = s->zooms, .arg = s};
-    s->rows[4] = (struct row){.kind = ROW_TOGGLE, .title = "Low Histogram", .get = low_get, .set = low_set, .arg = s};
+    s->points[0] = "In Frame"; s->points[1] = "Whole Picture";
+    s->rows[4] = (struct row){.kind = ROW_LIST, .n_choices = 2, .title = "Focus Area", .get = any_get, .set = any_set,
+        .choices = s->points, .arg = s};
+    s->rows[3] = (struct row){.kind = ROW_TOGGLE, .title = "Low Histogram", .get = low_get, .set = low_set, .arg = s};
     menu_scroll(&s->menu, ROW_XPAN, &s->xpan);
     menu_scroll(&s->menu, ROW_TELE, &s->tele);
     menu_start(&s->menu, svc, "Crop", s->rows, ROWS);

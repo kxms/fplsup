@@ -3,81 +3,20 @@
 .equ TASK_STACK, 16384          /* it tells the camera of new settings, and that calls whoever listens */
 #include "standalone.S"
 
-.Llines: .word 0
-.global fpl_show_lines          /* void fpl_show_lines(uint32_t on) */
-.type fpl_show_lines, %function
-fpl_show_lines:
-    str r0, .Llines
-    bx lr
-
-/* The live view frame of an aspect ratio is made of two lines (rectangles at
- * sp+16 and sp) and two black bars (sp+48 and sp+32). Both hooks run after the
- * lines and before the bars are placed. fpl_frame() may draw another frame, then
- * the camera's function ends here. With crop lines on, each bar becomes a
- * strip under its line, one pixel wider on both sides: white edged in black. */
-.global fpl_wide_hook           /* bars above and below, from c02fc5a0 */
-.type fpl_wide_hook, %function
-fpl_wide_hook:
-    mov r0, r6                  /* view, ratio, rectangles */
-    mov r1, r5
-    mov r2, r4
-    mov r3, #0
+/* c02fc3e8 places the live view frame of the aspect ratio at work: view, rectangles. True: there is one. */
+.global fpl_frame_hook
+.type fpl_frame_hook, %function
+fpl_frame_hook:
+    push {r0, r1, r4, lr}
     bl fpl_frame
     cmp r0, #0
-    ldrne pc, 3f
-    ldr r12, .Llines
-    cmp r12, #0
-    beq 1f
-    add r12, sp, #16
-    ldm r12, {r0-r3}
-    subs r1, r1, #1
-    movlo r1, #0
-    add r3, r3, #2
-    add r12, sp, #48
-    stm r12, {r0-r3}
-    mov r12, sp
-    ldm r12, {r0-r3}
-    sub r1, r1, #1
-    add r3, r3, #2
-    add r12, sp, #32
-    stm r12, {r0-r3}
-1:  ldr r0, [r4, #8]
-    mov r2, #0
+    pop {r0, r1, r4, lr}
+    movne r0, #1
+    bxne lr
+    push {r4-r7, lr}
+    mov r6, r0
     ldr pc, 2f
-2:  .word 0xc02fc5a8
-3:  .word 0xc02fc5c0
-
-.global fpl_tall_hook           /* bars left and right, from c02fc6f0 */
-.type fpl_tall_hook, %function
-fpl_tall_hook:
-    mov r0, r6                  /* view, ratio, rectangles */
-    mov r1, r5
-    mov r2, r4
-    mov r3, #1
-    bl fpl_frame
-    cmp r0, #0
-    ldrne pc, 3f
-    ldr r12, .Llines
-    cmp r12, #0
-    beq 1f
-    add r12, sp, #16
-    ldm r12, {r0-r3}
-    subs r0, r0, #1
-    movlo r0, #0
-    add r2, r2, #2
-    add r12, sp, #48
-    stm r12, {r0-r3}
-    mov r12, sp
-    ldm r12, {r0-r3}
-    sub r0, r0, #1
-    add r2, r2, #2
-    add r12, sp, #32
-    stm r12, {r0-r3}
-1:  ldr r0, [r4, #8]
-    mov r2, #0
-    ldr pc, 2f
-2:  .word 0xc02fc6f8
-3:  .word 0xc02fc710
+2:  .word 0xc02fc3f0
 
 /* c05e44d0 reads a page (r1) from the camera's page package when it is opened. */
 .global fpl_page_hook
@@ -174,3 +113,90 @@ fpl_plan_hook:
     movne r6, #100
 1:  ldr pc, 2f
 2:  .word 0xc0436f54
+
+/* c03094b0 says where in the view (r1) the grid goes, c0303270 how its diagonals run. Both
+ * write the answer to r0. True: done. */
+.global fpl_grid_hook
+.type fpl_grid_hook, %function
+fpl_grid_hook:
+    push {r0-r2, lr}
+    bl fpl_grid
+    cmp r0, #0
+    pop {r0-r2, lr}
+    bxne lr
+    push {r4-r6, lr}
+    sub sp, sp, #40
+    ldr pc, 2f
+2:  .word 0xc03094b8
+.global fpl_diagonals_hook
+.type fpl_diagonals_hook, %function
+fpl_diagonals_hook:
+    push {r0-r2, lr}
+    bl fpl_diagonals
+    cmp r0, #0
+    pop {r0-r2, lr}
+    bxne lr
+    push {r4-r7, r11, lr}
+    sub sp, sp, #24
+    ldr pc, 2f
+2:  .word 0xc0303278
+
+/* c008b190 makes a focus frame (r0) of a column and a row (r2, the caller's own copy). */
+.global fpl_point_hook
+.type fpl_point_hook, %function
+fpl_point_hook:
+    push {r0-r2, lr}
+    mov r0, r1
+    mov r1, r2
+    mov r2, lr
+    bl fpl_point
+    pop {r0-r2, lr}
+    push {r4-r6, lr}
+    sub sp, sp, #24
+    ldr pc, 2f
+2:  .word 0xc008b198
+
+/* c0228a70 copies settings (r5) for the autofocus; here the crop zoom, to r3 and r12. */
+.global fpl_phase_hook
+.type fpl_phase_hook, %function
+fpl_phase_hook:
+    push {r0-r2, r4}
+    mov r0, r5
+    bl fpl_phase
+    mov r3, r0
+    pop {r0-r2, r4}
+    ldr r12, [r5, #0x598]
+    ldr pc, 2f
+2:  .word 0xc0228d30
+
+/* c008abc8 makes the grid of places for focus points: mode, size and the ratio (r3). */
+.global fpl_ratio_hook
+.type fpl_ratio_hook, %function
+fpl_ratio_hook:
+    push {r0-r2, lr}
+    mov r0, r3
+    bl fpl_ratio
+    mov r3, r0
+    pop {r0-r2, lr}
+    push {r4-r7, r10, lr}
+    sub sp, sp, #16
+    ldr pc, 2f
+2:  .word 0xc008abd0
+
+/* c055c980 is one turn of the screen task: new values, then all that is open is worked out and
+ * drawn. Our changes to a page come after it, and if there are any it takes another turn. */
+.global fpl_round_hook
+.type fpl_round_hook, %function
+fpl_round_hook:
+    push {r0, r1, r4, lr}
+    bl 1f
+    bl fpl_round
+    cmp r0, #0
+    ldmne sp, {r0, r1}
+    blne 1f
+    add sp, sp, #8
+    pop {r4, pc}
+1:  push {r4-r7, r10, lr}
+    mov r6, r0
+    ldr pc, 2f
+2:  .word 0xc055c988
