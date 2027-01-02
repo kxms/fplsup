@@ -261,6 +261,22 @@ void fpl_lut_boot_task_failed(void)
     atomic_store_explicit(&boot_phase, BOOT_FAILED, memory_order_release);
 }
 
+/* The hook is at the head of the screen task's loop, which then waits without a
+ * timeout. With a still picture nothing would start until a menu opens, so ask
+ * for a redraw. Its event stays set until the task takes it. Without a screen
+ * object the task has not started yet and meets the hook by itself; do not
+ * construct the object here. */
+static void wake_screen_task(void)
+{
+    /* Publish GUI_PENDING before looking, the starting task does the reverse. */
+    atomic_thread_fence(memory_order_seq_cst);
+    if (!(*(const volatile uint32_t *)0xc3782bbcu & 1u))
+        return;
+    const uint32_t screen = ((uint32_t (*)(void))0xc0523fb0u)();
+    ((void (*)(uint32_t, uint32_t))0xc05244c0u)(screen, 2u);
+    ((void (*)(uint32_t))0xc05244f8u)(screen);
+}
+
 void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
 {
     if (atomic_load_explicit(&boot_phase, memory_order_acquire) != BOOT_READING)
@@ -327,6 +343,7 @@ void fpl_lut_boot_prepare(uint32_t journal, uint32_t core)
     }
     owner_core = core;
     atomic_store_explicit(&boot_phase, BOOT_GUI_PENDING, memory_order_release);
+    wake_screen_task();
 }
 
 static _Atomic int activation_result = INT32_MIN;
