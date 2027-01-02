@@ -105,6 +105,14 @@ class Menu:
         for a, f in ((facts + 0x100, lambda *_: 16), (0xC008D608, zero), (0xC0068620, zero), (0xC001CF78, zero), (0xC001E640, lambda *_: facts + 0x200),
                      (0xC0029120, zero), (0xC0203B70, zero), (0xC0203D60, lambda *_: facts + 0x200)):
             self.stub(a, f)
+        for a in (0xC0021B20, 0xC0021B60): self.stub(a, lambda *_: facts + 0x800)     # INFO asks for the settings at work
+        self.peaking = 0xFFFF                           # the camera's setting that Rangefinder shows
+        def peaking(obj, value, *_): self.peaking = value; return 0
+        self.enlarge = 0
+        # Face/Eye Detection, whose kept answer is dropped: the way to its object, as features/focus.h goes it.
+        self.put(facts + 0xC00, facts + 0xC20); self.put(facts + 0xC24, facts + 0xD00); self.put(facts + 0xDE4, facts + 0xEF0)
+        self.stub(facts + 0xEF0, lambda *_: facts + 0xC40)
+        for a, f in ((0xC0055120, lambda *_: facts + 0xC00), (0xC0057C78, lambda *_: self.enlarge), (0xC0057C40, lambda o, v, *_: setattr(self, "enlarge", v) or 0), (0xC0058300, lambda *_: self.peaking), (0xC00582C8, peaking)): self.stub(a, f)
         if not known: self.put(SHOW + 0x20, self.word(SHOW + 0x20) ^ 1)     # any other loader
         assert self.call(INIT, STATE, 0x8000, HEAP) == STATE
         self.put(STATE, 7)
@@ -162,7 +170,9 @@ class Menu:
         assert self.cpu.reg_read(UC_ARM_REG_PC) == STOP and self.cpu.reg_read(UC_ARM_REG_SP) == STACK
         return self.cpu.reg_read(UC_ARM_REG_R0)
     def alloc(self, heap, n, *_):
-        self.heap += (n + 63) & ~63; return self.heap - ((n + 63) & ~63)
+        self.heap += (n + 63) & ~63; at = self.heap - ((n + 63) & ~63)
+        # The features see it 0x80000000 higher (spare in standalone.h).
+        return at - 0x80000000 if self.cpu.reg_read(UC_ARM_REG_LR) >= BLOCKS else at
     def post(self, _, name, value, *__):
         name = self.text(name); assert name in self.vars or not self.watch or name.startswith("FT_"), name
         kind = next(k for k, n in self.names if n == name)
@@ -254,7 +264,8 @@ def values(menu, title):
     menu.list(title, [-1] * 20, take=False); assert now() == start         # leaving a list changes nothing
     found = list(dict.fromkeys(menu.list(title, [-1] * 20 + [1] * 20, take=False)[20:])); assert now() == start
     if found[-1] in ("Forget", "Start Over", "Save Now"):                   # does something and leaves the value alone
-        menu.list(title, [1] * 20); full(now()); assert now()["value"] == start["value"] or found[-1] != "Save Now"
+        menu.list(title, [1] * 20); full(now()); assert now()["value"] == start["value"] or found[-1] != "Save Now" or title == "Report"
+    if title == "Report": assert now()["value"] == "Saving"; return ["Not Saved", "Save Now"]
     for i, v in enumerate(found):
         if v in ("Forget", "Start Over", "Save Now"): continue
         assert menu.list(title, [-1] * 20 + [1] * i)[-1] == v
@@ -272,7 +283,7 @@ def check(files):
     assert all(n == 1 for n in menu.rows.values()), menu.rows
     seen = {}
     for title in titles:
-        if title == "HDR": continue
+        if title in ("HDR", "Eye Crosshair"): continue      # one switch, no page
         k, _ = menu.go(title); tab = menu.tab() if len(titles) > 6 else 0
         assert menu.open(title) == "FT_Sub" and menu.text(menu.heading) == title
         rows = [r[2] for r in menu.pages()]
@@ -287,6 +298,13 @@ def check(files):
         assert menu.open(title) == "FT_Sub"; menu.back(menu=False); menu.back(menu=False); assert menu.pages() == home
         assert menu.open("HDR") == "FT_HDR" and menu.vars["PH_N0"] == "HDR Strength"
         menu.back(menu=False); assert menu.pages() == home
+    if "Camera Info" in titles:             # the report has every feature, though it is made while its own page is open
+        d = bytes(menu.cpu.mem_read(HEAP, menu.heap - HEAP)); text = d[d.index(b"Camera Info 1 for"):].split(b"\0")[0].decode().split("[Features]\r\n")[1].split("\r\n\r\n")[0].split("\r\n")
+        told = {}
+        for l in text:
+            if not l.startswith("  "): told[l.split(" = ")[0]] = own = []
+            else: own.append(l[2:].split(" = ")[0]); assert l.split(" = ")[1], l
+        assert {t: told[t] for t in seen if t != "Camera Info"} == {t: list(v) for t, v in seen.items() if t != "Camera Info"} and "Camera Info" not in told, told
     return menu, seen
 
 
@@ -301,7 +319,16 @@ if __name__ == "__main__":
 
     # With another loader, or a page file without our page, every setting has its own row.
     want = [t for m in seen.values() for t in m] + ["HDR"]
+    # That page has room for seven tab marks of five rows each. Later tabs have no mark, but open too.
     for flat in (Menu(FILES, known=False), Menu(FILES, pages=OLD)):
+        if len(want) > 35:
+            rows = []
+            for _ in range(1 + (len(want) - 1) // 5):
+                rows += [r for k in range(6) if (r := flat.slot("FT", k))]; flat.write("FT_Key", 11)
+            assert sorted(r["title"] for r in rows) == sorted(want) and len(flat.tabs()) == 7
+            for r in rows:
+                if not r["jump"]: full(r)
+            continue
         rows = [r[2] for r in flat.pages()]
         assert sorted(r["title"] for r in rows) == sorted(want)
         for r in rows:

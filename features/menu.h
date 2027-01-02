@@ -25,7 +25,10 @@ enum { MENU_POST = -0x7c, MENU_TAB = 0x3330, MENU_TAB_13 = 0x33c0, SLOT_FROM_TAB
 /* in the loader's state */
 enum { MENU_COUNT = 0x4a34, MENU_LIST = 0x4a38, MENU_HOME = 0x4d64, MENU_PAGE = 0x4d68 };
 enum { MENU_VARIABLES = 218, MENU_SHOWN = 6, MENU_TITLE_ROW = 5, MENU_TABS = 98, MENU_TABS_END = 126 };    /* in the page file */
-enum { MENU_MOST = 8, MENU_TEXT = 24 };
+#ifndef FPL_MENU_ROWS                   /* a feature with more settings says so before it includes this */
+#define FPL_MENU_ROWS 8
+#endif
+enum { MENU_MOST = FPL_MENU_ROWS, MENU_TEXT = 24 };
 enum { TELL_BACK = 0, TELL_OPEN = 1, TELL_UP = 11, TELL_DOWN = 21, TELL_CLOSED = 31, TELLS = 41 };
 
 /* A setting with more than three values: the list shows three and scrolls. */

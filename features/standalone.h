@@ -72,6 +72,17 @@ struct worker {
     void *context;
     uint32_t jobs, running;
 };
+/* Memory of the camera's own, for what would not fit into a feature file's 64 KB: its
+ * big heap, where the loader puts the files themselves, through the same view of it.
+ * Cleared; kept until power-off. 0 when there is none. */
+static SMALL void *spare(uint32_t bytes)
+{
+    const uint32_t raw = CALL(uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t), 0xc001d038u)(CALL(uint32_t (*)(uint32_t), 0xc001cf78u)(0), bytes + 64, 0, 0, 0);
+    if (raw < 0x40000000u || raw > 0x80000000u - 64 - bytes) return 0;
+    volatile uint32_t *const p = (volatile uint32_t *)(uintptr_t)(((raw + 63) & ~63u) + 0x80000000u);
+    for (uint32_t i = 0; i < bytes / 4; i++) p[i] = 0;
+    return (void *)(uintptr_t)p;
+}
 static SMALL bool card_file(struct worker *w, const char *path, void *data, uint32_t bytes, bool writing)
 {
     const uintptr_t manager = CALL(uintptr_t (*)(void), 0xc04408b8u)();

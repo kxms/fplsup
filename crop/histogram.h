@@ -2,8 +2,11 @@
  * has them. The camera keeps the place twice: the frame in the live view page
  * (big-endian floats) and the curve in a table of the drawing code. Both change
  * just before the camera reads the page, so they always belong together. It
- * keeps one page at a time: after a menu or playback the live view is read again. */
-enum { PAGES = 2, PAGE_BYTES = 848, PAGE_OPEN = 0xc05e44d0 };
+ * keeps one page at a time: after a menu or playback the live view is read again.
+ * The loader has a page of its own for the medium size, with names for its HDR photos: a
+ * copy, made before this file changes anything, that takes the camera's place as soon as
+ * live view closes. So the page is looked for where the camera is about to read it. */
+enum { PAGES = 2, PAGE_BYTES = 848, PAGE_OPEN = 0xc05e44d0, PAGE_PACKAGE = 0xc18d01a0 };
 
 struct edit { uint16_t at, stock, low; };
 enum { MEDIUM = 32, LARGE = 34 };
@@ -24,11 +27,11 @@ static const struct edit edits[MEDIUM + LARGE] = {
 };
 static const struct page {
     char name[16];
-    uint32_t address, sum, curve;       /* its part of the page, the two places of the curve */
+    uint32_t begin, address, sum, curve;        /* the page, its part of it, the two places of the curve */
     uint32_t first, count, y;           /* its edits; the curve's place */
 } pages[PAGES] = {
-    {"LV_STILL_MEDIUM", 0xc1f4ff2cu, 0x433670b1u, 0xc2f3d428u, 0, MEDIUM, 179},
-    {"LV_STILL_LARGE", 0xc1f00670u, 0x3d059274u, 0xc2f3d458u, MEDIUM, LARGE, 257},
+    {"LV_STILL_MEDIUM", 0xc1f29908u, 0xc1f4ff2cu, 0x433670b1u, 0xc2f3d428u, 0, MEDIUM, 179},
+    {"LV_STILL_LARGE", 0xc1eda02cu, 0xc1f00670u, 0x3d059274u, 0xc2f3d458u, MEDIUM, LARGE, 257},
 };
 static const uint32_t low_curve[4] = {684, 563, 332, 54};       /* the same as in cine */
 
@@ -71,4 +74,44 @@ static void page_place(const struct page *p, bool low)
         stock_curve(p, kind, place);
         for (unsigned i = 0; i < 4; i++) WORD(p->curve + 24 * kind + 4 * i) = low ? low_curve[i] : place[i];
     }
+}
+
+static bool same_text(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static bool ui_ram(uint32_t at, uint32_t bytes) { return !(at & 3) && at >= 0xc3000000u && at <= 0xc8000000u - bytes; }
+/* The histogram's part of a page, high or low. */
+static SMALL bool page_same(const uint8_t *is, const struct page *p)
+{
+    const uint8_t *const stock = (const uint8_t *)(uintptr_t)p->address;
+    const struct edit *e = edits + p->first, *const end = e + p->count;
+    for (unsigned i = 0; i < PAGE_BYTES;) {
+        if (e < end && e->at == i) {
+            const uint32_t v = is[i] | (uint32_t)is[i + 1] << 8 | (uint32_t)is[i + 2] << 16 | (uint32_t)is[i + 3] << 24;
+            if (v != page_number(e->stock) && v != page_number(e->low)) return false;
+            i += 4; e++;
+        } else {
+            if (is[i] != stock[i]) return false;
+            i++;
+        }
+    }
+    return true;
+}
+/* Where that part is in what the camera reads next, or 0. page: name at 2, reader at 9; the reader's list as c05e44d0 uses it. */
+static SMALL uint32_t page_part(const uint32_t *page, const struct page *p)
+{
+    enum { AROUND = 8192 };
+    const uint32_t reader = page[9], count = ui_ram(reader, 0xb8) ? WORD(reader + 0xa8) : 0, list = count ? WORD(reader + 0xac) : 0;
+    if (!count || count > 1024 || !ui_ram(list, 44 * count)) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t name = WORD(list + 44 * i + 4), begin = WORD(list + 44 * i + 8) + PAGE_PACKAGE;
+        if (name < 0xc0000000u || name > 0xc8000000u - 64 || !same_text((const char *)(uintptr_t)name, p->name)) continue;
+        if (begin == p->begin) return p->address;
+        const uint32_t part = begin + (p->address - p->begin);
+        if (begin < 0xc3000000u || begin > 0xc8000000u - 0x100000) return 0;
+        for (uint32_t far = 0; far < AROUND; far++) {
+            if (page_same((const uint8_t *)(uintptr_t)(part + far), p)) return part + far;
+            if (page_same((const uint8_t *)(uintptr_t)(part - far), p)) return part - far;
+        }
+        return 0;
+    }
+    return 0;
 }
