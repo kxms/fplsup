@@ -40,15 +40,19 @@ static void row_sums(const uint8_t *row, unsigned width, uint32_t sum[2])
     }
 }
 
+/* The offsets of 14-bit photos are in counts. One count of 12 bits is more than the noise
+ * of a row, so there they are in ROWS_FINER parts of a count: plan.c spreads them. */
+enum { ROWS_FINER = 32 };
 /* Each row is compared with the rows of the same colours 2 and 4 further up
  * and down, in 32 columns. Interleaved halves of the columns must agree: only
- * their common part is the row's own offset. Returns that part in counts. */
+ * their common part is the row's own offset. Returns that part in counts of 14 bits. */
 float rows_find(const struct band_image *im, struct rows_work *w, const struct band_plan *plan)
 {
-    const unsigned stride = band_stride(im), wide = im->width / ROWS_COLUMNS & ~7u, bytes = wide / 4 * 7;
-    if (im->format != 1 || !band_supported(im)) return 0;
+    const bool twelve = !im->format;
+    const unsigned stride = band_stride(im), wide = im->width / ROWS_COLUMNS & ~7u, bytes = twelve ? wide / 2 * 3 : wide / 4 * 7;
+    if (im->format > 1 || !band_supported(im)) return 0;
     const bool light = plan->fine || plan->broad;
-    const float black = (float)(limits(1).black * (int)(wide / 2));
+    const float black = (float)(limits(im->format).black * (int)(wide / 2)), parts_of = twelve ? 64 : 16;
     float size[ROWS_COLUMNS], total = 0;
     const float unit = 0.25f / (float)wide;
     unsigned parts = 0;
@@ -65,7 +69,8 @@ float rows_find(const struct band_image *im, struct rows_work *w, const struct b
             }
             for (unsigned k = 0; k < ROWS_COLUMNS; k++, row += bytes) {
                 uint32_t sum[2];
-                row_sums(row, wide, sum);
+                if (twelve) { struct taken t; take(row, 0, wide / 8, 8, 0, &t); sum[0] = t.sum[0]; sum[1] = t.sum[1]; }
+                else row_sums(row, wide, sum);
                 if (light) {
                     if (plan->fine) for (unsigned c = 0; c < 2; c++)
                         gain[c] = 1 / plan_level(&l, fine_column(im, ((float)k + 0.5f) * (float)wide), c);
@@ -82,7 +87,7 @@ float rows_find(const struct band_image *im, struct rows_work *w, const struct b
             for (unsigned i = 0; i < 5; i++) rows[i] = w->ring[(y - 8 + 2 * i) & 15];
             band_judge(rows, size, unit, sum);
             for (unsigned h = 0; h < 2; h++) {
-                const float v = 16 * sum[h] / sum[2 + h];
+                const float v = parts_of * sum[h] / sum[2 + h];
                 w->half[h][at] = (int16_t)(v > 1600 ? 1600 : v < -1600 ? -1600 : v);
             }
         }
@@ -97,9 +102,11 @@ float rows_find(const struct band_image *im, struct rows_work *w, const struct b
         const float most = 3.5f * rootf(all / (float)n);    /* more is a line in the scene */
         for (unsigned i = 0; i < n; i++) {
             const float v = 0.5f * (float)(w->half[0][i] + w->half[1][i]);
-            w->offset[from + i] = (int8_t)-(((absf(v) > most ? 0 : (int)(v * share)) + 8) >> 4);
+            const int part = absf(v) > most ? 0 : (int)(v * share);
+            const int up = twelve ? part / (64 / ROWS_FINER) : (part + 8) >> 4;
+            w->offset[from + i] = (int8_t)-(up > 127 ? 127 : up < -127 ? -127 : up);
         }
         total += rootf(both / (float)n); parts++;
     }
-    return total / (16 * (float)parts);
+    return total / (16 * (float)parts);                         /* 64 to a count of 12 bits is the same */
 }

@@ -41,7 +41,7 @@ const fs = require('node:fs');
     const rect = s.getBoundingClientRect();
     return [s.id, Math.round(rect.bottom-s.querySelector('footer').getBoundingClientRect().bottom)];
    }));
-   assert.equal(sizes.length, 16);
+   assert.equal(sizes.length, 19);
    for (const [id, space] of sizes) assert.ok(space >= 40, id+' footer too close to print edge');
    console.log(lang, sizes.length, 'chapters passed');
    assert.ok(await page.evaluate(()=>[...document.images].every(i=>i.naturalWidth===1024&&i.naturalHeight===682)));

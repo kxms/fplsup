@@ -7,9 +7,11 @@ import zlib
 from build_dynamic import encode
 
 ROOT = Path(__file__).resolve().parents[1]
-# Only crop is a regular feature. Other sources are reviewed as separate PRs.
+# Modules in testing/ are opt-in experiments.
 MODULES = {
-    "crop": ("crop", "CROP", 3),
+    "crop": ("crop", "CROP", 12),
+    "eyefocus": ("eyefocus", "EYE", 13),
+    "camerainfo": ("camerainfo", "INFO", 16),
     "flicker": ("testing/flicker", "FLICKER", 4),
     "autofocus": ("testing/autofocus", "AF-C", 5),
     "grain": ("testing/grain", "GRAIN", 6),
@@ -17,6 +19,7 @@ MODULES = {
     "halation": ("testing/halation", "HALO", 8),
     "doubleexp": ("testing/doubleexp", "DOUBLE", 9),
     "highlight": ("testing/highlight", "HIGHLGT", 10),
+    "trapfocus": ("testing/trapfocus", "TRAP", 15),
 }
 
 
@@ -45,7 +48,7 @@ def build_addons(catalog):
             raise ValueError(f"Invalid standalone module {stem}")
         ids.add(identity)
         total += allocation + 64
-        catalog.addons[key] = dict(pr=pr, files=[
+        catalog.addons[key] = dict(pr=pr, testing=folder.startswith("testing/"), files=[
             record(f"SD/fpSup/{stem}.BIN", raw),
             record(f"Modules/{stem}.md", (ROOT / folder / "README.md").read_bytes()),
         ])

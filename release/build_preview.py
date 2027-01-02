@@ -239,8 +239,8 @@ def instructions(mode, lut_profile, display, developer, language, hdr=False, hdr
     text.insert(2, "更新时先移走旧功能 BIN（含改名副本），保留 LUT 库和设置。只安装可信模块。" if language == "zh" else
                 "Before updating, remove old feature BINs, including renamed copies. Keep your LUT library and settings. Install only trusted modules.")
     if lut_profile != "none":
-        text.append("若勾选裁切或测试模块，在「系统 → fpSup」中设置。详见包内 Modules 目录。更新时请移走旧模块，建议一次只试一个测试模块。" if language == "zh" else
-                    "Configure optional crop and test modules in SYSTEM → fpSup. See the included Modules folder when selected. Remove old feature BINs before updating. Try one test module at a time.")
+        text.append("在「系统 → fpSup」中设置选装模块。详见包内 Modules 目录。更新时请移走旧模块，建议一次只试一个测试模块。" if language == "zh" else
+                    "Configure optional modules in SYSTEM → fpSup. See the included Modules folder when selected. Remove old feature BINs before updating. Try one test module at a time.")
     return ("\n\n".join(text) + "\n").encode("utf-8")
 
 

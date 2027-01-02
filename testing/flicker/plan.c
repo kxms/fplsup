@@ -67,6 +67,56 @@ static void shift(uint8_t *row, uint32_t width, const int16_t (*gains)[2], int o
     band_line(row, width, 1, gains, 0, offset);
 }
 
+/* A 12-bit row gets a part of a count: that part of its pixels one count, by chance. In
+ * every 256 pixels their number is exact. Next to white or at a dead pixel a stretch is left as it was. */
+#ifdef __arm__
+extern uint32_t band_add12(uint8_t *row, uint32_t groups, const uint64_t *patterns, uint32_t less);
+#else
+static uint32_t band_add12(uint8_t *row, uint32_t groups, const uint64_t *patterns, uint32_t less)
+{
+    uint32_t high = 0;
+    for (; groups; groups--, row += 6, patterns++) {
+        uint64_t v = 0;
+        for (unsigned i = 0; i < 8; i++) v = v << 8 | row[i];
+        if (less) v -= *patterns;
+        high |= (v & v << 1 & v << 2 & 0x8008008008000000u) != 0;       /* also what fell below 0 */
+        if (!less) v += *patterns;
+        for (unsigned i = 0; i < 8; i++) row[i] = (uint8_t)(v >> (56 - 8 * i));
+    }
+    return high;
+}
+#endif
+enum { SPREAD = 256, SPREAD_GROUPS = SPREAD / 4 };
+static void spread_order(uint8_t order[SPREAD])
+{
+    uint32_t r = 1;
+    for (unsigned i = 0; i < SPREAD; i++) order[i] = (uint8_t)i;
+    for (unsigned i = SPREAD - 1; i; i--) {
+        r = r * 1664525u + 1013904223u;
+        const unsigned j = (r >> 16) % (i + 1);
+        const uint8_t v = order[i]; order[i] = order[j]; order[j] = v;
+    }
+}
+static void spread(uint8_t *row, uint32_t width, uint32_t y, int offset, const uint8_t order[SPREAD])
+{
+    uint64_t patterns[SPREAD_GROUPS];
+    const unsigned size = (unsigned)(offset < 0 ? -offset : offset), whole = size / ROWS_FINER, part = size % ROWS_FINER * (SPREAD / ROWS_FINER);
+    unsigned at = y * 2654435761u >> 24;
+    for (unsigned g = 0; g < SPREAD_GROUPS; g++) {
+        uint32_t all[2];
+        for (unsigned i = 0; i < 2; i++) {          /* two pixels: 24 bits */
+            const uint32_t a = whole + (order[at++ & 255] < part), b = whole + (order[at++ & 255] < part);
+            all[i] = a << 12 | b;
+        }
+        patterns[g] = (uint64_t)all[0] << 40 | (uint64_t)all[1] << 16;
+    }
+    for (; width; row += SPREAD / 2 * 3) {
+        const uint32_t n = width < SPREAD ? width : SPREAD;
+        if (band_add12(row, n / 4, patterns, offset < 0)) band_add12(row, n / 4, patterns, offset >= 0);
+        width -= n;
+    }
+}
+
 void plan_correct(const struct band_image *im, const struct band_plan *p)
 {
     const uint32_t stride = band_stride(im), blocks = (im->width + FINE_BLOCK - 1) / FINE_BLOCK;
@@ -78,8 +128,11 @@ void plan_correct(const struct band_image *im, const struct band_plan *p)
         left[b] = (uint8_t)k;
         part[b] = (uint8_t)(x < 0 ? 0 : x > FINE_COLUMNS - 1 ? 128 : (x - (float)k) * 128 + 0.5f);
     }
+    const bool twelve = !im->format;
+    uint8_t order[SPREAD];
+    if (twelve && p->rows) spread_order(order);
     for (uint32_t y = 0; y < im->height; y++) {
-        const int offset = p->rows ? p->rows->offset[y] : 0;
+        const int noise = p->rows ? p->rows->offset[y] : 0, offset = twelve ? 0 : noise;
         unsigned step = 0;
         gains[0][0] = gains[0][1] = 0;
         if (p->fine || p->broad) {
@@ -98,8 +151,9 @@ void plan_correct(const struct band_image *im, const struct band_plan *p)
                 gains[0][0] = (int16_t)plan_gain(&l, 0, 0); gains[0][1] = (int16_t)plan_gain(&l, 0, 1);
             }
         }
-        if (!offset && !step && !gains[0][0] && !gains[0][1]) continue;
         uint8_t *const row = im->data + y * stride;
+        if (twelve && noise) spread(row, im->width, y, noise, order);
+        if (!offset && !step && !gains[0][0] && !gains[0][1]) continue;
         const int16_t (*const g)[2] = (const int16_t (*)[2])gains;
         /* From 32 on the numbers next to the top eighth would differ by one. */
         if (im->format == 1 && !step && !gains[0][0] && !gains[0][1] && (unsigned)(offset + 31) < 63) shift(row, im->width, g, offset);

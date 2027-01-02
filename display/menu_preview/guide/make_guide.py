@@ -27,9 +27,9 @@ def num(i):
 def group(i):
     if i == 2:
         return tr("入门|Getting started")
-    if i <= 6:
+    if i <= 7:
         return tr("拍摄与色彩|Shooting and color")
-    if i <= 9:
+    if i <= 11:
         return tr("显示与系统|Display and system")
     return tr("测试功能|Experimental features")
 

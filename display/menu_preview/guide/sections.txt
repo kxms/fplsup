@@ -1,8 +1,8 @@
 @start stable-#/home-1
 安装与菜单|Installation and menus
 MENU → SYSTEM → fpSup
-fpSup 菜单随安装的功能变化。屏幕翻转等显示工具见第 7 页。|The fpSup menu lists installed features. For Screen Flip and other display tools, see page 7.
-+在卡包组合器选择功能，下载并解压。裁切和测试功能所需的 LUT 菜单会自动加入。|Select features in the card composer, download the package and unzip it. Crop and test features include the required LUT menu.
+fpSup 菜单随安装的功能变化。屏幕翻转等显示工具见第 8 页。|The fpSup menu lists installed features. For Screen Flip and other display tools, see page 8.
++在卡包组合器选择功能，下载并解压。需要 LUT 菜单时网页会自动添加。|Select features in the card composer, download the package and unzip it. The composer includes the LUT menu when needed.
 +关机并备份 SD 卡。更新时先移走 fpSup 文件夹中的旧功能 BIN 和改名副本，保留 LUT、LUTDATA 和个人设置。|Turn off the camera and back up the card. When updating, remove old feature BINs and renamed copies from fpSup. Keep LUT, LUTDATA and your settings.
 +将 SD 文件夹内的内容复制到卡根目录。装卡开机，按 MENU，在 SYSTEM 向右翻到 fpSup。|Copy the contents of SD to the card root. Insert the card, turn on the camera and press MENU. Page right through SYSTEM to fpSup.
 =↑ ↓ / ← →|上下选择项目。在页码栏左右翻页。|Move up or down to select an item. Move left or right on the tab bar to change pages.
@@ -16,8 +16,9 @@ MENU → SYSTEM → fpSup → Crop
 +为两种裁切分配不同的比例，例如 XPan 选 for 21:9，1.17x 选 for 16:9。若选同一比例，后设的生效。|Assign different ratios, such as for 21:9 for XPan and for 16:9 for 1.17x. If both use the same ratio, the last assignment wins.
 +在 STILL → MENU → SHOOT 2 → 纵横比或 QS 中选用 XPan 或 1.17x。|Select XPan or 1.17x in STILL → MENU → SHOOT 2 → Aspect Ratio or via QS.
 =XPan Crop|65:24 宽幅，全尺寸为 9520 × 3512。|65:24 panorama. Full size is 9520 × 3512.
-=1.17x Crop|全尺寸为 8128 × 5400。24 mm 镜头可获得约 28 mm 的视角。|Full size is 8128 × 5400. A 24 mm lens frames like a 28 mm lens.
-=Crop View|Masked 遮黑框外区域，Lines 显示框线并保留框外取景。|Masked hides the area outside the frame. Lines keeps it visible.
+=1.17x Crop|全尺寸为 8112 × 5392。24 mm 镜头可获得约 28 mm 的视角。|Full size is 8112 × 5392. A 24 mm lens frames like a 28 mm lens.
+=Crop Zoom View|选 Framed 保留框外画面。用原厂 Outer Frame 设置遮黑或半透明。|Framed shows the full view. Use Outer Frame to darken or hide the area outside the frame.
+=Focus Area|In Frame 限制在框内选点，Whole Picture 允许框外选点。|In Frame limits focus points to the crop. Whole Picture allows points outside it.
 =Low Histogram|使用 21:9 或 XPan 时，将直方图和波形移至画面下方。|Moves the histogram and waveform below the image in 21:9 or XPan.
 !等写卡完成后再更改设置。选 Off 恢复原比例。|Wait for card writes to finish before changing settings. Select Off to restore the original ratio.
 
@@ -42,7 +43,7 @@ MENU → SYSTEM → fpSup → Hybrid Zoom (Photo)
 =Focal Length Display|On 显示裁切后的等效焦距，Off 显示镜头焦距。|On shows the effective focal length. Off shows the optical focal length.
 !触屏对焦后若视角复原，半按快门可恢复裁切。|If touch focus resets the view, half-press the shutter to restore the crop.
 
-@lut pages-#/home-2
+@lut stable-#/home-1
 LUT 调色|LUTs
 MENU → SYSTEM → fpSup → LUT manager
 将 .cube 文件导入相机，按 COLOR 选用。|Import .cube files for use in the COLOR menu.
@@ -52,6 +53,17 @@ MENU → SYSTEM → fpSup → LUT manager
 =TONE|新版 LUT 支持调节影调。|Adjust tone with the adjustable LUT package.
 =COLOR|新版可在详情页调节对比度、锐度和饱和度。每个 LUT 独立保存。|The adjustable version saves contrast, sharpness and saturation per LUT in COLOR details.
 !更新时保留 fpSup/LUT/ 原文件和 fpSup/LUTDATA/ 转换缓存。|Keep the originals in fpSup/LUT/ and the cache in fpSup/LUTDATA/ when updating.
+
+@eye pages-#/eye-focus
+眼部对焦辅助|Eye Focus
+MENU → SYSTEM → fpSup → Eye Focus
+手动对焦时也可识别人眼，并在合焦时显示绿色提示。|Keep eye detection active in manual focus. Green indicates focus.
++开启 Eye Crosshair。画面中有多个目标时，开启 Choose Among Faces，用左右键选择人脸或眼睛。|Turn on Eye Crosshair. With several subjects, enable Choose Among Faces and use Left or Right to select a face or eye.
+=Eye Confirm|手动对焦时，转动对焦环直到十字变绿。|In MF, turn the ring until the crosshair turns green.
+=Eye Confirm Zone|Exact 判定更严格，Wide 允许更大的偏差。|Exact requires closer focus. Wide allows more tolerance.
+=Enlarge on Eye|转动对焦环时自动放大眼部。|Magnify the eye as you turn the focus ring.
+=Enlarged View Follows|放大区域跟随眼睛移动，合焦时边框变绿。|The magnified area follows the eye. Its border turns green at focus.
+!只检测所选人脸的眼睛。暗处可能无法显示合焦提示。|Only the selected face is checked for eyes. Focus confirmation may be unavailable in low light.
 
 @tools stock/MainY2-still-# stock/Y2_5-still-# stock/Y2_5_1-still-# tools-#
 进入 TOOLS|Opening TOOLS
@@ -70,7 +82,7 @@ STILL → MENU → SYSTEM 2 → 显示模式设置 → 自定义 1 → TOOLS|STI
 @display tools-#
 显示工具|Display tools
 MENU → SYSTEM 2 → 显示模式设置 → 自定义 1–4 → 开启 → 右键 → TOOLS|MENU → SYSTEM 2 → Mode Settings → Custom 1–4 → On → Right → TOOLS
-每个显示模式可独立设置取景效果。进入步骤见第 7 页。|Each display mode has its own settings. See page 7 for the steps.
+每个显示模式可独立设置取景效果。进入步骤见第 8 页。|Each display mode has its own settings. See page 8 for the steps.
 +在 TOOLS 中设置所需项目，返回取景后按显示模式键切换。|Set the options under TOOLS. In live view, press the display mode button to switch views.
 =Desqueeze|按镜头选择 1.33×、1.6× 或 2×。仅还原取景比例，文件保留原始挤压。|Choose 1.33×, 1.6× or 2× to match the lens. Recordings retain the squeeze.
 =Screen Flip|180 旋转半圈，Mirror 水平镜像，180+Mirror 同时应用两者。|180 rotates the screen half a turn. Mirror flips it horizontally. 180+Mirror combines both.
@@ -86,6 +98,15 @@ MENU → SYSTEM 2 → 显示模式设置 → 自定义 1–4 → 开启 → 右�
 =Instant Start|关机后保留电池，可加快下次开机。|Leave the battery installed for a faster restart.
 !长曝光为实验功能。M 挡和 B 门最高可设 500 秒，实际曝光时长尚未确认。回退版本前请调回 30 秒以内。|M and Bulb allow up to 500 seconds experimentally. Actual duration is unconfirmed. Set 30 seconds or less before reverting.
 
+@info pages-#/camera-info
+相机信息|Camera Info
+MENU → SYSTEM → fpSup → Camera Info
+将相机设置、已加载模块的设置和最近八张照片的处理参数保存到 SD 卡，便于反馈问题。|Save camera and module settings plus processing details for the last eight photos to help report a problem.
++拍摄后，选 Report → Save Now，等待写卡结束。|After shooting, choose Report → Save Now. Wait for the write to finish.
++关机后取卡，在 fpSup 文件夹中打开最新的 INFO 文件。|Turn the camera off, remove the card and open the latest INFO file in the fpSup folder.
+=INFO0.TXT|再次保存时序号递增，已有报告会保留。|Each new report uses the next number. Existing reports are kept.
+!报告不含照片、机身序列号或文件名。分享前请检查内容。|Reports omit images, the camera serial number and filenames. Review the contents before sharing.
+
 @af pages-#/af-c
 AF-C 连续追焦|AF-C tracking
 MENU → SYSTEM → fpSup → AF-C
@@ -96,7 +117,6 @@ MENU → SYSTEM → fpSup → AF-C
 =Stable|约 1.5 秒，适合主体短暂被遮挡的场景。|About 1.5 s. Holds focus through brief obstructions.
 =Tracking|约 0.2 秒，适合快速切换主体。|About 0.2 s for quick subject changes.
 =AF Face/Eye Hold|延长人脸与眼部跟踪的保持时间。|Holds face and eye tracking longer.
-=Eye Crosshair|在照片取景中用十字标出眼睛。|Marks the detected eye with a crosshair in stills.
 !AF-C Tuning 设为 Off 可恢复原厂设置。AF-S 不受影响。|Turn off AF-C Tuning to restore the original settings. AF-S is unaffected.
 
 @double pages-#/double-exposure
@@ -127,6 +147,7 @@ MENU → SYSTEM → fpSup → Film Grain
 MENU → SYSTEM → fpSup → Flicker
 减少人工照明下的明暗条带和高感光度下的行噪。|Reduce bands under artificial light and row noise at high ISO.
 +使用 A 或 P 挡和自动 ISO，开启 Flicker Shutter。检测到市电频闪时，相机会调整自动快门限制。|Use A or P with Auto ISO. Turn on Flicker Shutter to adjust shutter limits when mains flicker is detected.
+=Flicker Warning|S 或 M 挡可能出现条带时，快门速度闪烁。|In S or M the shutter speed blinks when banding is likely.
 =Flicker Band Fix|Auto 自动判断，Always 每张都修正，Off 关闭。|Auto detects bands. Always applies correction to every frame. Off disables it.
 =Row Noise Fix|选 ISO 1600+ 或 ISO 400+ 设定起始感光度。Off 关闭。|Start at ISO 1600+ or ISO 400+. Off disables correction.
 =Flicker Rate Match|根据光源频率调整后续快门。换光源后选 Flicker Measured → Forget 清除记录。|Matches later shutter speeds to the learned light frequency. Select Flicker Measured → Forget when changing lights.
@@ -161,3 +182,15 @@ MENU → SYSTEM → fpSup → Mono Filter
 =Green|提亮绿叶，压暗红色物体和嘴唇。|Lightens foliage and darkens red subjects and lips.
 =Blue|提亮天空与薄雾，压暗肤色和暖色物体。|Lightens sky and haze while darkening skin and warm colors.
 !选 Off 恢复原厂黑白效果。Duotone、LUT 和 DNG 不受影响。|Off restores standard Monochrome. Duotone, LUTs and DNG files are unaffected.
+
+@trap pages-#/trap-focus pages-#/trap-focus-2 pages-#/trap-focus-3
+陷阱对焦|Trap Focus
+MENU → SYSTEM → fpSup → Trap Focus
+相机在目标进入对焦区或合焦时自动拍摄。|Trigger a photo when a subject enters the focus area or comes into focus.
++固定机身，选择单张拍摄并设好对焦点。MF 时先对准目标将经过的位置。|Keep the camera steady, select single drive and set a focus point. In MF, prefocus where the subject will pass.
+=Trap Focus|Half Press 在半按快门时生效。Always 无需按快门。|Half Press arms the trap while held. Always arms it hands-free.
+=AF: Start When|按画面运动、距离变化或两者启动自动对焦。|Start AF on motion, a distance change or both.
+=MF: Fire When|选 Gets Sharp，在目标进入预设焦平面时拍摄。|Gets Sharp fires as the subject enters the preset focus plane.
+=Only Face/Eye|只在人脸或眼睛可见时触发。|Require a detected face or eye.
+=Keep Firing|开启后可连续触发，用 Pause Between 设置最短间隔。|Allow repeated shots. Set the minimum delay with Pause Between.
+!风吹树叶和机身晃动也可能触发拍摄。用完请选 Off。每次开机自动关闭。|Moving leaves or camera shake can trigger a shot. Select Off when finished. The trap resets to Off at startup.

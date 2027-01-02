@@ -65,7 +65,9 @@ def check(site, downloads):
 
 def check_modules(site, downloads, cases):
     catalog = Catalog(site)
-    assert len(catalog.addons) == 8
+    assert len(catalog.addons) == 11
+    assert {k for k,v in catalog.addons.items() if not v["testing"]} == {"crop", "eyefocus", "camerainfo"}
+    assert catalog.addons["trapfocus"]["pr"] == 15
     counts = set()
     for case in cases:
         base = catalog.read(case["key"])

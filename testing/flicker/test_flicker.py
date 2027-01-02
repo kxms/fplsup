@@ -1,6 +1,6 @@
 """Run FLICKER.BIN against the real 3.02 image in Unicorn.
 
-usage: test_flicker.py MAIN.bin FLICKER.BIN [patches|light|exposures|rows|still0|still1|offsets|noise|files|cost ...]
+usage: test_flicker.py MAIN.bin FLICKER.BIN [patches|light|exposures|warning|rows|still0|still1|offsets|noise|files|cost ...]
 """
 from pathlib import Path
 import hashlib
@@ -15,16 +15,16 @@ from feature_camera import *  # noqa: E402,F403
 from feature_camera import FOLDER, MAIN, BLOB, EXPORT, U32, Camera  # noqa: E402
 
 PATCHES = [(int(a, 16), int(s, 0), int(v, 0)) for a, s, v in
-           re.findall(r"ONE\((0x\w+)u, (\w+?)u?, (\w+?)u?, GROUP_SHUTTER\)", (FOLDER / "patches.h").read_text())]
+           re.findall(r"ONE\((0x\w+)u, (\w+?)u?, (\w+?)u?\)", (FOLDER / "patches.h").read_text())]
 assert len(PATCHES) == 6
-HOOKS = (0xC037FD60, 0xC0223A68)
+HOOKS = (0xC037FD60, 0xC0223A68, 0xC05998B0, 0xC048FBF0)
 
 
 def patches():
     check_file("Flicker and Noise")
     for base in (0xC5000000, 0xC56789C0):
         cam = Camera(base).boot()
-        check_menu(cam, ["Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Measured", "Time per Photo", "Flicker Log"])
+        check_menu(cam, ["Flicker Shutter", "Flicker Warning", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Measured", "Time per Photo", "Flicker Log"])
         for on in (1, 0, 1):
             cam.choose("Flicker Shutter", on); want = bytearray(MAIN)
             for a, s, v in PATCHES: U32.pack_into(want, a - BASE, v if on else s)
@@ -35,7 +35,7 @@ def patches():
         for a, n, stock in cam.journal: cam.cpu.mem_write(a, stock)     # loader at power-off
         assert cam.image() == MAIN
     # A word owned by another feature disables only what needs it.
-    cam = Camera(conflict=0xC090F288).boot(); assert cam.text(cam.word(cam.rows[0] + 4)) == "Flicker Band Fix"
+    cam = Camera(conflict=0xC090F288).boot(); assert cam.text(cam.word(cam.rows[0] + 4)) == "Flicker Warning"
     assert all(cam.word(a) == s for a, s, _ in PATCHES)
     check_sites([(a, 4) for a, *_ in PATCHES] + [(a, 8) for a in HOOKS])
     print("patches: stock words, on and off, power-off restore, conflicts and other modules' sites agree")
@@ -85,6 +85,7 @@ def exposures():
     program(s); program(c)
     for flicker, hz in ((0, 0), (1, 100), (2, 120)):
         c.flicker = s.flicker = flicker; used = 0
+        c.now += 1_800_000_001          # what an earlier light left is forgotten
         for ev in evs:
             a, b = ask(s, ev), ask(c, ev); assert ask(c, ev, 0) == ask(s, ev, 0)
             assert b[1] == a[1] and b[0] == b[1] + b[2] - b[3] and 0 <= b[3] <= 5120 and abs(b[0] - a[0]) <= 170
@@ -93,6 +94,11 @@ def exposures():
             if a[2] <= TV(1 / hz) and b[0] == a[0] and a[3] <= 5120 - 1024: used += 1; assert abs(pulses - round(pulses)) < .003 * pulses
             if a[2] > TV(1 / hz) + 170 and a[3] < a[2] - TV(1 / hz) and a[3] <= 5120 - 1024: assert a == b     # too bright for one pulse
         assert not hz or used > 100
+    # The camera's detector loses the light in between: live view saw it, the photo does not.
+    c.flicker = 1; seen = [ask(c, ev) for ev in evs]; c.now += 1_800_000_001
+    c.flicker = 1; ask(c, evs[0], 0); c.flicker = 0; assert [ask(c, ev) for ev in evs] == seen
+    c.now += 1_799_000_000; assert ask(c, evs[90]) == seen[90]
+    s.flicker = 0; c.now += 1_000_001; assert all(ask(c, ev) == ask(s, ev) for ev in evs)
     c.choose("Flicker Shutter", 0)
     assert all(ask(c, ev) == ask(s, ev) for ev in evs); c.choose("Flicker Shutter", 1)
     for x in (s, c): program(x, slow=8000, fast=8000)          # S and M: shutter is the user's
@@ -143,6 +149,42 @@ def reference(v, gain, offset, fmt):
 def row_call(cam, at, wide, fmt, even, odd, offset, step=0):
     """band_line with one pair of gains, less one in 1/32768."""
     cam.cpu.mem_write(SCRATCH + 0x100, struct.pack("<2h", even, odd)); cam.call(cam.fn("band_line"), at, wide, fmt, SCRATCH + 0x100, step, offset)
+
+
+def warning():
+    """The camera's own display code shows a shutter speed; what it posts is what the page gets."""
+    SPEED, BLINK = 0xC2E04D64, 0xC2E04D74; gui, data = SCRATCH + 0x3000, SCRATCH + 0x3400
+    c = Camera().boot(); mode, cine, posted, stock = [1], [0], {}, [0]
+    for a, f in ((0xC0055120, lambda *a: 0x77), (0xC0055A10, lambda s, *_: mode[0]), (0xC0055978, lambda *a: cine[0]),
+                 (0xC06C68A0, lambda g, n, d, *_: SCRATCH + 0x3800), (0xC055A208, lambda *a: 0), (0xC055A300, lambda *a: 0),
+                 (0xC048F8C8, lambda *a: stock[0]), (0xC005F0A0, lambda *a: 0), (0xC0559E28, lambda name, v, *_: posted.__setitem__(name, v))): c.stub(a, f)
+    observer = SCRATCH + 0x3600; c.put(observer, 0, gui, 0, SCRATCH + 0x3700); c.put(SCRATCH + 0x3700, SCRATCH + 0x3720); c.put(SCRATCH + 0x3734, SCRATCH + 0x3740); c.stub(SCRATCH + 0x3740, lambda *a: 1)
+    def show(n, d, blink=0): posted.clear(); c.call(0xC05998B0, gui, n, d, blink); assert posted[SPEED] == SCRATCH + 0x3800; return posted[BLINK]
+    def status(): posted.clear(); c.call(0xC048FBF0, observer, 0, data); return posted.get(BLINK)
+    speeds = [30, 25, 40, 50, 60, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 4000, 8000]
+    clean = {0: speeds, 1: [25, 50, 100], 2: [30, 25, 40, 60, 125]}
+    for mains, want in clean.items():
+        c.flicker = mains
+        for mode[0] in (1, 4): assert [d for d in speeds if not show(1, d)] == want, (mains, [d for d in speeds if not show(1, d)])
+        for mode[0] in (2, 3): assert not any(show(1, d) for d in speeds) and show(1, 4000, 1) == 1      # A and P: the camera's own blinking only
+    c.flicker = 1; mode[0] = 4
+    assert not show(1, 1) and not show(30, 1) and not show(1, 0x7FFF0000) and not show(2, 0x7FFF0000)    # long times and bulb
+    assert show(1, 3) == 0 and show(10, 25) == 0 and show(1, 160) == 1
+    cine[0] = 1; assert not show(1, 160); cine[0] = 0
+    # The light is recognized, changes or goes while the same speed stays on the display.
+    c.flicker = 0; assert show(1, 160) == 0 and status() is None
+    c.flicker = 1; assert status() == 1 and status() is None and show(1, 160) == 1
+    mode[0] = 3; stock[0] = 1; assert status() == 1 and status() is None; stock[0] = 0       # the camera's own blinking stays
+    mode[0] = 4; assert status() == 1; c.flicker = 0; assert status() == 0
+    c.flicker = 1; assert status() == 1; c.choose("Flicker Warning", 0); assert status() == 0 and show(1, 160) == 0
+    c.choose("Flicker Warning", 1); assert status() == 1
+    # A fast lamp measured from a photo.
+    c.stub(0xC0211648, lambda *a: 0); c.flicker = 0; w, h = 9536, 6344; f, raw, stride, image = frame(c, w, h, 1, 1000 * h * 1122 / 72e6 if 0 else 500 * h * 1122 / 72e6, 0.25)
+    assert not show(1, 160); shoot(c, f); assert abs(float(c.value("Flicker Measured")[:-3]) - 500) < 2
+    assert status() == 1; got = [d for d in speeds if not show(1, d)]
+    assert {50, 100, 125, 250, 500} <= set(got) and not {60, 80, 160, 200, 320, 400, 640, 800, 1000, 2000, 4000} & set(got), got
+    c.now += 1_800_000_001; assert status() is None or status() is None; assert not show(1, 160)
+    print("warning: S and M blink at uneven shutter speeds under 50 Hz, 60 Hz and measured light, A and P never; changes of the light show at once")
 
 
 def rows():
@@ -236,7 +278,7 @@ def still(formats=(0, 1)):
         size = stride * h
         for change in ((4, 1), (4, 11), (4, 12), (0xC, 5), (0x50, 2), (0x12C, 0x51000000), (0x30, 4), (0x10, 3841)):
             old = cam.word(f + change[0]); cam.put(f + change[0], change[1]); shoot(cam, f); cam.put(f + change[0], old)
-        cam.choose("Flicker Rate Match", 0); cam.flicker = 0; shoot(cam, f); cam.flicker = 1; cam.choose("Flicker Rate Match", 1)
+        cam.choose("Flicker Rate Match", 0); cam.flicker = 0; cam.now += 1_800_000_001; shoot(cam, f); cam.flicker = 1; cam.choose("Flicker Rate Match", 1)
         cam.choose("Flicker Band Fix", 0); shoot(cam, f); cam.choose("Flicker Band Fix", 1); cam.run_task()
         assert bytes(cam.cpu.mem_read(raw, size)) == before and not cam.tasks
         flushes = cam.flushes; shoot(cam, f); after = bytes(cam.cpu.mem_read(raw, size))
@@ -251,11 +293,11 @@ def still(formats=(0, 1)):
 
 
 def files():
-    path, titles = "\\fpSup\\FLICKER.CFG", ("Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Log")
+    path, titles = "\\fpSup\\FLICKER.CFG", ("Flicker Shutter", "Flicker Band Fix", "Row Noise Fix", "Flicker Rate Match", "Flicker Log", "Flicker Warning")
     value = lambda c, t: c.call(c.word(c.row(t) + 12), c.word(c.row(t) + 28))
     cam = Camera().boot(); cam.run_task(); assert not cam.files
-    usual = [value(cam, t) for t in titles]; assert usual == [1, 1, 1, 1, 0]
-    changes = {"Flicker Band Fix": 2, "Row Noise Fix": 0, "Flicker Log": 1}
+    usual = [value(cam, t) for t in titles]; assert usual == [1, 1, 1, 1, 0, 1]
+    changes = {"Flicker Band Fix": 2, "Row Noise Fix": 0, "Flicker Log": 1, "Flicker Warning": 0}
     for t, v in changes.items(): cam.choose(t, v)
     want = [changes.get(t, u) for t, u in zip(titles, usual)]
     assert len(cam.tasks) == 1; cam.run_task(); saved = dict(cam.files); assert list(saved) == [path]
@@ -263,12 +305,13 @@ def files():
     good = saved[path]
     for bad in (good[:-1], b"", bytes(24), good[:4] + b"\x07" + good[5:], b"\xff" * 24):
         c = Camera(files={path: bad}).boot(); c.run_task(); assert [value(c, t) for t in titles] == usual
-    # A file from before the log setting still counts, and leaves logging off.
+    # Files from before the log and the warning still count, and leave those as usual.
     def older(*v):
         w = (U32.unpack_from(good)[0], *v); h = 2166136261
         for x in w: h = (h ^ x) * 16777619 & 0xFFFFFFFF
-        return struct.pack("<6I", *w, h)
-    c = Camera(files={path: older(0, 2, 0, 1)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [0, 2, 1, 0, 0]
+        return struct.pack(f"<{len(w) + 1}I", *w, h)
+    c = Camera(files={path: older(0, 2, 0, 1)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [0, 2, 1, 0, 0, 1]
+    c = Camera(files={path: older(0, 2, 0, 1, 1)}).boot(); c.run_task(); assert [value(c, t) for t in titles] == [0, 2, 1, 0, 1, 1]
     late = Camera(files=saved).boot(); late.choose(titles[2], 1); late.run_task(); assert value(late, titles[2]) == 1
     # Journals are never overwritten: every photo gets a file of its own.
     old = {f"\\fpSup\\BAND{i:03}.LOG": b"0123456789abcdef" for i in range(12)}
@@ -314,6 +357,30 @@ def noise():
         for iso in (least - 1, least):
             cam.put(gain, iso); cam.cpu.mem_write(raw, data); shoot(cam, f)
             assert (bytes(cam.cpu.mem_read(raw, len(data))) != data) == (iso == least), (value, iso)
+    # The photo's own ISO counts, found the way the camera finds it, not what was metered since.
+    cam.choose("Row Noise Fix", 1); shot, table, answer = SCRATCH + 0x9800, SCRATCH + 0x9900, SCRATCH + 0x9A00
+    cam.put(f + 0x13C, shot); cam.put(shot, table); cam.put(table + 0x18, SCRATCH + 0x9B00); iso = [0]
+    def ask(out, this, *_): assert this == shot; cam.put(out, 0x1234, answer); cam.put(answer + 8, iso[0]); return 0
+    cam.stub(SCRATCH + 0x9B00, ask); cam.stub(0xC0013090, lambda *a: 1); cam.stub(0xC00131E4, lambda *a: 0)
+    for iso[0], stale in ((1599, 5120), (100, 5120), (1600, 0), (6400, 0)):
+        cam.put(gain, stale); cam.cpu.mem_write(raw, data); shoot(cam, f)
+        assert (bytes(cam.cpu.mem_read(raw, len(data))) != data) == (iso[0] >= 1600), (iso, stale)
+    # 12 bits: a row's noise is less than one count, so part of its pixels change by one.
+    f, raw, stride, _ = frame(cam, w, h, 0, 0, 0); cam.put(f + 0x13C, shot); out = []
+    for y in range(h):
+        t = tile[rng.randrange(24)]; k = rng.randrange(w); out.append(pack([int(700 + .5 + rows[y] / 20 + v / 4) for v in t[k:] + t[:k]], 0))
+    spots = {40: 0, 41: 4095, 900: 0, 901: 4095}        # a dead and a white pixel must not touch their neighbors
+    for y, v in spots.items(): line = bytearray(out[y]); x = unpack(bytes(line[:12]), 0); x[3] = v; line[:12] = pack(x, 0); out[y] = bytes(line)
+    data = b"".join(out); cam.cpu.mem_write(raw, data + b"\xAB" * 16); shoot(cam, f); got = bytes(cam.cpu.mem_read(raw, len(data) + 16)); assert got[-16:] == b"\xAB" * 16
+    def means12(d): return [sum(unpack(d[y * stride + 1440:y * stride + 5760 - 0], 0)) / 2880 for y in range(h)]
+    e, g = rough(means12(data)), rough(means12(got)); assert g < .5 * e, (e, g)
+    for y in list(spots) + list(range(100, 140)):
+        old, new = unpack(data[y * stride:(y + 1) * stride], 0), unpack(got[y * stride:(y + 1) * stride], 0)
+        assert {q - p for p, q in zip(old, new)} <= {-1, 0, 1}
+        for x in range(0, w, 256):
+            if spots.get(y) == 4095 and not x: assert old[:256] == new[:256]
+        assert len({sum(new[x:x + 256]) - sum(old[x:x + 256]) for x in range(256, w, 256)}) == 1       # exact in every stretch
+    print(f"noise in 12 bits: {e:.2f} -> {g:.2f} counts; no pixel changed by more than one; neighbors of dead and white pixels unharmed")
     print(f"noise: fine bands {a:.3f} -> {b:.4f}; row noise {c:.1f} -> {d:.1f} counts (without any: {floor:.1f}); clean photo and base ISO untouched; {used} bytes of stack")
 
 
@@ -347,5 +414,5 @@ def cost():
 
 
 if __name__ == "__main__":
-    for name in sys.argv[3:] or ("patches", "light", "exposures", "rows", "still", "noise", "files", "cost"):
+    for name in sys.argv[3:] or ("patches", "light", "exposures", "warning", "rows", "still", "noise", "files", "cost"):
         {"still0": lambda: still((0,)), "still1": lambda: still((1,))}.get(name, globals().get(name))()

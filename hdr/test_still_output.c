@@ -17,7 +17,7 @@ static const unsigned sizes[5][9][2] = {{{9520, 4080},
                                          {7856, 6328},
                                          {6328, 6328},
                                          {9520, 3512},
-                                         {8128, 5400}},
+                                         {8112, 5392}},
                                         {{6240, 2672},
                                          {6240, 3512},
                                          {6240, 4144},
@@ -211,6 +211,7 @@ int main(void)
     special(9520, 6328, 9520, 6328, 0, 1, 8, 8);
     special(6240, 4144, 9520, 6322, 0, 4, 8, 10);
     special(9520, 3512, 9520, 3512, 0, 1409, 8, 1416);
+    special(8112, 5392, 8112, 5392, 704, 469, 712, 476);
     special(8128, 5400, 8128, 5400, 696, 465, 704, 472);
     struct fpl_hdr_output o = {0};
     assert(!fpl_hdr_plan_output(&o, 9520, 6328, 0, 0, 0, 1));
@@ -219,6 +220,7 @@ int main(void)
     assert(!fpl_hdr_plan_output(&o, 9521, 6328, 0, 0, 10, 10));
     assert(!o.grid_w);
     assert(fpl_hdr_plan_output(&o, 9520, 6328, 0, 0, 9520, 6328) && o.map_w == 2384 && o.map_h == 1584);
+    assert(fpl_hdr_plan_output(&o, 8112, 5392, 0, 0, 8112, 5392) && o.map_w == 2032 && o.map_h == 1352);
     assert(fpl_hdr_plan_output(&o, 6240, 4144, 0, 0, 6240, 4144) && o.map_w == 1568 && o.map_h == 1040);
     for (unsigned i = 0; i < 5; i++)
         for (unsigned j = 0; j < 9; j++) {
@@ -239,6 +241,7 @@ int main(void)
         {9520, 6328, 0, 0, 9520, 1},        {160, 120, 0, 0, 1, 1},
         {160, 120, 0, 0, 159, 119},         {2140, 1931, 1, 3, 2139, 1927},
         {6328, 6328, 0, 0, 6328, 6328},
+        {8112, 5392, 0, 0, 8112, 5392},     {9520, 6328, 704, 468, 8112, 5392},
     };
     for (unsigned i = 0; i < sizeof examples / sizeof *examples; i++)
         pixels(examples[i], true);
@@ -247,5 +250,5 @@ int main(void)
         unsigned w = 160 + (rand() % 220) * 2, h = 120 + rand() % 300, x = rand() % w, y = rand() % h;
         pixels((struct fpl_hdr_window){w, h, x, y, 1 + rand() % (w - x), 1 + rand() % (h - y)}, false);
     }
-    puts("PASS 1011 pixel comparisons, gain maps, boundaries and capacity");
+    puts("PASS 1013 pixel comparisons, gain maps, boundaries and capacity");
 }

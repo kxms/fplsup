@@ -50,7 +50,7 @@
       throw new Error("Invalid module selection");
     const delta = extra.reduce((n, m) => n + m.packed + 76 + 2 * m.name.length, 0);
     const bytes = base.bytes + delta + checksumFor(combined).length - checksumFor(members).length;
-    const tag = names.some(key => key !== "crop") ? "-test-" : "-";
+    const tag = names.some(key => window.FPL_ADDONS[key].testing) ? "-test-" : "-";
     return {base, entries: base.entries, extra, bytes,
             file: base.file.slice(0, -4) + tag + names.join("-") + ".zip"};
   };

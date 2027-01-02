@@ -18,11 +18,16 @@ Before copying an update, move old feature BINs out of `fpSup/`, including renam
 
 ## XPan and 1.17× crops
 
-Assign the two crops to different factory ratios under SYSTEM → fpSup → Crop, then select a ratio in the camera's aspect ratio menu. Standalone settings may appear directly under fpSup. Wait for the card to finish writing before changing assignments. Both crops passed full-size HDR JPEG capture tests.
+Assign the two crops to different factory ratios under SYSTEM → fpSup → Crop, then select a ratio in the camera's aspect ratio menu. Standalone settings may appear directly under fpSup. Wait for the card to finish writing before changing assignments. Choose Framed in Crop Zoom View to see outside the frame. Use Outer Frame to control the surround. Full-size 1.17× is now 8112 × 5392. HDR at this size awaits camera testing.
+
+## Eye Focus and Camera Info
+
+- Under SYSTEM → fpSup → Eye Focus, turn on Eye Crosshair. Enable Choose Among Faces to select a face or eye with Left and Right. Remove old AF-C versions before installing.
+- Under SYSTEM → fpSup → Camera Info → Report, choose Save Now. Review the settings and processing details for the last eight shots in `fpSup/INFO0.TXT` or the next numbered file before sharing.
 
 ## Testing
 
-[Modules and PR feedback](https://github.com/kxms/fplsup/tree/main/testing). All seven are off by default. Back up your pictures and try one at a time. Flicker corrections affect RAW. Double exposure uses stock DNG+JPEG. Crop and testing use the LUT menu, so the composer selects a LUT profile when needed. Remove the matching BIN and restart to disable.
+[Modules and PR feedback](https://github.com/kxms/fplsup/tree/main/testing). All eight are off by default. Back up your pictures and try one at a time. Flicker corrections affect RAW. Double exposure uses stock DNG+JPEG. Trap Focus triggers the shutter automatically. Use single drive. Crop, Eye Focus, Camera Info and testing modules use the LUT menu, so the composer selects a LUT profile when needed. Remove the matching BIN and restart to disable.
 
 ## Photo features
 

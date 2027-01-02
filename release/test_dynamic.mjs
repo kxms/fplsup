@@ -98,15 +98,18 @@ try {
   execFileSync("python3", [resolve(process.argv[3] || "release/verify_downloads.py"), root, saved],
                {stdio: "inherit"});
   console.log("PASS 240 base package downloads and retry");
-  const options = ["crop", "flicker", "autofocus", "grain", "monofilter", "halation", "doubleexp", "highlight"];
+  const regular = ["crop", "eyefocus", "camerainfo"];
+  const options = [...regular, "flicker", "autofocus", "grain", "monofilter", "halation", "doubleexp", "highlight", "trapfocus"];
   const choose = async names => page.evaluate(names => {
     for (const input of document.querySelectorAll("input[data-addon]"))
       if (input.checked !== names.includes(input.name)) input.click();
   }, names);
   await page.reload();
-  assert.equal(await page.locator("#testing input").count(), 7);
+  assert.deepEqual(await page.locator("#regular-modules input").evaluateAll(nodes => nodes.map(n => n.name)), regular);
+  assert.equal(await page.locator("#testing [name=trapfocus]").count(), 1);
+  assert.equal(await page.locator("#testing input").count(), 8);
   assert.equal(await page.locator("[data-addon]:checked").count(), 0);
-  assert.equal(await page.locator("#testing a").count(), 7);
+  assert.equal(await page.locator("#testing a").count(), 8);
   await page.click("[name=lut]");
   await choose(["crop"]);
   assert(await page.isChecked("[name=lut]"));
@@ -119,7 +122,7 @@ try {
     const d = await download();
     assert.equal(d.suggestedFilename(), await page.textContent("#file-name"));
     const filename = d.suggestedFilename();
-    assert.equal(filename.includes("-test-"), names.some(x => x !== "crop"));
+    assert.equal(filename.includes("-test-"), names.some(x => !regular.includes(x)));
     await d.saveAs(resolve(saved, filename));
     await d.delete();
     cases.push({filename, names, key});
@@ -138,8 +141,9 @@ try {
   await choose(options);
   const all = "photo-both-lut-adjustments-desqueeze-zoom-flip";
   assert(await page.isHidden("#capacity"));
+  await modules(regular, all);
   await modules(options, all);
-  // The public catalogue offers 13 modules. Exercise both limits with
+  // The public catalogue offers 16 modules. Exercise both limits with
   // temporary descriptors only, without downloading synthetic packages.
   const overflow = await page.evaluate(([key, names]) => {
     if (window.FPL_FEATURE_LIMIT !== 32) throw new Error("Unexpected module limit");
@@ -170,7 +174,8 @@ try {
       return [document.querySelector("#capacity").hidden,
               document.querySelector("#download").hasAttribute("href"), assembled];
     };
-    const result = [check(19), check(20)];
+    const remaining = window.FPL_FEATURE_LIMIT - names.length - 5;
+    const result = [check(remaining), check(remaining + 1)];
     for (const el of extra) { delete window.FPL_ADDONS[el.name]; el.remove(); }
     form.dispatchEvent(new Event("change", {bubbles: true}));
     return result;

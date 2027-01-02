@@ -40,6 +40,10 @@ def moved(image, card, at, linked, table, fixes):
 # Verify the exact resident build before using its UI addresses. The combined
 # test image has the real Hybrid Zoom rows in addition to the HDR rows.
 MENU_LAYOUT = {
+    "ec6d1ea9334c85fc57728dcd85655382d2c31536fd117d0a4e4f78c7002f8c81":
+        (0xD34E4, 0xD2E34, 0xD2238, 0xD62F8, 0xD0B14, 0xD085C, 0xD0D70, 0x48F4),
+    "f340d5e31ca26c6e3031ad05c0b050497bd6f60baf00028469c0253bff7640bc":
+        (0xD2B50, 0xD24A0, 0xD18A4, 0xD5964, 0xD02AC, 0xD0004, 0xD03DC, 0x48F4),
     "500e705b6308fe6f770f81f7871df3e18b9f3b17e145d917d0dad7cecd66f627":
         (0xD336C, 0xD2CBC, 0xD20C0, 0xD6180, 0xD099C, 0xD06E4, 0xD0BF8, 0x48F4),
     "db474f8715c4f270bac00d24a3dbddd22d9787c8d423ba3f39d8afcadb254193":

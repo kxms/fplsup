@@ -35,6 +35,8 @@ class Camera(fc.Camera):
         super().__init__(**k)
         cpu = self.cpu
         cpu.mem_write(0xC2F06A00, DATA)
+        for a in (0xC001CF78, 0xC001D038):                  # the camera's own heaps are at work here
+            if a in self.stubs: cpu.hook_del(self.stubs.pop(a))
         cpu.mem_unmap(0xD0000000, 0x8000000)
         self.dram = mmap.mmap(-1, 0x80000000)               # one memory, seen directly and through the cache
         self.view = ctypes.c_char.from_buffer(self.dram); host = ctypes.addressof(self.view)

@@ -1,4 +1,4 @@
-"""Render the v4 menus from a Preview 14 photo-both ZIP, entirely offline."""
+"""Render the v4 menus from a Preview 15 photo-both ZIP, entirely offline."""
 import argparse
 import gc
 import json
@@ -160,7 +160,7 @@ def export(folder, package, out, font=None, lang="en"):
                 menu.write("FT_Key", 11)
                 save(menu, page, f"{slug}-{i+1}", title, tab+1)
         if title == "Crop":
-            for name, steps in (("XPan Crop", [1]), ("1.17x Crop", [1, 1]), ("Crop View", [1])):
+            for name, steps in (("XPan Crop", [1]), ("1.17x Crop", [1, 1]), ("Crop Zoom View", [1])):
                 menu.list(name, steps)
             save(menu, page, "crop-set", title, tab+1)
         if page == "FT_Zoom":

@@ -18,11 +18,16 @@
 
 ## XPan 与 1.17× 裁切
 
-勾选裁切后，在「系统 → fpSup → Crop」将 XPan 和 1.17× 分别指定给不同的原厂比例，再在画面比例菜单选择。单独安装时设置可能直接列在 fpSup 菜单中。等写卡结束再改设置。两种模式的全尺寸 HDR JPEG 已实拍验证。
+勾选裁切后，在「系统 → fpSup → Crop」将 XPan 和 1.17× 分别指定给不同的原厂比例，再在画面比例菜单选择。单独安装时设置可能直接列在 fpSup 菜单中。等写卡结束再改设置。Crop Zoom View 选 Framed 可保留框外取景。原厂 Outer Frame 决定框外显示效果。1.17× 全尺寸改为 8112 × 5392，新尺寸下的 HDR 尚待实拍确认。
+
+## 眼部对焦辅助和相机信息
+
+- 在「系统 → fpSup → Eye Focus」开启 Eye Crosshair。开启 Choose Among Faces 后可用左右键选择人脸或眼睛。安装前移走旧版 AF-C，避免重复绘制。
+- 在「系统 → fpSup → Camera Info → Report」选择 Save Now，将设置和最近八张照片的处理参数保存为卡上 `fpSup/INFO0.TXT` 等文件。分享前请先查看内容。
 
 ## 测试
 
-[七种模块和反馈入口](https://github.com/kxms/fplsup/tree/main/testing)。默认全部关闭。建议一次只试一个，照片先备份。条带和行噪修正会影响 RAW。双重曝光使用原厂 DNG+JPEG。裁切和测试模块需要 LUT 菜单，网页会自动选择一种 LUT。移走对应 BIN 后重启即可停用。
+[八种模块和反馈入口](https://github.com/kxms/fplsup/tree/main/testing)。默认全部关闭。建议一次只试一个，照片先备份。条带和行噪修正会影响 RAW。双重曝光使用原厂 DNG+JPEG。陷阱对焦会自动拍摄，请使用单张模式。裁切、眼部对焦辅助、相机信息和测试模块需要 LUT 菜单，网页会自动选择一种 LUT。移走对应 BIN 后重启即可停用。
 
 ## 照片功能
 

@@ -82,7 +82,7 @@ def load(order):
             fn = services[h[5]]
             assert fn & 1 and at + 49 <= fn < at + h[2] - 12, name
         at += h[3] + 64
-    assert bytes(cpu.mem_read(FACE + 0x44, 4)) == b"\1\0\1\1" if any(a == 0xC009FC20 for a, *_ in claims) else b"\1\1\1\1", "the kept answer"
+    assert bytes(cpu.mem_read(FACE + 0x44, 4)) == (b"\1\0\1\1" if any(a == 0xC009FC20 for a, *_ in claims) else b"\1\1\1\1"), "the kept answer"
     assert not refused, f"claimed twice: {refused}"
     for a, n, stock in claims: cpu.mem_write(a, stock)
     assert heap[0] < 0x47000000 and bytes(cpu.mem_read(BASE, len(main))) == main, "power-off leaves changes"

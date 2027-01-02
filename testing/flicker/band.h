@@ -13,7 +13,7 @@ enum {
 #define BAND_MAINS 40.0f
 #define BAND_FASTEST 100.0f
 /* Fine bands: rows are read in pairs, finer than the bins above. */
-enum { FINE_STRIPS = 6, FINE_STRIP_PX = 96, FINE_PAIRS = 3200, FINE_REACH = 16, FINE_NODES = 9, FINE_HARMONICS = 3, FINE_COLUMNS = 24, FINE_TILES = 32,
+enum { FINE_STRIPS = 6, FINE_STRIP_PX = 96, FINE_PAIRS = 3172, FINE_REACH = 16, FINE_NODES = 9, FINE_HARMONICS = 3, FINE_COLUMNS = 24, FINE_TILES = 32,
        FINE_BLOCK = 64, FINE_FIRST = 90, FINE_STEP = 2, FINE_RATES = 600 };
 enum band_mode { BAND_OFF, BAND_AUTO, BAND_ALWAYS };
 
@@ -46,11 +46,10 @@ struct fine_light {
 struct fine_kept { int16_t map[FINE_HARMONICS][FINE_COLUMNS][FINE_NODES][2]; uint8_t take[FINE_COLUMNS][FINE_TILES]; };
 struct fine_work {
     int8_t strip[FINE_STRIPS][FINE_PAIRS];      /* deviation from the surroundings in 0.1 percent, -128 = unusable */
-    union {
+    union {                                     /* the search is over when the map begins */
         struct { int16_t all[FINE_PAIRS]; float power[FINE_RATES]; };
-        struct fine_light light;
+        struct { struct fine_light light; union { uint16_t ring[FINE_STRIPS][64]; fine_map next; }; };
     };
-    union { uint16_t ring[FINE_STRIPS][64]; fine_map next; };
 };
 enum { ROWS_COLUMNS = 32, ROWS_PART = 512 };
 struct rows_work { int8_t offset[6400]; int16_t half[2][ROWS_PART]; uint32_t ring[16][ROWS_COLUMNS]; };  /* half: 1/16 counts */

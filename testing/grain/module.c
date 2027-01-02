@@ -25,7 +25,7 @@ struct state {
     int8_t noise[4 * WIDTH_MAX + 64] __attribute__((aligned(16)));
 };
 _Static_assert(offsetof(struct state, worker) == 0, "file objects need 8-byte alignment");
-const uint32_t fpl_state_bytes __attribute__((used)) = sizeof(struct state);
+const uint32_t fpl_state_bytes __attribute__((used)) = 0;      /* nearly 40 KB: in the camera's own memory instead */
 
 extern void fpl_set_state(struct state *);
 extern struct state *fpl_state(void);
@@ -238,14 +238,16 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
 {
     (void)path;
     static const uint32_t encoder[2] = {0xe92d41f0u, 0xe24dd03cu};
-    const uint32_t bytes = ((const uint32_t *)(void *)block)[2], whole = ((const uint32_t *)(void *)block)[3];
-    struct state *s = (struct state *)(void *)(block + ((bytes + 63u) & ~63u));
+    const uint32_t whole = ((const uint32_t *)(void *)block)[3];
+    struct state *s = spare(sizeof *s);
+    if (!s) return 0;
     s->svc = svc; s->worker.run = run; s->worker.context = s;
     s->settings.magic = CFG_MAGIC;
     s->colour = ~0u;
     copy_text(s->name, "Other", sizeof s->name);
     fpl_set_state(s);
     svc->borrow(svc, block, block + whole);             /* menu texts */
+    svc->borrow(svc, s, s + 1);
     flush();
     if (!jump(svc, 0xc042ea00u, encoder, (void *)(uintptr_t)fpl_grain_hook)) return 0;
     s->names[0] = s->name;

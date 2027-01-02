@@ -46,11 +46,11 @@ The stock preview does not run the custom loader. Neither preview uses USB,
 writes to a camera or distributes firmware. The previews are for local inspection. The checks do not measure
 pixel agreement with a physical display.
 
-## Preview 14 menus and bilingual manual
+## Preview 15 menus and bilingual manual
 
-Use trusted Preview 14 photo-both ZIPs from the card composer. For the examples
-below, STABLE is the photo-both LUT package with Crop, FULL also includes all
-seven testing features. Neither package includes display tools. TOOLS is a
+Use trusted Preview 15 photo-both ZIPs from the card composer. For the examples
+below, STABLE is the photo-both LUT package with Crop, Eye Focus and Camera Info, FULL also includes all
+eight testing features. Neither package includes display tools. TOOLS is a
 separate local three-feature output from display/build_tools_menu_candidate.py,
 including its manifest. Set FW to the unpacked firmware folder and OUT to a
 local output directory. Run without Python optimization.

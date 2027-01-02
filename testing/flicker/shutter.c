@@ -32,6 +32,22 @@ void shutter_match(struct exposure *e, const struct exposure_range *r, int32_t r
     e->sv = kept;
 }
 
+bool shutter_flickers(int32_t tv, int32_t rate)
+{
+    /* Over n pulses, sin(pi n) / (pi n) of the light's wave is left. Next to a whole
+     * number that is just the relative distance from it: 5 percent for lamps on
+     * mains, which dim by half or less, 2 for LED drivers, which switch off. More
+     * than 6 or 16 pulses leave less than that in any case. */
+    const bool mains = rate == RATE_100 || rate == RATE_120;
+    const int32_t near = mains ? 74 : 30;
+    const unsigned most = mains ? 6 : 16;
+    for (unsigned k = 0; k < most; k++) {
+        const int32_t d = rate - octave[k] - tv;
+        if (d >= -near && d <= near) return false;
+    }
+    return tv > rate - octave[most - 1];
+}
+
 uint32_t shutter_row_clocks(uint32_t width, uint32_t height, uint32_t format)
 {
     /* Row lengths from the sensor mode table at c0b90ff8. */

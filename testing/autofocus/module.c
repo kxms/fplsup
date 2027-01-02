@@ -1,4 +1,4 @@
-/* AF-C behaviour, face hold and eye display for fp L 3.02. */
+/* AF-C behaviour and face hold for fp L 3.02. */
 #include "menu.h"
 #include "hold.c"
 #include "track.c"
@@ -7,7 +7,7 @@
 #define FPL_TRACE_PATH "\\fpSup\\AFTRACE.LOG"
 #define FPL_CFG_PATH "\\fpSup\\AF-C.CFG"
 
-enum setting { SET_MODE, SET_AF, SET_FACE, SET_EYE, SET_LOG, SETTINGS };
+enum setting { SET_MODE, SET_AF, SET_FACE, SET_UNUSED /* was the eye crosshair, now in rangefinder/; keeps the file on the card valid */, SET_LOG, SETTINGS };
 enum { CFG_MAGIC = 0x31434641, CFG_WORDS = SETTINGS + 2 };
 enum { WORK_LOAD = 1, WORK_SAVE = 2, WORK_TRACE = 4, HOLD_US = 400000, EVENTS = 48, SAMPLES = 160, TRACE_MAGIC = 0x34544641 };
 /* What AF-C did, while "AF-C Log" is on; "Save Now" writes it to the card. */
@@ -41,7 +41,6 @@ struct state {
     int32_t lens; uint32_t rest;            /* last lens position, frames since it last changed */
     int32_t aim[4], sight[4];               /* face, eye or object: where the areas are; where it was last seen */
     uint32_t aim_type, sight_type, aimed, checked, doubt, tuned;
-    volatile uint32_t crossed[2];           /* layers that show the eye lines */
     struct menu menu;
     struct row rows[SETTINGS];
     uint32_t offered;                       /* rows in use */
@@ -59,9 +58,6 @@ extern void fpl_set_state(struct state *);
 extern struct state *fpl_state(void);
 extern int fpl_face_original(uint32_t, uint32_t, uint32_t *);
 extern int fpl_eye_original(uint32_t, uint32_t, uint32_t *);
-extern void fpl_draw_original(uint32_t, uint32_t, const int32_t *, const uint32_t *, uint32_t);
-extern void fpl_erase_hook(void);
-extern void fpl_layer_hook(void);
 extern uint32_t fpl_frame_original(uint32_t, uint32_t);
 extern int fpl_scene_original(uint32_t, uint32_t, uint32_t, uint32_t);
 extern void fpl_focus_original(uint32_t, uint32_t, uint32_t, uint32_t *);
@@ -423,71 +419,6 @@ static int32_t focus_finish(uint32_t frame, int32_t lens)
     return fpl_state()->driven ? lens : fpl_finish_original(frame, lens);
 }
 
-/* ---- eye display: face box with two lines crossing at the eye ---- */
-enum { EYE_DRAWER = 0xc343698c, LAYER_A = 0xc0b8b57c, LAYER_B = 0xc0b8aae0 };
-/* A copy of the layer's own frame object with another hardware slot. */
-static void line_slot(uint32_t *copy, uint32_t layer, unsigned vertical)
-{
-    const uint32_t from = WORD(layer + 0x40);
-    for (unsigned i = 0; i < 7; i++) copy[i] = WORD(from + 4 * i);
-    ((uint8_t *)copy)[9] = vertical ? 3 : 4;
-    ((uint8_t *)copy)[10] = vertical ? 14 : 17;
-}
-void fpl_eye_hide(uint32_t layer);
-void fpl_eye_hide(uint32_t layer)
-{
-    struct state *s = fpl_state();
-    for (unsigned i = 0; i < 2; i++) {
-        if (!layer || s->crossed[i] != layer) continue;
-        s->crossed[i] = 0;
-        if (!WORD(layer + 0x40)) continue;
-        for (unsigned v = 0; v < 2; v++) {
-            uint32_t copy[7];
-            line_slot(copy, layer, v);
-            CALL(void (*)(void *), 0xc02f2978u)(copy);
-        }
-    }
-}
-static void eye_draw(uint32_t drawer, uint32_t index, const int32_t *box, const uint32_t *img, uint32_t show)
-{
-    struct state *s = fpl_state();
-    if (drawer != EYE_DRAWER || index) { fpl_draw_original(drawer, index, box, img, show); return; }
-    const uint32_t shared = WORD(drawer + 0x18), chosen = WORD(shared + 4);
-    const int32_t *face = (const int32_t *)(uintptr_t)(shared + 0xc);
-    int32_t x = 0, y = 0;
-    bool cross = s->value[SET_EYE] && WORD(shared + 0x470) == 2 && (chosen == 1 || chosen == 2) &&
-        box == face + 13 * chosen && *img &&
-        !WORD(CALL(uint32_t (*)(uint32_t), 0xc0021b60u)(CALL(uint32_t (*)(void), 0xc0021b20u)()) + 0x44);
-    if (cross) {
-        x = box[0] + box[2] / 2 - face[0]; y = box[1] + box[3] / 2 - face[1];
-        cross = x > 0 && y > 0 && x < face[2] && y < face[3];
-    }
-    fpl_draw_original(drawer, index, cross ? face : box, img, show);
-    uint32_t guard[2];
-    CALL(void (*)(void *, uint32_t), 0xc0010298u)(guard, WORD(drawer + 0x10));
-    for (unsigned i = 0; i < 2; i++) {
-        const uint32_t layer = WORD(drawer + 4 * i);
-        const uint32_t kind = layer ? WORD(layer + 0x1c) : 0;
-        if (s->crossed[i] && (!cross || s->crossed[i] != layer)) fpl_eye_hide(s->crossed[i]);
-        if (!cross || (kind != LAYER_A && kind != LAYER_B) || !WORD(layer + 0x40)) continue;
-        const uint32_t wide = WORD(layer + 0x10), q = (wide << 7) / *img, thick = wide >= 0x500 ? 3 : 2;
-        const uint32_t left = q * (uint32_t)face[0] >> 7, top = q * (uint32_t)face[1] >> 7;
-        const uint32_t w = q * (uint32_t)face[2] >> 7, h = q * (uint32_t)face[3] >> 7;
-        if (w < 24 || h < 24) { fpl_eye_hide(s->crossed[i]); continue; }
-        /* Ends stay clear of the box, the lines clear of its edges. */
-        uint32_t dx = q * (uint32_t)x >> 7, dy = q * (uint32_t)y >> 7;
-        dx = dx < 6 ? 6 : dx > w - 9 ? w - 9 : dx; dy = dy < 6 ? 6 : dy > h - 9 ? h - 9 : dy;
-        const uint32_t line[2][4] = {{left + 4, top + dy, w - 8, thick}, {left + dx, top + 4, thick, h - 8}};
-        s->crossed[i] = layer;
-        for (unsigned v = 0; v < 2; v++) {
-            uint32_t copy[7];
-            line_slot(copy, layer, v);
-            CALL(void (*)(void *, const uint32_t *, int), 0xc02f2a00u)(copy, line[v], BYTE(WORD(layer + 0x40) + 0x16));
-        }
-    }
-    CALL(void (*)(void *, uint32_t), 0xc00102d0u)(guard, 2);
-}
-
 /* ---- menu ---- */
 static int get(void *arg) { const struct slot *p = arg; return (int)p->state->value[p->index]; }
 static int set(void *arg, int v)
@@ -525,7 +456,7 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
     s->worker.run = run; s->worker.context = s;
     fpl_set_state(s);
     s->value[SET_MODE] = AF_BALANCED;
-    s->value[SET_AF] = s->value[SET_FACE] = s->value[SET_EYE] = 1;
+    s->value[SET_AF] = s->value[SET_FACE] = s->value[SET_UNUSED] = 1;
     s->trace.magic = TRACE_MAGIC;
     s->trace.event_bytes = sizeof(struct event); s->trace.slots = EVENTS;
     s->trace.sample_bytes = sizeof(struct sample); s->trace.sample_slots = SAMPLES;
@@ -555,10 +486,6 @@ int fpl_entry(uint8_t *block, const struct service *svc, const char *path)
         add(s, SET_AF, "AF-C Tuning", 0);
     }
     if (s->claimed[GROUP_FACE]) add(s, SET_FACE, "AF Face/Eye Hold", 0);
-    /* Hiding first, so lines can never outlive their layer. */
-    if (jump(svc, ERASE_ENTRY, erase_entry, (void *)(uintptr_t)fpl_erase_hook) &&
-        jump(svc, LAYER_ENTRY, layer_entry, (void *)(uintptr_t)fpl_layer_hook) &&
-        jump(svc, DRAW_ENTRY, draw_entry, (void *)(uintptr_t)eye_draw)) add(s, SET_EYE, "Eye Crosshair", 0);
     if (tuned) {
         s->logging[0] = "Off"; s->logging[1] = "On"; s->logging[2] = "Save Now";
         add(s, SET_LOG, "AF-C Log", s->logging);

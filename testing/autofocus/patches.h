@@ -74,10 +74,6 @@ static const uint32_t scene_entry[2] = {0xe92d4df0u, 0xe24dd010u};
 static const uint32_t focus_entry[2] = {0xe92d4ff0u, 0xe24dd004u};
 static const uint32_t finish_entry[2] = {0xe92d4030u, 0xe24dd01cu};
 static const uint32_t frame_entry[2] = {0xe92d4ff0u, 0xe24dd004u};
-static const uint32_t draw_entry[2] = {0xe92d4ff0u, 0xe24dd020u};
-static const uint32_t erase_entry[2] = {0xe92d4030u, 0xe24dd008u};
-static const uint32_t layer_entry[2] = {0xe92d4070u, 0xe24dd008u};
 enum { FACE_ENTRY = 0xc02732a8, EYE_ENTRY = 0xc0273330,
-       SCENE_ENTRY = 0xc0287618, FOCUS_ENTRY = 0xc028a6a0, FINISH_ENTRY = 0xc024ec30, FRAME_ENTRY = 0xc02a4848,
-       DRAW_ENTRY = 0xc02f3760, ERASE_ENTRY = 0xc02fdc30, LAYER_ENTRY = 0xc02fdf08 };
+       SCENE_ENTRY = 0xc0287618, FOCUS_ENTRY = 0xc028a6a0, FINISH_ENTRY = 0xc024ec30, FRAME_ENTRY = 0xc02a4848 };
 #endif

@@ -1,12 +1,12 @@
-"""Regression checks for the two specific Preview 14 combinations in the guide."""
+"""Regression checks for the two specific Preview 15 combinations in the guide."""
 import json
 from pathlib import Path
 import sys
 
 from PIL import Image
 
-BASE = ["Crop", "HDR", "Hybrid Zoom (Photo)", "LUT manager"]
-EXTRA = ["AF-C", "Double Exposure", "Film Grain", "Flicker", "Halation", "Highlight Guard", "Mono Filter"]
+BASE = ["Camera Info", "Crop", "Eye Focus", "HDR", "Hybrid Zoom (Photo)", "LUT manager"]
+EXTRA = ["AF-C", "Double Exposure", "Film Grain", "Flicker", "Halation", "Highlight Guard", "Mono Filter", "Trap Focus"]
 
 
 def check(root, code, full):
@@ -16,7 +16,7 @@ def check(root, code, full):
     expected = sorted(BASE + (EXTRA if full else []), key=str.casefold)
     assert trace["language"] == code
     assert len(trace["modules"]) == len(expected)
-    assert len(images) == (16 if full else 6)
+    assert len(images) == (21 if full else 8)
     rows = []
     pixels = set()
     for slug, page in images.items():
@@ -36,7 +36,7 @@ def check(root, code, full):
     assert rows == expected, rows
     assert len(pixels) == len(images)
     keys = {c.get("key") for c in images["crop-set"]["commands"]}
-    assert {"for 21:9", "for 16:9", "Lines", "0081"} <= keys
+    assert {"for 21:9", "for 16:9", "Framed", "Focus Area", "In Frame", "0081"} <= keys
     print(where.name, len(images), "images,", len(rows), "menu entries")
 
 

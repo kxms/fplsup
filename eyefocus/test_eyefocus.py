@@ -393,7 +393,7 @@ def eye():
     c.stub(0xC0021B20, lambda *a: cfg); c.stub(0xC0021B60, lambda *a: cfg); c.put(cfg + 0x58C, 0)
     face, eyes = (2000, 1000, 1200, 1600), ((2300, 1500, 200, 160), (2700, 1500, 200, 160))
     c.put(S + 0xC, *face); c.put(S + 0xC + 0x34, *eyes[0]); c.put(S + 0xC + 0x68, *eyes[1]); c.put(S + 792, 6000, 4000); c.put(S + 0x470, 2)
-    def frame_(sel, index=0): 
+    def frame_(sel, index=0):
         drawn.clear(); c.put(S + 4, sel); c.call(0xC02F3760, D, index, S + 0xC + sel * 0x34, S + 792, 0); assert not locks[0]
         return [d[2] for d in drawn]
     box = lambda b, w: tuple((w << 7) // 6000 * v >> 7 for v in b)

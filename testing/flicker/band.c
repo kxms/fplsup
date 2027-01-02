@@ -27,7 +27,7 @@ bool band_supported(const struct band_image *im)
 {
     return im->data && im->format < 3 && !(im->width & 7u) && !(im->height & 1u) &&
         im->width >= BAND_STRIPS * BAND_STRIP_PX * 5 / 4 && im->width <= 16384 &&
-        im->height >= 1600 && im->height <= BAND_BINS * BAND_ROWS_PER_BIN;
+        im->height >= 1600 && im->height <= FINE_PAIRS * 2;
 }
 
 static inline unsigned pixel(const uint8_t *row, unsigned x, unsigned format)

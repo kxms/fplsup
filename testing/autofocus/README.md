@@ -6,7 +6,7 @@ loader restores every changed word at power-off, and deleting the file removes
 the feature.
 
 **Status: tested by emulation against the 3.02 image; not yet confirmed on a
-camera, except the eye crosshair, which works as intended on an fp L.**
+camera.** The eye crosshair is part of Eye Focus now (`eyefocus/`).
 
 ## Menu
 
@@ -16,7 +16,7 @@ own, `fpSup/UI/FPSUP.BIN`, made from the one on your card:
 
     python3 features/build_menu_page.py CARD/fpSup/UI/FPSUP.BIN OUT/FPSUP.BIN
 
-Without it, or with a loader other than Preview 12, the settings are rows of the
+Without it, or with a loader whose menu it does not know (known: Preview 12 to 14), the settings are rows of the
 fpSup page instead (`features/menu.h`).
 
 | Row | Values | Effect |
@@ -24,7 +24,6 @@ fpSup page instead (`features/menu.h`).
 | AF-C Mode | **Balanced**, Stable, Tracking | How long something else must be in the areas before focus goes there |
 | AF-C Tuning | **on**/off | Off returns every AF-C value to stock, for comparison |
 | AF Face/Eye Hold | **on**/off | More sensitive face detection, longer holds, no jump to the normal AF area for 0.4 s after a lost face |
-| Eye Crosshair | **on**/off | Stills: with an eye found, shows the face box and two lines crossing at the eye |
 | AF-C Log | **Off**, On, Save Now | On: keeps the last focus events in memory. Save Now writes them to `fpSup/AFTRACE.LOG` |
 
 Settings are kept in `fpSup/AF-C.CFG`.

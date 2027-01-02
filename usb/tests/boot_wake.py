@@ -55,7 +55,7 @@ def boot(screen_exists,manager=0,install=1):
     stubs.update({0x23000+56:provide,0x23000+60:lambda *_:shared[0],
                   0xc0016b9c:set_flags,0xc00169c8:clear_flags,0xc01f5460:read_flags,0xc00131e4:constructed})
     # The card: every file operation fails.
-    stubs.update({at:0 for at in (0xc03660a8,0xc03661c8,0xc0366278,0xc0366238,0xc03660e8)})
+    stubs.update({at:0 for at in (0xc04408b8,0xc03660a8,0xc03661c8,0xc0366278,0xc0366238,0xc03660e8)})
     for at,result in stubs.items(): u.hook_add(UC_HOOK_CODE,stub(result),begin=at,end=at)
     def call(name,*args):
         for r,v in zip(REGS,args): u.reg_write(r,v)

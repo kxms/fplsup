@@ -6,15 +6,22 @@
       guide: "网页版手册",
       intro: "选择启动方式和所需功能，下载对应的 SD 卡包。",
       crop: "XPan 与 1.17× 裁切",
-      cropDesc: "65:24 宽幅、1.17× 中央裁切、取景框线和低位直方图。两种裁切均已实拍验证 HDR JPEG。",
+      cropDesc: "65:24 宽幅与中央裁切。可保留框外取景，限制对焦区域。新尺寸的 HDR 待实拍确认。",
+      eyefocus: "眼部对焦辅助",
+      eyefocusDesc: "左右键选择人脸或眼睛。手动对焦时可跟随眼睛放大，合焦后显示绿色提示。",
+      camerainfo: "相机信息",
+      camerainfoDesc: "手动保存设置和最近 8 张照片的处理参数到 SD 卡，不含照片内容。",
+      trapfocus: "陷阱对焦",
+      trapfocusDesc: "开启后，目标进入对焦区或合焦时自动拍摄。请用单张模式，每次开机默认关闭。",
+      history: "更新记录",
       testing: "测试",
       testNote: "以下模块供自愿试用，默认关闭。建议一次只试一个，先备份照片。如有问题，请在对应 PR 反馈。",
-      moduleHelp: "裁切和测试模块需要一种 LUT 以加载 fpSup 菜单。开机后进入「系统 → fpSup」设置。更新或停用时请移走旧功能 BIN，保留 LUT 和配置。",
+      moduleHelp: "裁切、眼部对焦辅助、相机信息和测试模块需要一种 LUT 以加载 fpSup 菜单。开机后进入「系统 → fpSup」设置。更新或停用时请移走旧功能 BIN，保留 LUT 和配置。",
       capacity: `最多可加载 ${window.FPL_FEATURE_LIMIT} 个独立模块，请减少选择。`,
       flicker: "防频闪与行噪修正",
       flickerDesc: "调整自动快门，减轻灯光条带和行噪。修正会影响 DNG 和 JPEG。",
       autofocus: "相位追焦 AF-C",
-      autofocusDesc: "可选均衡、稳定、追踪模式，支持眼部十字标记。",
+      autofocusDesc: "可选均衡、稳定或追踪。十字标记请另选眼部对焦辅助。",
       grain: "胶片颗粒",
       grainDesc: "分别为色彩模式和 LUT 设置 JPEG 颗粒大小及强度。",
       monofilter: "黑白滤镜",
@@ -61,15 +68,22 @@
       guide: "Online guide",
       intro: "Choose startup modes and features to build your SD card package.",
       crop: "XPan and 1.17× crop",
-      cropDesc: "65:24 panorama, 1.17× center crop, frame lines and a low histogram. HDR JPEG verified in both crops.",
+      cropDesc: "Keep the area outside the crop visible and limit focus points to the frame. HDR at the new size awaits camera testing.",
+      eyefocus: "Eye Focus",
+      eyefocusDesc: "Choose a face or eye with the arrow keys. In MF, magnification follows the eye and green indicates focus.",
+      camerainfo: "Camera Info",
+      camerainfoDesc: "Save settings and processing details for the last eight shots to the card on request. No images are included.",
+      trapfocus: "Trap Focus",
+      trapfocusDesc: "Automatically shoot when a subject enters the area or comes into focus. Use single drive. Resets to Off at startup.",
+      history: "Release history",
       testing: "Testing",
       testNote: "Opt-in modules for community testing. Back up your photos, try one at a time and report results on the linked PR.",
-      moduleHelp: "Crop and testing modules use a LUT profile for the fpSup menu. Configure under SYSTEM → fpSup. Move old feature BINs off the card before updating or disabling. Keep LUTs and settings.",
+      moduleHelp: "Crop, Eye Focus, Camera Info and testing modules use a LUT profile for the fpSup menu. Configure under SYSTEM → fpSup. Move old feature BINs off the card before updating or disabling. Keep LUTs and settings.",
       capacity: `Select up to ${window.FPL_FEATURE_LIMIT} feature modules.`,
       flicker: "Flicker and row noise",
       flickerDesc: "Adjust automatic shutter speeds and reduce banding and row noise in DNG and JPEG.",
       autofocus: "Phase-detection AF-C",
-      autofocusDesc: "Balanced, Stable and Tracking modes with an optional eye crosshair.",
+      autofocusDesc: "Balanced, Stable and Tracking modes. Select Eye Focus separately for the crosshair.",
       grain: "Film grain",
       grainDesc: "Set JPEG grain strength and size per color mode or LUT.",
       monofilter: "Monochrome filters",
@@ -130,22 +144,30 @@
   hybrid.disabled = !hasPhoto;
   const modules = window.FPL_ADDONS || {};
   const tests = document.querySelector("#test-modules");
-  for (const [name, {pr}] of Object.entries(modules)) {
-    if (name === "crop") continue;
+  const regular = document.querySelector("#regular-modules");
+  for (const [name, {pr, testing}] of Object.entries(modules)) {
+    const label = document.createElement("label");
+    label.className = "option";
+    label.innerHTML = '<input type="checkbox" data-addon><span><strong></strong><small></small></span>';
+    label.querySelector("input").name = name;
+    label.querySelector("strong").dataset.text = name;
+    label.querySelector("small").dataset.text = name + "Desc";
+    if (!testing) {
+      regular.append(label);
+      continue;
+    }
     const row = document.createElement("div");
     row.className = "test-row";
-    row.innerHTML = '<label class="option"><input type="checkbox" data-addon><span><strong></strong><small></small></span></label><a target="_blank" rel="noopener noreferrer"></a>';
-    row.querySelector("input").name = name;
-    row.querySelector("strong").dataset.text = name;
-    row.querySelector("small").dataset.text = name + "Desc";
-    const link = row.querySelector("a");
+    const link = document.createElement("a");
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
     link.href = "https://github.com/kxms/fplsup/pull/" + pr;
     link.textContent = "PR #" + pr;
+    row.append(label, link);
     tests.append(row);
   }
   document.querySelector("#testing").hidden = !tests.childElementCount;
-  document.querySelector("#crop-option").hidden = !modules.crop;
-  if (modules.crop && !hasPhoto) document.querySelector("#photo-options").hidden = false;
+  if (regular.childElementCount && !hasPhoto) document.querySelector("#photo-options").hidden = false;
   const bundled = ["instant", "fast"].map(name => form.elements[name]);
   let previous;
   let automaticLut = false;
@@ -246,7 +268,7 @@
       ...display.map((name) => t[name]),
       ...(hdr ? [t.hdr] : []),
       ...(zoom ? [t.hybrid] : []),
-      ...extras.map(name => (name === "crop" ? "" : t.testLabel) + t[name]),
+      ...extras.map(name => (modules[name].testing ? t.testLabel : "") + t[name]),
       ...(developer ? [t.usb] : [])];
     document.querySelector("#selected-tools").replaceChildren(...list.map((label) => {
       const li = document.createElement("li");
